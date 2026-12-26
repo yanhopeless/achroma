@@ -1,0 +1,12 @@
+/target
+/.nsh
+/Cargo.lock
+*.colproj
+*.ti1
+*.ti2
+*.ti3
+*.cal
+*.icc
+*.icm
+.DS_Store
+Thumbs.db

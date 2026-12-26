@@ -1,0 +1,14 @@
+[package]
+name = "achroma-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nsh-core.workspace = true
+nsh-base.workspace = true
+achroma-argyll.workspace = true
+achroma-charts.workspace = true
+achroma-color.workspace = true
+achroma-core.workspace = true
+achroma-hal.workspace = true

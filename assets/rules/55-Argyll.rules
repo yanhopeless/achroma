@@ -1,0 +1,13 @@
+# Reference Linux udev rules for common ArgyllCMS USB colorimeters & spectrophotometers.
+# Install to /etc/udev/rules.d/55-Argyll.rules and run:
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+# X-Rite / Calibrite (i1Display Pro, i1Pro 2/3, ColorMunki)
+ATTRS{idVendor}=="0765", MODE="0660", TAG+="uaccess"
+ATTRS{idVendor}=="0971", MODE="0660", TAG+="uaccess"
+
+# Datacolor (Spyder 4 / 5 / X / X2)
+ATTRS{idVendor}=="085c", MODE="0660", TAG+="uaccess"
+
+# Klein Instruments / JETI
+ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", MODE="0660", TAG+="uaccess"

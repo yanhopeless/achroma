@@ -1,0 +1,11 @@
+[package]
+name = "achroma-color"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+moxcms.workspace = true
+tiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
