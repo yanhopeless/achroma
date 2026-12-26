@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Matte machined neutral housing -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="#343434"/>
+  <rect x="26" y="26" width="460" height="460" rx="106" fill="#1A1A1A"/>
+  <path d="M 443.00 256.00 A 187.00 187.00 0 1 0 69.00 256.00 A 187.00 187.00 0 1 0 443.00 256.00 Z M 440.00 256.00 A 184.00 184.00 0 1 1 72.00 256.00 A 184.00 184.00 0 1 1 440.00 256.00 Z" fill="#2C2C2C" fill-rule="evenodd"/>
+  <!-- Three calibrated RGB optical aperture arcs -->
+  <path d="M 125.19 153.80 A 166.00 166.00 0 0 1 386.81 153.80 L 355.29 178.43 A 126.00 126.00 0 0 0 156.71 178.43 Z" fill="#D94E45"/>
+  <path d="M 409.91 193.82 A 166.00 166.00 0 0 1 279.10 420.38 L 273.54 380.77 A 126.00 126.00 0 0 0 372.83 208.80 Z" fill="#4BA65B"/>
+  <path d="M 232.90 420.38 A 166.00 166.00 0 0 1 102.09 193.82 L 139.17 208.80 A 126.00 126.00 0 0 0 238.46 380.77 Z" fill="#3F86D8"/>
+  <!-- Neutral gray calibration core & precision reticles -->
+  <path d="M 346.00 256.00 A 90.00 90.00 0 1 0 166.00 256.00 A 90.00 90.00 0 1 0 346.00 256.00 Z M 342.00 256.00 A 86.00 86.00 0 1 1 170.00 256.00 A 86.00 86.00 0 1 1 342.00 256.00 Z" fill="#4A4A4A" fill-rule="evenodd"/>
+  <circle cx="256" cy="256" r="64" fill="#8C8C8C"/>
+  <circle cx="256" cy="256" r="59" fill="#262626"/>
+  <rect x="253" y="172" width="6" height="54" fill="#C4C4C4"/>
+  <rect x="253" y="286" width="6" height="54" fill="#C4C4C4"/>
+  <rect x="172" y="253" width="54" height="6" fill="#C4C4C4"/>
+  <rect x="286" y="253" width="54" height="6" fill="#C4C4C4"/>
+  <circle cx="256" cy="256" r="16" fill="#EBEBEB"/>
+</svg>

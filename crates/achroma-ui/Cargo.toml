@@ -12,3 +12,5 @@ achroma-charts.workspace = true
 achroma-color.workspace = true
 achroma-core.workspace = true
 achroma-hal.workspace = true
+achroma-session.workspace = true
+fluent-bundle.workspace = true

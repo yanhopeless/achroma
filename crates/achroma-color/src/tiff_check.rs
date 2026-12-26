@@ -49,7 +49,7 @@ pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditErro
         DecodingResult::U16(buf) => {
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
-            for px in buf.chunks_exact(3) {
+            for px in buf.as_chunks::<3>().0 {
                 if px[0] >= 65500 && px[1] >= 65500 && px[2] >= 65500 {
                     clipped += 1;
                 }
@@ -62,7 +62,7 @@ pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditErro
         DecodingResult::U8(buf) => {
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
-            for px in buf.chunks_exact(3) {
+            for px in buf.as_chunks::<3>().0 {
                 if px[0] >= 254 && px[1] >= 254 && px[2] >= 254 {
                     clipped += 1;
                 }

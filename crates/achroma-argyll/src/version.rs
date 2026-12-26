@@ -108,6 +108,12 @@ pub const OFFICIAL_3_5_0_MANIFEST: &[OfficialArchiveEntry] = &[
     },
 ];
 
+pub fn manifest_for_current_target() -> Option<&'static OfficialArchiveEntry> {
+    OFFICIAL_3_5_0_MANIFEST
+        .iter()
+        .find(|e| e.target_os == std::env::consts::OS && e.target_arch == std::env::consts::ARCH)
+}
+
 pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

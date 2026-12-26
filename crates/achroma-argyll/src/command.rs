@@ -1,4 +1,4 @@
-//! Typed ArgyllCMS command builders with shell-safe live CLI preview formatting.
+//! Complete typed ArgyllCMS 3.x command builders for Display, Printer, Scanner, Spot, and Verification.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -30,6 +30,7 @@ pub struct DisplayCalArgs {
     pub quality: CalQuality,
     pub patch_scale: f32,
     pub black_background: bool,
+    pub web_port: Option<u16>,
     pub output_stem: String,
 }
 
@@ -45,6 +46,7 @@ impl Default for DisplayCalArgs {
             quality: CalQuality::Medium,
             patch_scale: 1.0,
             black_background: true,
+            web_port: None,
             output_stem: "display_d65".to_owned(),
         }
     }
@@ -52,11 +54,12 @@ impl Default for DisplayCalArgs {
 
 impl DisplayCalArgs {
     pub fn to_argv(&self) -> Vec<String> {
-        let mut args = vec![
-            "dispcal".to_owned(),
-            "-v".to_owned(),
-            format!("-d{}", self.display_index),
-        ];
+        let mut args = vec!["dispcal".to_owned(), "-v".to_owned()];
+        if let Some(port) = self.web_port {
+            args.push(format!("-dweb:{port}"));
+        } else {
+            args.push(format!("-d{}", self.display_index));
+        }
         if let Some(m) = self.mode_flag {
             args.push(format!("-y{m}"));
         }
@@ -94,6 +97,124 @@ impl DisplayCalArgs {
 
     pub fn preview_command_line(&self) -> String {
         format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DispReadArgs {
+    pub display_index: u8,
+    pub mode_flag: Option<char>,
+    pub cal_file: Option<PathBuf>,
+    pub ti1_stem: String,
+}
+
+impl DispReadArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec![
+            "dispread".to_owned(),
+            "-v".to_owned(),
+            format!("-d{}", self.display_index),
+        ];
+        if let Some(m) = self.mode_flag {
+            args.push(format!("-y{m}"));
+        }
+        if let Some(cal) = &self.cal_file {
+            args.push("-k".to_owned());
+            args.push(cal.display().to_string());
+        }
+        args.push(self.ti1_stem.clone());
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColProfAlgorithm {
+    SingleCurveMatrix,
+    CurvesMatrix,
+    XyzLut,
+    LabLut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColProfArgs {
+    pub algorithm: ColProfAlgorithm,
+    pub quality: CalQuality,
+    pub description: String,
+    pub fwa_compensation: bool,
+    pub illuminant: String,
+    pub input_stem: String,
+}
+
+impl ColProfArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec!["colprof".to_owned(), "-v".to_owned()];
+        args.push(match self.quality {
+            CalQuality::Low => "-ql".to_owned(),
+            CalQuality::Medium => "-qm".to_owned(),
+            CalQuality::High => "-qh".to_owned(),
+        });
+        args.push(match self.algorithm {
+            ColProfAlgorithm::SingleCurveMatrix => "-aG".to_owned(),
+            ColProfAlgorithm::CurvesMatrix => "-as".to_owned(),
+            ColProfAlgorithm::XyzLut => "-ax".to_owned(),
+            ColProfAlgorithm::LabLut => "-al".to_owned(),
+        });
+        if self.fwa_compensation {
+            args.push("-f".to_owned());
+        }
+        if !self.illuminant.is_empty() {
+            args.push(format!("-i{}", self.illuminant));
+        }
+        args.push("-D".to_owned());
+        args.push(self.description.clone());
+        args.push(self.input_stem.clone());
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfCheckArgs {
+    pub ti3_path: PathBuf,
+    pub icc_path: PathBuf,
+}
+
+impl ProfCheckArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        vec![
+            "profcheck".to_owned(),
+            "-v2".to_owned(),
+            "-k".to_owned(),
+            self.ti3_path.display().to_string(),
+            self.icc_path.display().to_string(),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DispWinArgs {
+    pub display_index: u8,
+    pub install_profile: Option<PathBuf>,
+    pub clear_vcgt: bool,
+}
+
+impl DispWinArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec!["dispwin".to_owned(), format!("-d{}", self.display_index)];
+        if self.clear_vcgt {
+            args.push("-c".to_owned());
+        } else if let Some(icc) = &self.install_profile {
+            args.push("-I".to_owned());
+            args.push(icc.display().to_string());
+        }
+        args
     }
 }
 
@@ -137,7 +258,7 @@ impl TargetGenArgs {
         let mut args = vec![
             "targen".to_owned(),
             "-v".to_owned(),
-            self.color_space_flag.to_owned(),
+            self.color_space_flag.clone(),
             format!("-f{}", self.total_patches),
             format!("-g{}", self.gray_steps),
         ];
@@ -145,6 +266,83 @@ impl TargetGenArgs {
             args.push(format!("-l{lim}"));
         }
         args.push(self.output_stem.clone());
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrintTargArgs {
+    pub instrument_flag: String,
+    pub paper_size: String,
+    pub tiff_dpi: u32,
+    pub stem: String,
+}
+
+impl PrintTargArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        vec![
+            "printtarg".to_owned(),
+            "-v".to_owned(),
+            format!("-i{}", self.instrument_flag),
+            format!("-p{}", self.paper_size),
+            format!("-T{}", self.tiff_dpi),
+            self.stem.clone(),
+        ]
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartReadArgs {
+    pub resume_partial: bool,
+    pub patch_mode: bool,
+    pub stem: String,
+}
+
+impl ChartReadArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec!["chartread".to_owned(), "-v".to_owned()];
+        if self.resume_partial {
+            args.push("-r".to_owned());
+        }
+        if self.patch_mode {
+            args.push("-p".to_owned());
+        }
+        args.push(self.stem.clone());
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanInArgs {
+    pub tiff_path: PathBuf,
+    pub cht_path: PathBuf,
+    pub ref_path: PathBuf,
+    pub output_ti3: PathBuf,
+    pub diagnostic_image: Option<PathBuf>,
+}
+
+impl ScanInArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec!["scanin".to_owned(), "-v".to_owned(), "-a".to_owned()];
+        if self.diagnostic_image.is_some() {
+            args.push("-dipn".to_owned());
+        }
+        args.push(self.tiff_path.display().to_string());
+        args.push(self.cht_path.display().to_string());
+        args.push(self.ref_path.display().to_string());
+        args.push(self.output_ti3.display().to_string());
         args
     }
 
@@ -171,7 +369,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_dispcal_preview_cleanly() {
+    fn formats_dispcal_and_printer_commands_cleanly() {
         let args = DisplayCalArgs {
             ccss_path: Some(PathBuf::from("/opt/ccss/WLED PFS.ccss")),
             patch_scale: 0.5,
@@ -181,5 +379,23 @@ mod tests {
         assert!(cmd.contains("dispcal -v -d1 -yl"));
         assert!(cmd.contains("\"/opt/ccss/WLED PFS.ccss\""));
         assert!(cmd.contains("-t6500 -b120.0 -g2.2 -qm -P0.5,0.5,0.50 -B display_d65"));
+
+        let pt = PrintTargArgs {
+            instrument_flag: "i1".into(),
+            paper_size: "A4".into(),
+            tiff_dpi: 300,
+            stem: "baryta".into(),
+        };
+        assert_eq!(
+            pt.preview_command_line(),
+            "printtarg -v -ii1 -pA4 -T300 baryta"
+        );
+
+        let cr = ChartReadArgs {
+            resume_partial: true,
+            patch_mode: false,
+            stem: "baryta".into(),
+        };
+        assert_eq!(cr.preview_command_line(), "chartread -v -r baryta");
     }
 }

@@ -1,0 +1,181 @@
+//! Pure-Rust LAN wireless patch generator protocol (std::net TCP/HTTP JSON)
+//! enabling desktop ArgyllCMS to drive Android phones/tablets or external TVs/browsers
+//! as calibrated full-screen test pattern displays (including OLED patch sizing).
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PatchPayload {
+    /// Normalized 0.0..=1.0 RGB patch value (10-bit/16-bit precision preserved as f32).
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    /// Relative window size ratio (`0.10..=1.00`, default 0.10 for OLED ABL protection).
+    pub window_scale: f32,
+    /// Background neutral gray luminance (`0.0` pure black for OLED).
+    pub bg_gray: f32,
+    pub sequence: u64,
+}
+
+impl Default for PatchPayload {
+    fn default() -> Self {
+        Self {
+            r: 0.5,
+            g: 0.5,
+            b: 0.5,
+            window_scale: 0.25,
+            bg_gray: 0.0,
+            sequence: 0,
+        }
+    }
+}
+
+pub struct WirelessPatchServer {
+    addr: SocketAddr,
+    current: Arc<Mutex<PatchPayload>>,
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl WirelessPatchServer {
+    /// Binds an HTTP/JSON patch endpoint on `bind_addr` (pass `127.0.0.1:0` or `0.0.0.0:8080`).
+    pub fn start(bind_addr: &str) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(bind_addr)?;
+        let addr = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+
+        let current = Arc::new(Mutex::new(PatchPayload::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let c_ref = Arc::clone(&current);
+        let s_ref = Arc::clone(&stop);
+
+        let worker = thread::spawn(move || {
+            while !s_ref.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = handle_client(stream, &c_ref);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            addr,
+            current,
+            stop,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn set_patch(&self, mut patch: PatchPayload) {
+        if let Ok(mut guard) = self.current.lock() {
+            patch.sequence = guard.sequence.saturating_add(1);
+            *guard = patch;
+        }
+    }
+
+    pub fn current_patch(&self) -> PatchPayload {
+        self.current.lock().map(|g| *g).unwrap_or_default()
+    }
+}
+
+impl Drop for WirelessPatchServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_client(mut stream: TcpStream, state: &Arc<Mutex<PatchPayload>>) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut req_line = String::new();
+    reader.read_line(&mut req_line)?;
+
+    // Drain headers
+    let mut header = String::new();
+    while reader.read_line(&mut header)? > 0 {
+        if header == "\r\n" || header == "\n" {
+            break;
+        }
+        header.clear();
+    }
+
+    let patch = state.lock().map(|g| *g).unwrap_or_default();
+    if req_line.starts_with("GET /patch") {
+        let body = serde_json::to_string(&patch).unwrap_or_else(|_| "{}".to_owned());
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )?;
+    } else {
+        // Minimal self-contained full-screen HTML patch receiver for TVs / browsers / Android Web clients
+        let r8 = (patch.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g8 = (patch.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b8 = (patch.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let bg8 = (patch.bg_gray.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let pct = (patch.window_scale.clamp(0.05, 1.0) * 100.0).round() as u8;
+        let html = format!(
+            "<!doctype html><html><body style=\"margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:rgb({bg8},{bg8},{bg8})\">\
+             <div id=\"p\" style=\"width:{pct}vw;height:{pct}vh;background:rgb({r8},{g8},{b8})\"></div>\
+             <script>setInterval(async()=>{{const r=await fetch('/patch');const d=await r.json();const el=document.getElementById('p');el.style.width=(d.window_scale*100)+'vw';el.style.height=(d.window_scale*100)+'vh';el.style.background=`rgb(${{Math.round(d.r*255)}},${{Math.round(d.g*255)}},${{Math.round(d.b*255)}})`;}},120);</script>\
+             </body></html>"
+        );
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        )?;
+    }
+    stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn serves_updated_patch_over_local_http() {
+        let server = WirelessPatchServer::start("127.0.0.1:0").unwrap();
+        server.set_patch(PatchPayload {
+            r: 1.0,
+            g: 0.5,
+            b: 0.25,
+            window_scale: 0.1,
+            bg_gray: 0.0,
+            sequence: 0,
+        });
+
+        let mut stream = TcpStream::connect(server.local_addr()).unwrap();
+        stream
+            .write_all(b"GET /patch HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("200 OK"));
+        assert!(resp.contains("\"window_scale\":0.1"));
+        assert!(resp.contains("\"sequence\":1"));
+    }
+}

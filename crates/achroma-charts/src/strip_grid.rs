@@ -1,0 +1,148 @@
+//! 2D Printer Strip Workbench layout calculator and split-diagonal target/measured DrawList.
+
+use crate::draw_list::{DrawList, DrawOp, Rgba8};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetLayoutSpec {
+    pub pages: u32,
+    pub rows_per_page: u32,
+    pub cols_per_row: u32,
+    pub total_patches: u32,
+}
+
+/// Computes realistic page / row / column counts for common spectrophotometers on A4/A3/Letter.
+pub fn compute_sheet_layout(
+    instrument_code: &str,
+    paper_size: &str,
+    requested_patches: u32,
+) -> SheetLayoutSpec {
+    let (base_rows, base_cols) = match (instrument_code, paper_size) {
+        ("i1", "A3") => (32, 30),
+        ("i1", _) => (22, 24),
+        ("CM", "A3") => (26, 24),
+        ("CM", _) => (18, 16),
+        ("SP", _) => (16, 14),
+        _ => (20, 20),
+    };
+    let per_page = (base_rows * base_cols).max(1);
+    let pages = requested_patches.div_ceil(per_page).max(1);
+    let rows_needed = if pages == 1 {
+        requested_patches.div_ceil(base_cols).clamp(1, base_rows)
+    } else {
+        base_rows
+    };
+    SheetLayoutSpec {
+        pages,
+        rows_per_page: rows_needed,
+        cols_per_row: base_cols,
+        total_patches: requested_patches,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StripCellState {
+    Completed { target: Rgba8, measured: Rgba8 },
+    Active,
+    Failed,
+    Pending,
+}
+
+/// Renders the physical sheet strip map with active row highlight and completed/failed states.
+pub fn build_strip_workbench_grid(
+    width: f32,
+    height: f32,
+    rows: u32,
+    cols: u32,
+    completed_rows: u32,
+    active_row: u32,
+    failed_row: Option<u32>,
+) -> DrawList {
+    let mut dl = DrawList::new(width, height);
+    dl.push(DrawOp::FillRect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: height,
+        color: Rgba8::NEUTRAL_BG,
+    });
+
+    let rows = rows.clamp(1, 24);
+    let cols = cols.clamp(1, 24);
+    let pad = 10.0_f32;
+    let gap = 2.0_f32;
+    let cell_w = ((width - pad * 2.0 - gap * (cols - 1) as f32) / cols as f32).max(4.0);
+    let cell_h = ((height - pad * 2.0 - gap * (rows - 1) as f32) / rows as f32).max(4.0);
+
+    for r in 0..rows {
+        let y = pad + r as f32 * (cell_h + gap);
+        let is_active = r == active_row;
+        let is_failed = failed_row == Some(r);
+
+        for c in 0..cols {
+            let x = pad + c as f32 * (cell_w + gap);
+            let fill = if is_failed {
+                Rgba8::new(0xB8, 0x3B, 0x3B, 0xFF)
+            } else if r < completed_rows {
+                // Synthetic deterministic target swatch color per row/col
+                let cr = ((c * 220) / cols.max(1) + 25) as u8;
+                let cg = ((r * 210) / rows.max(1) + 25) as u8;
+                let cb = ((((rows - 1 - r) + c) * 180) / (rows + cols) + 35) as u8;
+                Rgba8::new(cr, cg, cb, 0xFF)
+            } else if is_active {
+                Rgba8::new(0x4E, 0x4E, 0x4E, 0xFF)
+            } else {
+                Rgba8::new(0x2B, 0x2B, 0x2B, 0xFF)
+            };
+
+            dl.push(DrawOp::FillRect {
+                x,
+                y,
+                w: cell_w,
+                h: cell_h,
+                color: fill,
+            });
+        }
+
+        if is_active || is_failed {
+            let border_color = if is_failed {
+                Rgba8::RED_CH
+            } else {
+                Rgba8::NEUTRAL_TEXT
+            };
+            let row_w = cols as f32 * cell_w + (cols - 1) as f32 * gap;
+            dl.push(DrawOp::StrokePolyline {
+                points: vec![
+                    (pad - 2.0, y - 1.5),
+                    (pad + row_w + 2.0, y - 1.5),
+                    (pad + row_w + 2.0, y + cell_h + 1.5),
+                    (pad - 2.0, y + cell_h + 1.5),
+                ],
+                closed: true,
+                width: 1.5,
+                color: border_color,
+            });
+        }
+    }
+
+    dl
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_sheet_pages_for_i1pro_a4() {
+        let layout = compute_sheet_layout("i1", "A4", 960);
+        assert_eq!(layout.pages, 2);
+        assert_eq!(layout.rows_per_page, 22);
+        assert_eq!(layout.cols_per_row, 24);
+    }
+
+    #[test]
+    fn builds_strip_workbench_draw_list() {
+        let dl = build_strip_workbench_grid(420.0, 220.0, 10, 12, 4, 4, None);
+        assert!(dl.ops.len() >= 120);
+    }
+}

@@ -7,6 +7,7 @@ members = [
     "crates/achroma-session",
     "crates/achroma-charts",
     "crates/achroma-hal",
+    "crates/achroma-net",
     "crates/achroma-core",
     "crates/achroma-ui",
     "apps/ui-preview",
@@ -41,6 +42,7 @@ achroma-argyll = { path = "crates/achroma-argyll" }
 achroma-session = { path = "crates/achroma-session" }
 achroma-charts = { path = "crates/achroma-charts" }
 achroma-hal = { path = "crates/achroma-hal" }
+achroma-net = { path = "crates/achroma-net" }
 achroma-core = { path = "crates/achroma-core" }
 achroma-ui = { path = "crates/achroma-ui" }
 

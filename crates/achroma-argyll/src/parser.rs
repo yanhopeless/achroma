@@ -35,6 +35,14 @@ pub struct TuningReading {
     pub blue_offset_pct: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpotReading {
+    pub xyz: [f64; 3],
+    pub lab: [f64; 3],
+    pub cct_kelvin: Option<f64>,
+    pub lux: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArgyllEvent {
     InstrumentDetected {
@@ -43,6 +51,7 @@ pub enum ArgyllEvent {
     },
     Prompt(InstrumentPrompt),
     TuningUpdate(TuningReading),
+    SpotUpdate(SpotReading),
     PatchProgress {
         current: u32,
         total: u32,
@@ -142,6 +151,10 @@ impl PtyStreamParser {
             out.push(ArgyllEvent::TuningUpdate(reading));
         }
 
+        if let Some(spot) = parse_spot_line(line) {
+            out.push(ArgyllEvent::SpotUpdate(spot));
+        }
+
         if let Some(row) = parse_ready_strip_row(line) {
             self.current_row = Some(row.clone());
             out.push(ArgyllEvent::Prompt(InstrumentPrompt::ReadyToScanStrip {
@@ -224,6 +237,45 @@ fn extract_number_after(haystack: &str, needle: &str) -> Option<f64> {
         .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'))
         .collect();
     num_str.parse::<f64>().ok()
+}
+
+fn parse_spot_line(line: &str) -> Option<SpotReading> {
+    // Recognizes Argyll spotread output:
+    // "Result is XYZ: 114.20 120.10 130.80, D50 Lab: 99.80 -0.21 0.45"
+    if !line.contains("Result is XYZ:") {
+        return None;
+    }
+    let after_xyz = line.split("Result is XYZ:").nth(1)?;
+    let xyz_nums: Vec<f64> = after_xyz
+        .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if xyz_nums.len() != 3 {
+        return None;
+    }
+    let lab = if let Some(after_lab) = line.split("Lab:").nth(1) {
+        let lab_nums: Vec<f64> = after_lab
+            .split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+            .filter(|s| !s.is_empty())
+            .take(3)
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if lab_nums.len() == 3 {
+            [lab_nums[0], lab_nums[1], lab_nums[2]]
+        } else {
+            [0.0; 3]
+        }
+    } else {
+        [0.0; 3]
+    };
+    Some(SpotReading {
+        xyz: [xyz_nums[0], xyz_nums[1], xyz_nums[2]],
+        lab,
+        cct_kelvin: extract_number_after(line, "CCT "),
+        lux: extract_number_after(line, "Lux "),
+    })
 }
 
 fn parse_ready_strip_row(line: &str) -> Option<String> {
