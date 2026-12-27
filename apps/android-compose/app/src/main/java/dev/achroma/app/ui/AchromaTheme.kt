@@ -30,20 +30,23 @@ private val NeutralGrayDarkScheme = darkColorScheme(
 
 @Composable
 fun AchromaTheme(
-    effectiveNeutralGray: Boolean,
+    themeMode: String,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (themeMode) {
+        "light" -> false
+        "dark", "neutral_gray" -> true
+        else -> systemDark
+    }
 
     val scheme = when {
-        // Strict zero-chroma neutral gray during measurement / spot / scanner alignment
-        effectiveNeutralGray -> NeutralGrayDarkScheme
-        // 100% genuine Android 12+ Material You / Monet dynamic color while browsing
+        themeMode == "neutral_gray" -> NeutralGrayDarkScheme
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        dark -> darkColorScheme()
+        useDark -> darkColorScheme()
         else -> lightColorScheme()
     }
 

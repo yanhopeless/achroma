@@ -1,7 +1,7 @@
 # Achroma 中文工程化文案（严禁营销腔、拟人鼓励与中英混杂）
 
 app-name = Achroma
-app-version = Achroma v1.0.0 · Apache-2.0
+app-version = Achroma v1.1.0 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
@@ -16,10 +16,15 @@ nav-profiles = 配置文件
 nav-instruments = 仪器与内核
 nav-settings = 设置
 
-# 顶栏与外观模式
-mode-neutral-gray = 中性灰锁定
-mode-auto-native = 跟随系统外观
-mode-neutral-auto-active = 中性灰（测量自动启用）
+# 顶栏与 4 档外观主题（绝不切页签突变）
+theme-label = 外观主题
+theme-system = 跟随系统
+theme-light = 浅色
+theme-dark = 深色
+theme-neutral-gray = 中性暗灰
+mode-neutral-gray = 中性暗灰
+mode-auto-native = 跟随系统
+mode-neutral-auto-active = 中性暗灰
 locale-switch = EN / 中文
 shell-inspector-toggle = 检查器
 shell-menu-title = 主菜单
@@ -39,10 +44,13 @@ status-downloading = 正在后台下载并校验 ArgyllCMS 3.5.0…
 
 # 显示器模块
 display-title = 显示器校准与验证
+display-subtab-calibrate = 校准与验证
+display-subtab-uniformity = 均匀度测试
 display-breadcrumb = 1. 设备与仪器  ›  2. 校准目标  ›  3. 硬件预调  ›  4. 特性化与验证
 display-section-device = 目标显示器与测色仪器
-display-section-target = 校准目标与自定义参数
-display-section-pipeline = 闭环校准流水线 (dispcal → dispread → colprof → profcheck)
+display-section-target = 校准目标与精确数值参数
+display-section-wizard = 一键全自动闭环校准
+display-section-pipeline = 手动分步命令 (dispcal → dispread → colprof → profcheck)
 display-section-cli = ArgyllCMS 命令行预览
 display-section-verify = 校准验证报告 (ΔE2000)
 display-section-history = 校准历史与稳定性趋势
@@ -56,8 +64,10 @@ display-preset-p3 = Display P3 (D65 · 120 cd/m²)
 display-preset-softproof = 印刷软打样 (D50 · 90 cd/m² · L*)
 display-preset-native = 原生仅特性化
 display-target-wp = 白点色温 (K)
+display-target-xy = 自定义白点 CIE (x, y)
 display-target-lum = 目标亮度 (cd/m²)
 display-target-curve = 色调响应曲线
+display-target-gamma = 自定义 Gamma
 display-target-quality = 校准精度
 display-quality-low = 快速 (-ql)
 display-quality-medium = 标准 (-qm)
@@ -65,10 +75,15 @@ display-quality-high = 高精度 (-qh)
 display-ccss-import = 导入 CCSS / CCMX 校正
 display-ccss-clear = 清除光谱校正
 display-ccmx-wizard = 生成 3×3 CCMX 矩阵
-display-step-dispcal = 1. 运行 dispcal（校准）
-display-step-dispread = 2. 运行 dispread（采样）
-display-step-colprof = 3. 运行 colprof（建档）
-display-step-profcheck = 4. 运行 profcheck（验证）
+display-wizard-start = 启动一键闭环校准
+display-wizard-osd-done = 完成 OSD 调校，继续自动测量
+display-wizard-cancel = 取消自动向导
+display-wizard-skip-osd = 跳过 OSD 调校（笔记本 / 无 OSD 面板）
+display-wizard-auto-deploy = 验证通过后自动部署 ICC 并记录历史
+display-step-dispcal = 1. 校准 (dispcal)
+display-step-dispread = 2. 采样 (dispread)
+display-step-colprof = 3. 建档 (colprof)
+display-step-profcheck = 4. 验证 (profcheck)
 display-step-stop = 停止当前任务
 display-action-hud = 硬件预调 HUD
 display-action-start = 开始测量
@@ -83,6 +98,15 @@ display-history-summary = 共 {$count} 条校准记录 · 最新 {$cct} K · 均
 display-history-empty = 当前显示器暂无校准历史。点击「记录本次快照」写入本地账本。
 verify-pass = 通过
 verify-fail = 未通过
+
+# 显示器均匀度测试 (ISO 12646)
+uniformity-title = 显示器亮度与白点均匀度 (ISO 12646)
+uniformity-grid-9 = 9 点 (3×3)
+uniformity-grid-25 = 25 点 (5×5)
+uniformity-measure-cell = 测量选中区域
+uniformity-measure-demo = 填充全屏实测样本
+uniformity-reset = 重置网格
+uniformity-criterion = ISO 12646 判据：相对中心亮度偏差 ≤ 10% 且白点 ΔE2000 ≤ 3.0
 
 # 原始 PTY 按键与样本回放
 pty-key-space = 按键：Space
@@ -106,7 +130,7 @@ hud-hint-ok = 白点与亮度已落入容差范围，可继续自动测量。
 # 打印机模块
 printer-title = 打印机特性化（.colproj）
 printer-breadcrumb = 1. 生成色表  ›  2. 无色彩管理打印  ›  3. 条带扫描  ›  4. 生成配置
-printer-resume-note = 打印色表后请静置干燥 12–24 小时。工程自动保存为 .colproj 归档，可随时跨天或转入 Android 端继续扫条带。
+printer-resume-note = 打印色表后请静置干燥 12–24 小时。点击任意行可重新定位并重扫该行条带。
 printer-section-chart = 色表拼版与无色彩管理打印
 printer-section-workbench = 条带扫描工作台 (chartread -r)
 printer-section-pipeline = 打印机闭环命令 (targen → printtarg → chartread → colprof)
@@ -117,6 +141,7 @@ printer-step-targen = 1. 生成色块 (targen)
 printer-step-printtarg = 2. 拼版导出 (printtarg)
 printer-step-chartread = 3. 扫条带 (chartread)
 printer-step-colprof = 4. 生成 ICC (colprof)
+printer-rescan-row-hint = 点击条带图任意行可直接重扫该行
 printer-sheet-summary = {$name} · 共 {$pages} 页 {$paper} · {$rows} 行 × {$cols} 列 · {$channel}
 printer-row-status = 当前行 {$row}（{$done} / {$total}） · 方向：从左向右 → · 命令：{$cli}
 printer-action-scan-ok = 模拟扫描下一行（通过）
@@ -131,7 +156,9 @@ printer-strip-error = 行 {$row}（{$index} / {$total}）读数异常：滑动�
 scanner-title = 扫描仪与翻拍色卡特性化
 scanner-breadcrumb = 1. 导入 16-bit 原图  ›  2. 四角定位与采样框  ›  3. scanin 与建档
 scanner-section-target = 色卡模板与 16-bit 原图体检
-scanner-section-canvas = 16-bit 视口与四角定位（拖拽控制柄触发 2.5× 放大镜）
+scanner-section-canvas = 16-bit 视口与四角定位（中性围框）
+scanner-mode-corners = 拖拽角点模式
+scanner-mode-pan = 平移画布模式
 scanner-action-import-tiff = 导入 16-bit TIFF 原图
 scanner-action-import-ref = 选择色卡参考文件 (.txt/.cie)
 scanner-action-reset-view = 重置视角与角点
@@ -150,9 +177,15 @@ scanner-clip-warning = 检测到 {$count} 个高光裁切像素（≥ 65500 / 65
 # 点测与光谱
 spot-title = 实时点测与光谱仪
 spot-section-live = 实时读数与光谱功率分布 (380–730 nm)
+spot-swatch-measured = 实测色
+spot-swatch-reference = 基准色
 spot-luminance = 亮度
 spot-cct = 相关色温
 spot-de = 色差 ΔE2000
+spot-cri = 显色指数 (估算)
+spot-ambient-advice = 环境光建议目标亮度
+spot-apply-recommended = 套用至显示器目标亮度
+spot-continuous = 连续测量模式
 spot-no-ref = 未设色差基准
 spot-de-ref = 相对基准 ΔE2000：{$de}
 spot-mode-ambient = 环境光模式 (-a)
@@ -161,12 +194,20 @@ spot-action-measure = 触发单次测量
 spot-action-set-ref = 设为色差基准
 spot-action-run-live = 启动实机 spotread
 
-# ICC 配置文件与双对比
-profiles-title = ICC 配置文件与双色域对比
+# ICC 配置文件、双对比与 3D LUT (.cube)
+profiles-title = ICC 配置文件与 3D LUT
+profiles-subtab-inspector = ICC 检视与双对比
+profiles-subtab-lut3d = 3D LUT (.cube) 导出
 profiles-section-dirs = 系统与本地 ICC 配置文件
 profiles-section-inspector = 配置文件详细检视 (moxcms + vcgt/MHC2)
 profiles-section-gamut = 双 ICC 色域叠加对比
 profiles-section-deploy = 系统与 Wayland 合成器配置部署
+profiles-section-lut3d = 3D LUT (.cube) 调色与播放查找表生成
+profiles-lut-source = 源色彩空间
+profiles-lut-grid = 3D 网格精度
+profiles-lut-intent = 渲染意图
+profiles-lut-export = 导出 .cube 3D LUT
+profiles-lut-note = 兼容 DaVinci Resolve / madVR / OBS / ReShade。优先调用 ArgyllCMS collink，未安装时自动以纯 Rust moxcms 计算导出。
 profiles-action-import = 导入主 .icc / .icm
 profiles-action-import-compare = 导入第 2 份对照 ICC
 profiles-action-compare-p3 = 对照：内置 Display P3
@@ -219,13 +260,13 @@ settings-tab-general = 通用与外观
 settings-tab-targets = 默认校准参数
 settings-tab-runtime = Argyll 与路径
 settings-tab-about = 关于 Achroma
-settings-section-general = 外观、语言与持久化配置 (config.toml)
-settings-neutral-lock-sub = 全界面强制无色偏中性暗灰；关闭时仅在测量、预调 HUD、扫描仪和点测时自动切换
+settings-section-general = 外观主题、语言与持久化配置 (config.toml)
+settings-neutral-lock-sub = 仅在手动选为「中性暗灰」时整窗启用零色偏暗灰，切换页签不再突变
 settings-vcgt-guard = 托盘 VCGT 守护（防游戏/唤醒重置 Gamma LUT）
 settings-argyll-path = 自定义 ArgyllCMS bin 目录
 settings-jobs-path = 校准会话工作目录 (jobs)
 settings-dweb-port = Wayland -dweb 桥接端口
-settings-about-body = Achroma v1.0.0（Apache-2.0）采用纯 Rust 色彩科学核心 + 四端真原生系统外壳。Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
+settings-about-body = Achroma v1.1.0（Apache-2.0）采用纯 Rust 色彩科学核心 + 五端真原生系统外壳（Linux、macOS、Windows、Android、iOS）。桌面 Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：保持加载

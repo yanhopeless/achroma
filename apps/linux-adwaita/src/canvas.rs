@@ -1,7 +1,7 @@
-//! Native GTK4/Cairo vector DrawList renderer and zero-copy `gdk::MemoryTexture` bridge
-//! for 16-bit scanner viewports and 2.5x magnifier loupes on Wayland.
+//! Native GTK4/Cairo vector DrawList renderer (`FillRect`, `FillPolygon`, `StrokePolyline`,
+//! `FillCircle`, `DrawText`) and zero-copy `gdk::MemoryTexture` bridge for 16-bit viewports.
 
-use achroma_charts::{DrawList, DrawOp, Rgba8};
+use achroma_charts::{DrawList, DrawOp, Rgba8, TextAlign};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
@@ -13,6 +13,18 @@ pub fn draw_list_on_cairo(cr: &cairo::Context, dl: &DrawList) {
             DrawOp::FillRect { x, y, w, h, color } => {
                 set_color(cr, *color);
                 cr.rectangle(f64::from(*x), f64::from(*y), f64::from(*w), f64::from(*h));
+                let _ = cr.fill();
+            }
+            DrawOp::FillPolygon { points, color } => {
+                if points.len() < 3 {
+                    continue;
+                }
+                set_color(cr, *color);
+                cr.move_to(f64::from(points[0].0), f64::from(points[0].1));
+                for &(px, py) in &points[1..] {
+                    cr.line_to(f64::from(px), f64::from(py));
+                }
+                cr.close_path();
                 let _ = cr.fill();
             }
             DrawOp::StrokePolyline {
@@ -52,6 +64,28 @@ pub fn draw_list_on_cairo(cr: &cairo::Context, dl: &DrawList) {
                     std::f64::consts::TAU,
                 );
                 let _ = cr.fill();
+            }
+            DrawOp::DrawText {
+                x,
+                y,
+                text,
+                size,
+                color,
+                align,
+            } => {
+                set_color(cr, *color);
+                cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+                cr.set_font_size(f64::from(*size));
+                let mut tx = f64::from(*x);
+                if let Ok(ext) = cr.text_extents(text) {
+                    match align {
+                        TextAlign::Left => {}
+                        TextAlign::Center => tx -= ext.width() * 0.5 + ext.x_bearing(),
+                        TextAlign::Right => tx -= ext.width() + ext.x_bearing(),
+                    }
+                }
+                cr.move_to(tx, f64::from(*y));
+                let _ = cr.show_text(text);
             }
         }
     }

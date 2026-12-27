@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
-using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -22,6 +22,7 @@ internal static class DrawListRenderer
         var srcH = doc.RootElement.TryGetProperty("height", out var hProp) ? hProp.GetDouble() : height;
         var sx = width / Math.Max(srcW, 1.0);
         var sy = height / Math.Max(srcH, 1.0);
+        var scaleMin = Math.Min(sx, sy);
 
         foreach (var op in ops.EnumerateArray())
         {
@@ -36,6 +37,23 @@ internal static class DrawListRenderer
                 Canvas.SetLeft(r, rect.GetProperty("x").GetDouble() * sx);
                 Canvas.SetTop(r, rect.GetProperty("y").GetDouble() * sy);
                 canvas.Children.Add(r);
+            }
+            else if (op.TryGetProperty("FillPolygon", out var fillPoly))
+            {
+                var pts = new PointCollection();
+                foreach (var pt in fillPoly.GetProperty("points").EnumerateArray())
+                {
+                    pts.Add(new Point(pt[0].GetDouble() * sx, pt[1].GetDouble() * sy));
+                }
+                if (pts.Count >= 3)
+                {
+                    var poly = new Polygon
+                    {
+                        Points = pts,
+                        Fill = new SolidColorBrush(ReadColor(fillPoly.GetProperty("color")))
+                    };
+                    canvas.Children.Add(poly);
+                }
             }
             else if (op.TryGetProperty("StrokePolyline", out var poly))
             {
@@ -69,6 +87,31 @@ internal static class DrawListRenderer
                 Canvas.SetLeft(el, circle.GetProperty("cx").GetDouble() * sx - rad);
                 Canvas.SetTop(el, circle.GetProperty("cy").GetDouble() * sy - rad);
                 canvas.Children.Add(el);
+            }
+            else if (op.TryGetProperty("DrawText", out var txt))
+            {
+                var fontSize = Math.Max(8.0, txt.GetProperty("size").GetDouble() * scaleMin);
+                var tb = new TextBlock
+                {
+                    Text = txt.GetProperty("text").GetString() ?? "",
+                    FontSize = fontSize,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = new SolidColorBrush(ReadColor(txt.GetProperty("color"))),
+                    IsHitTestVisible = false
+                };
+                tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var align = txt.GetProperty("align").GetString() ?? "left";
+                var x = txt.GetProperty("x").GetDouble() * sx;
+                var y = txt.GetProperty("y").GetDouble() * sy;
+                var left = align switch
+                {
+                    "center" => x - tb.DesiredSize.Width * 0.5,
+                    "right" => x - tb.DesiredSize.Width,
+                    _ => x
+                };
+                Canvas.SetLeft(tb, left);
+                Canvas.SetTop(tb, y - tb.DesiredSize.Height * 0.85);
+                canvas.Children.Add(tb);
             }
         }
         return canvas;

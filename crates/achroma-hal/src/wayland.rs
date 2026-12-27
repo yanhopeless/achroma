@@ -245,6 +245,20 @@ pub fn build_deploy_plan(
             };
         }
 
+        if cfg!(target_os = "ios") || cfg!(target_os = "android") {
+            return CompositorDeployPlan {
+                backend_label: if cfg!(target_os = "ios") {
+                    "iOS Files / App Sandbox".to_owned()
+                } else {
+                    "Android SAF / App Sandbox".to_owned()
+                },
+                install_target_path: target.clone(),
+                apply_command_preview: format!("Export ICC / 3D LUT -> {}", target_str),
+                bypass_command_preview: "Mobile OS color management is sandboxed; use Wireless Patch Receiver for verification.".to_owned(),
+                notes: "Verify screen accuracy or export ICC / .cube 3D LUT via the native system share/files sheet.".to_owned(),
+            };
+        }
+
         return CompositorDeployPlan {
             backend_label: "Linux X11 (XRandR + dispwin)".to_owned(),
             install_target_path: target.clone(),

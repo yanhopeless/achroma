@@ -24,7 +24,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          cargo fmt --all -- --check
+          rustfmt --edition 2024 --check apps/linux-adwaita/src/*.rs
 
       - name: Run Clippy across core workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -103,24 +105,25 @@ jobs:
           path: apps/linux-adwaita/target/release/achroma
           retention-days: 14
 
-  macos-universal:
-    name: macOS Universal (arm64 + x86_64 SwiftUI + AppKit)
+  apple-macos-ios:
+    name: Apple macOS Universal & iOS arm64 (SwiftUI)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain (arm64 + x86_64)
+      - name: Install Rust toolchain (macOS arm64/x86_64 + iOS arm64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Run core tests & build Universal libachroma_ffi.a
+      - name: Run core tests & build Apple libachroma_ffi.a libraries
         run: |
           cargo test --workspace
           cargo build -p achroma-ffi --target aarch64-apple-darwin --release
           cargo build -p achroma-ffi --target x86_64-apple-darwin --release
+          cargo build -p achroma-ffi --target aarch64-apple-ios --release
           mkdir -p target/universal
           lipo -create \
             target/aarch64-apple-darwin/release/libachroma_ffi.a \
@@ -128,7 +131,7 @@ jobs:
             -output target/universal/libachroma_ffi.a
           lipo -info target/universal/libachroma_ffi.a
 
-      - name: Build Universal SwiftUI binary (arm64 + x86_64)
+      - name: Build macOS Universal SwiftUI binary (arm64 + x86_64)
         run: |
           swift build --package-path apps/macos-swiftui --scratch-path build/swift-arm64 \
             -c release --arch arm64 \
@@ -145,11 +148,34 @@ jobs:
             -output build/universal/Achroma
           lipo -info build/universal/Achroma
 
+      - name: Build native iOS arm64 SwiftUI app (XcodeGen + xcodebuild)
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec apps/ios-swiftui/project.yml --project apps/ios-swiftui
+          xcodebuild \
+            -project apps/ios-swiftui/AchromaIOS.xcodeproj \
+            -scheme AchromaIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          ls -la build/ios-derived/Build/Products/Release-iphoneos/Achroma.app
+
       - name: Upload macOS Universal binary
         uses: actions/upload-artifact@v7
         with:
           name: achroma-macos-swiftui-universal
           path: build/universal/Achroma
+          retention-days: 14
+
+      - name: Upload iOS arm64 app bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-ios-swiftui-arm64
+          path: build/ios-derived/Build/Products/Release-iphoneos/Achroma.app
           retention-days: 14
 
   windows-x86_64:

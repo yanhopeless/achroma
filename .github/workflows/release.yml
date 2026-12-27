@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "v1.1.0"
 
 permissions:
   contents: write
@@ -166,8 +166,8 @@ jobs:
           name: release-linux-aarch64
           path: dist/*.tar.gz
 
-  package-macos-universal:
-    name: Package macOS Universal arm64+x86_64 (Bundled + Lite)
+  package-apple:
+    name: Package macOS Universal (Bundled + Lite) & iOS arm64 (.ipa)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -182,14 +182,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build Universal libachroma_ffi.a & SwiftUI binary
+      - name: Build Apple libachroma_ffi.a & macOS Universal SwiftUI binary
         run: |
           set -euo pipefail
           cargo build -p achroma-ffi --target aarch64-apple-darwin --release
           cargo build -p achroma-ffi --target x86_64-apple-darwin --release
+          cargo build -p achroma-ffi --target aarch64-apple-ios --release
+
           swift build --package-path apps/macos-swiftui --scratch-path build/swift-arm64 \
             -c release --arch arm64 \
             -Xlinker -L"${PWD}/target/aarch64-apple-darwin/release" \
@@ -269,10 +271,34 @@ jobs:
           codesign --force --deep --sign - "${APP_BUNDLED}"
           tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
+      - name: Build & Package native iOS arm64 unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          brew install xcodegen
+          xcodegen generate --spec apps/ios-swiftui/project.yml --project apps/ios-swiftui
+          xcodebuild \
+            -project apps/ios-swiftui/AchromaIOS.xcodeproj \
+            -scheme AchromaIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/ios-derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+          mkdir -p build/ipa/Payload dist
+          cp -R build/ios-derived/Build/Products/Release-iphoneos/Achroma.app build/ipa/Payload/
+          (cd build/ipa && zip -qr "../../dist/achroma-${TAG}-ios-arm64-unsigned.ipa" Payload)
+          ls -lh "dist/achroma-${TAG}-ios-arm64-unsigned.ipa"
+
       - uses: actions/upload-artifact@v7
         with:
-          name: release-macos-universal
-          path: dist/*.tar.gz
+          name: release-apple
+          path: |
+            dist/*.tar.gz
+            dist/*.ipa
 
   package-windows-x86_64:
     name: Package Windows x86_64 (Bundled + Lite .zip)
@@ -472,7 +498,7 @@ jobs:
     needs:
       - package-linux-x86_64
       - package-linux-aarch64
-      - package-macos-universal
+      - package-apple
       - package-windows-x86_64
       - package-windows-arm64
       - package-android
@@ -491,18 +517,18 @@ jobs:
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           cd dist
-          sha256sum *.tar.gz *.zip *.apk > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip *.apk *.ipa > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           cat > release-notes.md <<EOF
           ## Achroma ${TAG}
 
-          Full closed-loop **ArgyllCMS 3.5+** color calibration suite with a single pure-Rust color science/hardware/Wayland core and **four 100% OS-native UI shells** across **6 CPU/OS architectures**.
+          Open-source **ArgyllCMS 3.5+** closed-loop color calibration suite powered by a single pure-Rust core and **five 100% OS-native UI shells** across **7 CPU/OS architectures** (Linux x86_64/ARM64, macOS Universal, Windows x86_64/ARM64, Android arm64-v8a, and **iOS 17+ arm64**).
 
           ### Downloads / 下载说明
 
           Desktop releases are published in two editions:
-          - **Standard (\`*-bundled\`, recommended)**: Aggregates standalone official ArgyllCMS 3.5.0 sidecar binaries (\`argyll/bin\`, \`ref/\`, \`License.txt\`) for zero-setup out-of-the-box calibration.
+          - **Standard (\`*-bundled\`, recommended)**: Aggregates unmodified official standalone ArgyllCMS 3.5.0 sidecar binaries (\`argyll/bin\`, \`ref/\`, \`License.txt\`) for zero-setup out-of-the-box calibration.
           - **Lite (\`*-lite\`)**: App shell only; uses your system \`PATH\`, custom ArgyllCMS path in Settings, or built-in downloader.
 
           | Platform & Arch | Standard (Bundled ArgyllCMS) | Lite (App Only) |
@@ -513,22 +539,27 @@ jobs:
           | **Windows x86_64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-x86_64-bundled.zip\` | \`achroma-${TAG}-windows-x86_64-lite.zip\` |
           | **Windows ARM64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-arm64-bundled.zip\` | \`achroma-${TAG}-windows-arm64-lite.zip\` |
           | **Android arm64-v8a** (Kotlin Compose Material 3) | \`achroma-${TAG}-android-arm64.apk\` | — |
+          | **iOS 17+ arm64** (SwiftUI Universal iPhone/iPad) | \`achroma-${TAG}-ios-arm64-unsigned.ipa\` | — |
 
           - **macOS Gatekeeper note**: Ad-hoc signed Universal \`Achroma.app\`; if blocked on first launch, run \`xattr -dr com.apple.quarantine Achroma.app\`.
+          - **iOS sideload note**: Unsigned \`.ipa\` ready for AltStore, SideStore, Sideloadly, TrollStore, or Xcode re-signing.
           - **Checksums**: Verify all downloads against \`SHA256SUMS.txt\`.
 
-          ### Highlights in ${TAG} / 核心更新
-          - **Closed-Loop Calibration Pipelines**: Auto-managed session job folders (\`<data_dir>/jobs/<timestamp>_<stem>/\`) chaining \`dispcal -> targen/dispread -> colprof -> profcheck\` (Display), \`targen -> printtarg -> chartread -r -> colprof\` + \`.colproj\` intermediate bundling (Printer), and \`scanin -> colprof\` with live quad-aware dust/variance outlier detection & full-resolution zoom crop (Scanner).
-          - **Native Wayland \`-dweb\` Automatic Bridge**: Launching \`dispcal\` or \`dispread\` under native Wayland automatically starts the \`-dweb\` HTTP patch bridge driving Achroma's double-buffered 10-bit \`XRGB2101010\` \`wp_color_management_surface_v1\` identity patch surface, followed by honest compositor ICC deployment (\`kscreen-doctor\`, \`colormgr\`, \`hyprctl\`, \`dispwin\`).
-          - **Full Persistent Settings (\`config.toml\`) & 4-Platform Polish**: Persistent locale, neutral gray lock, OLED ABL guard, VCGT guard, custom ArgyllCMS & session job directories, Wayland \`-dweb\` port, default calibration targets, multi-display picker, custom White Point / Luminance / TRC / Quality, CCSS & 3×3 CCMX matrix wizard, live \`spotread -s\` SPD parsing, 2nd ICC comparison with ICC v4 parametric curves, native Canvas QR codes, and Android Fullscreen Wireless Patch Receiver mode.
-          - **License Isolation**: Achroma is **Apache-2.0**; bundled ArgyllCMS executables remain standalone external processes under **AGPL-3.0** (full \`License.txt\` and official source link included in \`ARGYLL_NOTICE.txt\`).
+          ### What's New in ${TAG} / 核心更新
+          - **4 Explicit Appearance Modes (Zero Unexpected Dark Flash)**: Replaced automatic tab-based dark switching with four user-controlled modes — **Follow System** (default), **Light**, **Dark**, and **Neutral Gray (\`#1C1C1C\`)**. Clicking **Scanner** or **Spot** keeps your chosen window appearance intact while isolating optical neutral surrounds inside the 16-bit target stage, color swatch comparison frame, Tuning HUD, and active calibration patch window.
+          - **Adaptive Light/Dark Scientific Charts**: Redesigned \`achroma-charts\` with polygon fills, axis tick labels, legends, Light/Dark adaptive themes, translucent CIE spectral locus, 48-band visible-spectrum rainbow SPD plot (\`380–730 nm\`), inline ΔE2000 heatmap labels, and printer row letters (\`A..V\`).
+          - **1-Click Auto Closed-Loop Calibration Wizard**: Chained 5-stage display wizard (\`dispcal -> targen/dispread -> colprof -> profcheck -> optional auto-deploy\`) with live progress, "Skip OSD Tuning" toggle for laptops, "Auto-Deploy ICC on Pass", and exact custom Kelvin (\`3000–10000 K\`), CIE \`x, y\` (\`-w x,y\`), luminance (\`40–1000 cd/m²\`), and custom Gamma (\`1.0–3.6\`).
+          - **Display Uniformity Test (9-pt 3×3 & 25-pt 5×5)**: Interactive clickable grid under Display with ISO 12646 evaluation (\`<= 10%\` luminance delta & \`<= 3.0 ΔE2000\` vs center).
+          - **3D LUT (\`.cube\`) Generator**: Export \`17³ / 33³ / 65³\` \`.cube\` LUTs from \`Rec.709 / sRGB / Display P3 / Rec.2020\` to the inspected display ICC (via Argyll \`collink\` with pure-Rust \`moxcms\` fallback) for DaVinci Resolve, OBS, and mpv.
+          - **Spot Meter, Scanner & Printer Ergonomics**: Split \`Measured | Reference\` color swatch inside a neutral surround, CIE \`xy\` & \`u'v'\`, CRI \`Ra / R9\`, continuous polling, ISO 12646 ambient Lux -> monitor luminance advice with 1-click Apply; Scanner \`[Drag Corners | Pan Canvas]\` mode toggle; Printer click-any-row-to-rescan on the strip workbench; native OS Pickers/ComboBoxes and top KPI strips across all shells.
+          - **Native iOS 17+ SwiftUI Client**: Universal iPhone (\`TabView\`) + iPad (\`NavigationSplitView\`) app linking \`libachroma_ffi.a\` directly, featuring OLED-safe Fullscreen Wireless Patch Receiver (\`isIdleTimerDisabled\`), LAN Patch Server + QR, Spot/CRI/SPD, Display Verification & Uniformity 9/25-pt, Dual-ICC & \`.cube\` 3D LUT export via iOS Files, 16-bit Scanner workbench, and Printer \`.colproj\` strip grid.
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" *.tar.gz *.zip *.apk SHA256SUMS.txt --clobber
+            gh release upload "${TAG}" *.tar.gz *.zip *.apk *.ipa SHA256SUMS.txt --clobber
             gh release edit "${TAG}" --notes-file release-notes.md
           else
-            gh release create "${TAG}" *.tar.gz *.zip *.apk SHA256SUMS.txt \
+            gh release create "${TAG}" *.tar.gz *.zip *.apk *.ipa SHA256SUMS.txt \
               --title "Achroma ${TAG}" \
               --notes-file release-notes.md
           fi

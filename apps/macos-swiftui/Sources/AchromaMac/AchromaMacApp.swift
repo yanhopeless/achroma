@@ -7,7 +7,7 @@ struct AchromaMacApp: App {
     var body: some Scene {
         WindowGroup("Achroma") {
             MainSplitShell(store: store)
-                .frame(minWidth: 1040, minHeight: 700)
+                .frame(minWidth: 1080, minHeight: 720)
         }
         .commands {
             CommandGroup(after: .sidebar) {
@@ -15,8 +15,11 @@ struct AchromaMacApp: App {
                     .keyboardShortcut("h", modifiers: [.command])
                 Button("Inspector") { store.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.option, .command])
-                Button(store.snapshot.t("mode-neutral-gray")) { store.send("toggle_neutral_gray_lock") }
-                    .keyboardShortcut("g", modifiers: [.shift, .command])
+                Button(store.snapshot.t("theme-neutral-gray")) {
+                    let next = store.snapshot.theme_mode == "neutral_gray" ? "system" : "neutral_gray"
+                    store.send(["type": "set_theme_mode", "mode": next])
+                }
+                .keyboardShortcut("g", modifiers: [.shift, .command])
                 Button(store.snapshot.t("action-rescan")) { store.send("rescan_environment") }
                     .keyboardShortcut("r", modifiers: [.command])
             }
@@ -24,7 +27,7 @@ struct AchromaMacApp: App {
 
         Settings {
             MacSettingsView(store: store)
-                .frame(width: 580, height: 420)
+                .frame(width: 600, height: 460)
         }
 
         MenuBarExtra("Achroma", systemImage: "eyedropper.halffull") {
@@ -32,7 +35,10 @@ struct AchromaMacApp: App {
             Text(String(format: "ΔE %.2f · %.0f K", store.snapshot.verify_mean_de, store.snapshot.tuning_cct_k))
             Divider()
             Button(store.snapshot.t("display-action-hud")) { store.showTuningHud.toggle() }
-            Button(store.snapshot.t("mode-neutral-gray")) { store.send("toggle_neutral_gray_lock") }
+            Button(store.snapshot.t("theme-neutral-gray")) {
+                let next = store.snapshot.theme_mode == "neutral_gray" ? "system" : "neutral_gray"
+                store.send(["type": "set_theme_mode", "mode": next])
+            }
             Button(store.snapshot.t("action-rescan")) { store.send("rescan_environment") }
             Divider()
             Button("Quit Achroma") { NSApplication.shared.terminate(nil) }
@@ -42,6 +48,23 @@ struct AchromaMacApp: App {
 
 struct MainSplitShell: View {
     @ObservedObject var store: AchromaStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    private func preferredScheme(for mode: String) -> ColorScheme? {
+        switch mode {
+        case "light": return .light
+        case "dark", "neutral_gray": return .dark
+        default: return nil
+        }
+    }
+
+    private func syncSystemTheme() {
+        guard store.snapshot.theme_mode == "system" else { return }
+        let isDark = colorScheme == .dark
+        if store.snapshot.chart_dark_mode != isDark {
+            store.send(["type": "set_system_dark_mode", "dark": isDark])
+        }
+    }
 
     var body: some View {
         let s = store.snapshot
@@ -105,15 +128,24 @@ struct MainSplitShell: View {
         .sheet(isPresented: $store.showTuningHud) {
             TuningHudSheet(store: store)
         }
-        .preferredColorScheme(s.effective_neutral_gray ? .dark : nil)
+        .preferredColorScheme(preferredScheme(for: s.theme_mode))
+        .onAppear { syncSystemTheme() }
+        .onChange(of: colorScheme) { _, _ in syncSystemTheme() }
+        .onChange(of: s.theme_mode) { _, _ in syncSystemTheme() }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Toggle(isOn: Binding(
-                    get: { s.neutral_gray_locked },
-                    set: { _ in store.send("toggle_neutral_gray_lock") }
+                Picker(s.t("theme-label"), selection: Binding(
+                    get: { s.theme_mode },
+                    set: { mode in store.send(["type": "set_theme_mode", "mode": mode]) }
                 )) {
-                    Label(s.t("mode-neutral-gray"), systemImage: "circle.lefthalf.filled")
+                    Text(s.t("theme-system")).tag("system")
+                    Text(s.t("theme-light")).tag("light")
+                    Text(s.t("theme-dark")).tag("dark")
+                    Text(s.t("theme-neutral-gray")).tag("neutral_gray")
                 }
+                .pickerStyle(.menu)
+                .frame(width: 150)
+
                 Button(s.t("locale-switch")) { store.send("toggle_locale") }
                 Button {
                     store.showInspector.toggle()
@@ -164,6 +196,7 @@ struct TuningHudSheet: View {
         }
         .padding(20)
         .frame(width: 460)
+        .background(Color(red: 0.11, green: 0.11, blue: 0.11))
         .preferredColorScheme(.dark)
     }
 
@@ -223,13 +256,26 @@ struct MacSettingsView: View {
         let s = store.snapshot
         TabView {
             Form {
-                Toggle(s.t("mode-neutral-gray"), isOn: Binding(
-                    get: { s.neutral_gray_locked },
-                    set: { _ in store.send("toggle_neutral_gray_lock") }
-                ))
+                Picker(s.t("theme-label"), selection: Binding(
+                    get: { s.theme_mode },
+                    set: { mode in store.send(["type": "set_theme_mode", "mode": mode]) }
+                )) {
+                    Text(s.t("theme-system")).tag("system")
+                    Text(s.t("theme-light")).tag("light")
+                    Text(s.t("theme-dark")).tag("dark")
+                    Text(s.t("theme-neutral-gray")).tag("neutral_gray")
+                }
                 Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
                     get: { s.oled_panel_guard },
                     set: { _ in store.send("toggle_oled_guard") }
+                ))
+                Toggle(s.t("display-wizard-skip-osd"), isOn: Binding(
+                    get: { s.skip_osd_tuning },
+                    set: { v in store.send(["type": "set_skip_osd_tuning", "skip": v]) }
+                ))
+                Toggle(s.t("display-wizard-auto-deploy"), isOn: Binding(
+                    get: { s.auto_deploy_on_pass },
+                    set: { v in store.send(["type": "set_auto_deploy_on_pass", "enabled": v]) }
                 ))
                 Toggle(s.t("settings-vcgt-guard"), isOn: Binding(
                     get: { s.vcgt_tray_guard_active },

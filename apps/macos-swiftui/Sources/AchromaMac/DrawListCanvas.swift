@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Hardware-accelerated SwiftUI Canvas drawing Rust `achroma-charts` `DrawList` primitives.
+/// Hardware-accelerated SwiftUI Canvas drawing Rust `achroma-charts` `DrawList` primitives
+/// (`FillRect`, `FillPolygon`, `StrokePolyline`, `FillCircle`, `DrawText`).
 struct DrawListCanvas: View {
     let drawList: DrawListDTO
 
@@ -8,6 +9,8 @@ struct DrawListCanvas: View {
         Canvas { context, size in
             let sx = size.width / CGFloat(max(drawList.width, 1))
             let sy = size.height / CGFloat(max(drawList.height, 1))
+            let scaleMin = min(sx, sy)
+
             for op in drawList.ops {
                 switch op {
                 case let .fillRect(x, y, w, h, color):
@@ -18,6 +21,17 @@ struct DrawListCanvas: View {
                         height: CGFloat(h) * sy
                     )
                     context.fill(Path(rect), with: .color(color.swiftUIColor))
+
+                case let .fillPolygon(points, color):
+                    guard points.count >= 3 else { continue }
+                    var path = Path()
+                    path.move(to: CGPoint(x: CGFloat(points[0][0]) * sx, y: CGFloat(points[0][1]) * sy))
+                    for pt in points.dropFirst() where pt.count >= 2 {
+                        path.addLine(to: CGPoint(x: CGFloat(pt[0]) * sx, y: CGFloat(pt[1]) * sy))
+                    }
+                    path.closeSubpath()
+                    context.fill(path, with: .color(color.swiftUIColor))
+
                 case let .strokePolyline(points, closed, width, color):
                     guard points.count >= 2 else { continue }
                     var path = Path()
@@ -31,6 +45,7 @@ struct DrawListCanvas: View {
                         with: .color(color.swiftUIColor),
                         style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round, lineJoin: .round)
                     )
+
                 case let .fillCircle(cx, cy, radius, color):
                     let r = CGFloat(radius)
                     let rect = CGRect(
@@ -40,6 +55,23 @@ struct DrawListCanvas: View {
                         height: r * 2
                     )
                     context.fill(Path(ellipseIn: rect), with: .color(color.swiftUIColor))
+
+                case let .drawText(x, y, text, fontSize, color, align):
+                    let anchor: UnitPoint
+                    switch align {
+                    case "center": anchor = .bottom
+                    case "right": anchor = .bottomTrailing
+                    default: anchor = .bottomLeading
+                    }
+                    let ptSize = max(8.0, CGFloat(fontSize) * scaleMin)
+                    let resolved = Text(text)
+                        .font(.system(size: ptSize, weight: .medium, design: .default))
+                        .foregroundColor(color.swiftUIColor)
+                    context.draw(
+                        resolved,
+                        at: CGPoint(x: CGFloat(x) * sx, y: CGFloat(y) * sy + ptSize * 0.15),
+                        anchor: anchor
+                    )
                 }
             }
         }

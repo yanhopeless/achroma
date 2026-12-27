@@ -12,9 +12,9 @@ pub mod runner;
 pub mod version;
 
 pub use command::{
-    CalQuality, ChartReadArgs, ColProfAlgorithm, ColProfArgs, DispReadArgs, DispWinArgs,
-    DisplayCalArgs, PrintTargArgs, ProfCheckArgs, ScanInArgs, SpotReadArgs, TargetGenArgs,
-    ToneCurveTarget,
+    CalQuality, ChartReadArgs, ColLinkArgs, ColProfAlgorithm, ColProfArgs, DispReadArgs,
+    DispWinArgs, DisplayCalArgs, PrintTargArgs, ProfCheckArgs, ScanInArgs, SpotReadArgs,
+    TargetGenArgs, ToneCurveTarget,
 };
 pub use discovery::{
     bundled_sidecar_dirs, default_managed_argyll_dir, discover_argyll, resolve_ref_file,

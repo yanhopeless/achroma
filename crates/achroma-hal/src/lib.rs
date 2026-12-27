@@ -20,6 +20,7 @@ pub enum HostPlatform {
     MacOs,
     Linux,
     Android,
+    Ios,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +30,7 @@ pub enum DisplayPipelineStatus {
     WaylandCompositorIccOnly,
     MacOsXdrReferenceLocked,
     AndroidVerifyAndExportOnly,
+    IosVerifyAndExportOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,13 +307,47 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
             preflight_checks: vec![PreFlightCheck {
                 id: "android-usb-otg".into(),
                 ok: true,
-                detail: "Android UsbManager OTG FD bridge via NshView host".into(),
+                detail: "Android UsbManager OTG FD bridge via Kotlin JNI".into(),
             }],
             wayland: WaylandCapabilities::default(),
         }
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
+    #[cfg(target_os = "ios")]
+    {
+        let dir = std::env::var("ACHROMA_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("profiles");
+        PlatformCapabilities {
+            platform: HostPlatform::Ios,
+            display_pipeline: DisplayPipelineStatus::IosVerifyAndExportOnly,
+            supports_vcgt_tray_guard: false,
+            unmanaged_print_channel: "Files App .colproj, 3D LUT (.cube) & Untagged TIFF Export".into(),
+            profile_search_dirs: vec![dir.clone()],
+            profile_install_dir: dir,
+            displays: vec![DisplayDescriptor {
+                index: 1,
+                connector: "Internal".into(),
+                model_name: "iOS Display (Verify & Wireless Patch)".into(),
+                active_icc: None,
+            }],
+            usb_instruments: Vec::new(),
+            preflight_checks: vec![PreFlightCheck {
+                id: "ios-display".into(),
+                ok: true,
+                detail: "iOS SwiftUI native shell · Wireless Patch Receiver & offline ICC/3D LUT workbench".into(),
+            }],
+            wayland: WaylandCapabilities::default(),
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     {
         let wayland = probe_wayland_capabilities();
         let is_wayland = wayland.active;

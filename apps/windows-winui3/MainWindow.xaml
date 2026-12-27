@@ -28,7 +28,7 @@
             </Grid>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <ToggleButton x:Name="NeutralToggle" Content="Neutral Gray" Click="OnNeutralToggleClick" />
+                <ComboBox x:Name="ThemeCombo" Width="156" SelectionChanged="OnThemeComboChanged" />
                 <Button x:Name="LocaleButton" Content="中文 / EN" Click="OnLocaleClick" />
             </StackPanel>
         </Grid>
@@ -69,7 +69,7 @@
                 </Grid.RowDefinitions>
                 <InfoBar x:Name="NoticeBar" Grid.Row="0" IsOpen="False" Severity="Informational" Closed="OnNoticeClosed" />
                 <ScrollViewer x:Name="MainScroller" Grid.Row="1" Padding="24,16,24,28">
-                    <StackPanel x:Name="ContentHost" Spacing="16" MaxWidth="980" HorizontalAlignment="Left" />
+                    <StackPanel x:Name="ContentHost" Spacing="16" MaxWidth="1000" HorizontalAlignment="Left" />
                 </ScrollViewer>
             </Grid>
         </NavigationView>

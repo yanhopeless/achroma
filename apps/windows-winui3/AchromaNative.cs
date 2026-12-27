@@ -123,7 +123,11 @@ public sealed class UiSnapshotDto
 {
     [JsonPropertyName("snapshot_version")] public ulong SnapshotVersion { get; set; }
     [JsonPropertyName("route")] public string Route { get; set; } = "display";
+    [JsonPropertyName("display_subtab")] public string DisplaySubtab { get; set; } = "calibrate";
+    [JsonPropertyName("profiles_subtab")] public string ProfilesSubtab { get; set; } = "inspector";
     [JsonPropertyName("locale")] public string Locale { get; set; } = "zh-CN";
+    [JsonPropertyName("theme_mode")] public string ThemeMode { get; set; } = "system";
+    [JsonPropertyName("chart_dark_mode")] public bool ChartDarkMode { get; set; }
     [JsonPropertyName("neutral_gray_locked")] public bool NeutralGrayLocked { get; set; }
     [JsonPropertyName("effective_neutral_gray")] public bool EffectiveNeutralGray { get; set; }
     [JsonPropertyName("oled_panel_guard")] public bool OledPanelGuard { get; set; }
@@ -138,9 +142,17 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("patch_progress_total")] public uint? PatchProgressTotal { get; set; }
     [JsonPropertyName("active_job_dir")] public string? ActiveJobDir { get; set; }
     [JsonPropertyName("notice")] public string? Notice { get; set; }
+    // Auto Calibration Wizard
+    [JsonPropertyName("auto_cal_stage")] public string AutoCalStage { get; set; } = "idle";
+    [JsonPropertyName("auto_cal_step_index")] public byte AutoCalStepIndex { get; set; }
+    [JsonPropertyName("skip_osd_tuning")] public bool SkipOsdTuning { get; set; }
+    [JsonPropertyName("auto_deploy_on_pass")] public bool AutoDeployOnPass { get; set; }
+    // Display Targets
     [JsonPropertyName("selected_display_index")] public int SelectedDisplayIndex { get; set; }
     [JsonPropertyName("preset")] public string Preset { get; set; } = "srgb_d65";
     [JsonPropertyName("display_white_point_k")] public uint? DisplayWhitePointK { get; set; }
+    [JsonPropertyName("display_white_x")] public double? DisplayWhiteX { get; set; }
+    [JsonPropertyName("display_white_y")] public double? DisplayWhiteY { get; set; }
     [JsonPropertyName("display_luminance_nits")] public float? DisplayLuminanceNits { get; set; }
     [JsonPropertyName("display_tone_curve")] public string DisplayToneCurve { get; set; } = "gamma22";
     [JsonPropertyName("display_quality")] public string DisplayQuality { get; set; } = "medium";
@@ -153,15 +165,29 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("argyll_status")] public string ArgyllStatus { get; set; } = "";
     [JsonPropertyName("argyll_ready")] public bool ArgyllReady { get; set; }
     [JsonPropertyName("argyll_manifest_summary")] public string ArgyllManifestSummary { get; set; } = "";
+    // Uniformity
+    [JsonPropertyName("uniformity_side")] public byte UniformitySide { get; set; } = 3;
+    [JsonPropertyName("uniformity_selected_row")] public byte UniformitySelectedRow { get; set; } = 1;
+    [JsonPropertyName("uniformity_selected_col")] public byte UniformitySelectedCol { get; set; } = 1;
+    [JsonPropertyName("uniformity_max_lum_delta_pct")] public double UniformityMaxLumDeltaPct { get; set; }
+    [JsonPropertyName("uniformity_max_de")] public double UniformityMaxDe { get; set; }
+    [JsonPropertyName("uniformity_passed")] public bool UniformityPassed { get; set; } = true;
+    // 3D LUT (.cube)
+    [JsonPropertyName("lut_source_space")] public string LutSourceSpace { get; set; } = "rec709";
+    [JsonPropertyName("lut_grid_size")] public byte LutGridSize { get; set; } = 33;
+    [JsonPropertyName("lut_intent")] public string LutIntent { get; set; } = "relative";
+    // Config
     [JsonPropertyName("config_custom_argyll_dir")] public string ConfigCustomArgyllDir { get; set; } = "";
     [JsonPropertyName("config_custom_jobs_dir")] public string ConfigCustomJobsDir { get; set; } = "";
     [JsonPropertyName("config_data_dir")] public string ConfigDataDir { get; set; } = "";
+    // Live Tuning
     [JsonPropertyName("tuning_luminance_nits")] public double TuningLuminanceNits { get; set; }
     [JsonPropertyName("tuning_cct_k")] public double TuningCctK { get; set; }
     [JsonPropertyName("tuning_delta_e")] public double TuningDeltaE { get; set; }
     [JsonPropertyName("tuning_r_pct")] public double TuningRPct { get; set; }
     [JsonPropertyName("tuning_g_pct")] public double TuningGPct { get; set; }
     [JsonPropertyName("tuning_b_pct")] public double TuningBPct { get; set; }
+    // Gamut & Verify
     [JsonPropertyName("srgb_coverage_pct")] public double SrgbCoveragePct { get; set; }
     [JsonPropertyName("p3_coverage_pct")] public double P3CoveragePct { get; set; }
     [JsonPropertyName("adobe_rgb_coverage_pct")] public double AdobeRgbCoveragePct { get; set; }
@@ -170,6 +196,7 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("verify_max_de")] public double VerifyMaxDe { get; set; }
     [JsonPropertyName("verify_worst_patch")] public string VerifyWorstPatch { get; set; } = "";
     [JsonPropertyName("verify_passed")] public bool VerifyPassed { get; set; }
+    // Printer
     [JsonPropertyName("printer_project_name")] public string PrinterProjectName { get; set; } = "";
     [JsonPropertyName("printer_color_space")] public string PrinterColorSpace { get; set; } = "Rgb";
     [JsonPropertyName("printer_paper_size")] public string PrinterPaperSize { get; set; } = "A4";
@@ -188,9 +215,12 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("printer_chartread_cli")] public string PrinterChartreadCli { get; set; } = "";
     [JsonPropertyName("printer_colprof_cli")] public string PrinterColprofCli { get; set; } = "";
     [JsonPropertyName("printer_status_note")] public string? PrinterStatusNote { get; set; }
+    // Scanner
+    [JsonPropertyName("scanner_target_kind")] public string ScannerTargetKind { get; set; } = "It872Reflective";
     [JsonPropertyName("scanner_target_cht")] public string ScannerTargetCht { get; set; } = "";
     [JsonPropertyName("scanner_inner_shrink")] public float ScannerInnerShrink { get; set; } = 0.8f;
     [JsonPropertyName("scanner_zoom")] public float ScannerZoom { get; set; } = 1.0f;
+    [JsonPropertyName("scanner_pan_mode")] public bool ScannerPanMode { get; set; }
     [JsonPropertyName("scanner_image_label")] public string ScannerImageLabel { get; set; } = "";
     [JsonPropertyName("scanner_image_width")] public uint ScannerImageWidth { get; set; }
     [JsonPropertyName("scanner_image_height")] public uint ScannerImageHeight { get; set; }
@@ -199,12 +229,22 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("scanner_active_corner")] public int? ScannerActiveCorner { get; set; }
     [JsonPropertyName("scanner_flagged_patches")] public List<string> ScannerFlaggedPatches { get; set; } = new();
     [JsonPropertyName("scanner_ref_path")] public string? ScannerRefPath { get; set; }
+    // Spot
     [JsonPropertyName("spot_ambient_mode")] public bool SpotAmbientMode { get; set; }
+    [JsonPropertyName("spot_continuous_mode")] public bool SpotContinuousMode { get; set; }
     [JsonPropertyName("spot_xyz")] public double[] SpotXyz { get; set; } = Array.Empty<double>();
     [JsonPropertyName("spot_lab")] public double[] SpotLab { get; set; } = Array.Empty<double>();
+    [JsonPropertyName("spot_xy")] public double[] SpotXy { get; set; } = Array.Empty<double>();
+    [JsonPropertyName("spot_uv")] public double[] SpotUv { get; set; } = Array.Empty<double>();
     [JsonPropertyName("spot_cct_k")] public double SpotCctK { get; set; }
     [JsonPropertyName("spot_lux")] public double SpotLux { get; set; }
+    [JsonPropertyName("spot_cri_ra")] public double SpotCriRa { get; set; }
+    [JsonPropertyName("spot_cri_r9")] public double SpotCriR9 { get; set; }
+    [JsonPropertyName("spot_swatch_rgb")] public byte[] SpotSwatchRgb { get; set; } = new byte[] { 190, 190, 190 };
+    [JsonPropertyName("spot_ref_swatch_rgb")] public byte[]? SpotRefSwatchRgb { get; set; }
+    [JsonPropertyName("spot_recommended_nits")] public float SpotRecommendedNits { get; set; } = 120f;
     [JsonPropertyName("spot_delta_e_ref")] public double? SpotDeltaERef { get; set; }
+    // Profiles
     [JsonPropertyName("installed_profiles")] public List<string> InstalledProfiles { get; set; } = new();
     [JsonPropertyName("profile_selected_label")] public string ProfileSelectedLabel { get; set; } = "";
     [JsonPropertyName("profile_compare_label")] public string? ProfileCompareLabel { get; set; }

@@ -1,7 +1,7 @@
 # Achroma English engineering copy (concise, instrument-grade)
 
 app-name = Achroma
-app-version = Achroma v1.0.0 · Apache-2.0
+app-version = Achroma v1.1.0 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
@@ -16,10 +16,15 @@ nav-profiles = Profiles
 nav-instruments = Instruments
 nav-settings = Settings
 
-# Header & theme modes
-mode-neutral-gray = Lock Neutral Gray
-mode-auto-native = Follow System Look
-mode-neutral-auto-active = Neutral Gray (Measurement Auto)
+# Header & 4 explicit theme modes (no unexpected dark flash on tab switches)
+theme-label = Appearance
+theme-system = System
+theme-light = Light
+theme-dark = Dark
+theme-neutral-gray = Neutral Gray
+mode-neutral-gray = Neutral Gray
+mode-auto-native = System
+mode-neutral-auto-active = Neutral Gray
 locale-switch = 中文 / EN
 shell-inspector-toggle = Inspector
 shell-menu-title = Main Menu
@@ -39,10 +44,13 @@ status-downloading = Downloading & verifying ArgyllCMS 3.5.0 in background…
 
 # Display module
 display-title = Display Calibration & Verification
+display-subtab-calibrate = Calibrate & Verify
+display-subtab-uniformity = Uniformity Test
 display-breadcrumb = 1. Device & Meter  ›  2. Targets  ›  3. Hardware Tuning  ›  4. Profile & Verify
 display-section-device = Target Display & Instrument
-display-section-target = Calibration Targets & Parameters
-display-section-pipeline = Closed-Loop Pipeline (dispcal → dispread → colprof → profcheck)
+display-section-target = Calibration Targets & Exact Numeric Parameters
+display-section-wizard = One-Click Closed-Loop Calibration Wizard
+display-section-pipeline = Manual Step Commands (dispcal → dispread → colprof → profcheck)
 display-section-cli = ArgyllCMS Command Preview
 display-section-verify = Verification Report (ΔE2000)
 display-section-history = Calibration History & Drift Trend
@@ -56,8 +64,10 @@ display-preset-p3 = Display P3 (D65 · 120 cd/m²)
 display-preset-softproof = Print Soft-Proof (D50 · 90 cd/m² · L*)
 display-preset-native = Native Profile Only
 display-target-wp = White Point (K)
+display-target-xy = Custom White Point CIE (x, y)
 display-target-lum = Target Luminance (cd/m²)
 display-target-curve = Tone Response Curve
+display-target-gamma = Custom Gamma
 display-target-quality = Calibration Quality
 display-quality-low = Fast (-ql)
 display-quality-medium = Medium (-qm)
@@ -65,10 +75,15 @@ display-quality-high = High (-qh)
 display-ccss-import = Import CCSS / CCMX
 display-ccss-clear = Clear Spectral Correction
 display-ccmx-wizard = Build 3×3 CCMX Matrix
-display-step-dispcal = 1. Run dispcal (Calibrate)
-display-step-dispread = 2. Run dispread (Read)
-display-step-colprof = 3. Run colprof (Profile)
-display-step-profcheck = 4. Run profcheck (Verify)
+display-wizard-start = Start Auto Calibration
+display-wizard-osd-done = OSD Tuned — Continue Auto Run
+display-wizard-cancel = Cancel Auto Wizard
+display-wizard-skip-osd = Skip OSD Tuning (Laptop / Fixed Panel)
+display-wizard-auto-deploy = Auto-Deploy ICC & Save History on Pass
+display-step-dispcal = 1. Calibrate (dispcal)
+display-step-dispread = 2. Read (dispread)
+display-step-colprof = 3. Profile (colprof)
+display-step-profcheck = 4. Verify (profcheck)
 display-step-stop = Stop Active Job
 display-action-hud = Tuning HUD
 display-action-start = Start Measurement
@@ -83,6 +98,15 @@ display-history-summary = {$count} recorded runs · Latest {$cct} K · Mean ΔE 
 display-history-empty = No history entries yet for this display. Click Record Snapshot to save to local ledger.
 verify-pass = PASS
 verify-fail = FAIL
+
+# Display Uniformity (ISO 12646)
+uniformity-title = Display Luminance & White-Point Uniformity (ISO 12646)
+uniformity-grid-9 = 9-Point (3×3)
+uniformity-grid-25 = 25-Point (5×5)
+uniformity-measure-cell = Measure Selected Cell
+uniformity-measure-demo = Populate Reference Grid
+uniformity-reset = Reset Grid
+uniformity-criterion = ISO 12646 criterion: luminance deviation ≤ 10% and white-point ΔE2000 ≤ 3.0 vs center
 
 # Raw PTY keys & sample replays
 pty-key-space = Key: Space
@@ -106,7 +130,7 @@ hud-hint-ok = White point and luminance are within tolerance. Ready for automate
 # Printer module
 printer-title = Printer Profiling (.colproj)
 printer-breadcrumb = 1. Target Sheet  ›  2. Unmanaged Print  ›  3. Strip Scan  ›  4. Build Profile
-printer-resume-note = Allow inkjet charts to dry 12–24 hours before reading. Projects persist as .colproj archives for resume on desktop or Android.
+printer-resume-note = Allow inkjet charts to dry 12–24 hours. Click any row on the strip map to re-scan it immediately.
 printer-section-chart = Target Sheet Layout & Unmanaged Print
 printer-section-workbench = Strip Scan Workbench (chartread -r)
 printer-section-pipeline = Closed-Loop Printer Pipeline (targen → printtarg → chartread → colprof)
@@ -117,6 +141,7 @@ printer-step-targen = 1. Generate Patches (targen)
 printer-step-printtarg = 2. Layout Chart (printtarg)
 printer-step-chartread = 3. Read Strips (chartread)
 printer-step-colprof = 4. Build ICC (colprof)
+printer-rescan-row-hint = Click any row on the strip map to re-scan from that row
 printer-sheet-summary = {$name} · {$pages} page(s) {$paper} · {$rows} rows × {$cols} cols · {$channel}
 printer-row-status = Row {$row} ({$done} / {$total}) · Direction: L → R · CLI: {$cli}
 printer-action-scan-ok = Simulate Strip Read (Pass)
@@ -131,7 +156,9 @@ printer-strip-error = Strip {$row} ({$index} / {$total}) read failed: scan too f
 scanner-title = Scanner & Camera Target Profiling
 scanner-breadcrumb = 1. Import 16-bit TIFF  ›  2. 4-Corner Fiducials  ›  3. scanin & Profile
 scanner-section-target = Target Template & 16-bit Pre-Flight Audit
-scanner-section-canvas = 16-bit Viewport & 4-Corner Fiducials (Drag Handles for 2.5× Loupe)
+scanner-section-canvas = 16-bit Viewport & 4-Corner Fiducials (Neutral Surround)
+scanner-mode-corners = Drag Corners Mode
+scanner-mode-pan = Pan Canvas Mode
 scanner-action-import-tiff = Import 16-bit TIFF
 scanner-action-import-ref = Select Reference File (.txt/.cie)
 scanner-action-reset-view = Reset View & Corners
@@ -150,9 +177,15 @@ scanner-clip-warning = {$count} clipped highlight pixel(s) (>= 65500 / 65535); r
 # Spot & Spectral
 spot-title = Spot & Spectral Meter
 spot-section-live = Live Telemetry & SPD (380–730 nm)
+spot-swatch-measured = Measured
+spot-swatch-reference = Reference
 spot-luminance = Luminance
 spot-cct = CCT
 spot-de = ΔE2000
+spot-cri = CRI (Est.)
+spot-ambient-advice = Ambient Target Luminance
+spot-apply-recommended = Apply to Display Target
+spot-continuous = Continuous Polling
 spot-no-ref = No reference set
 spot-de-ref = ΔE2000 vs Ref: {$de}
 spot-mode-ambient = Mode: Ambient (-a)
@@ -161,12 +194,20 @@ spot-action-measure = Trigger Reading
 spot-action-set-ref = Set Reference
 spot-action-run-live = Run Live spotread
 
-# ICC Profiles & Dual Comparator
-profiles-title = ICC Profiles & Dual-Gamut Comparator
+# ICC Profiles, Dual Comparator & 3D LUT (.cube)
+profiles-title = ICC Profiles & 3D LUT
+profiles-subtab-inspector = ICC Inspector & Compare
+profiles-subtab-lut3d = 3D LUT (.cube) Export
 profiles-section-dirs = System & Local ICC Profiles
 profiles-section-inspector = Profile Inspector (moxcms + vcgt/MHC2)
 profiles-section-gamut = Dual-ICC Gamut Overlay
 profiles-section-deploy = OS & Wayland Compositor Deployment
+profiles-section-lut3d = 3D LUT (.cube) Video / Grading Export
+profiles-lut-source = Source Color Space
+profiles-lut-grid = 3D Cube Size
+profiles-lut-intent = Rendering Intent
+profiles-lut-export = Export .cube 3D LUT
+profiles-lut-note = Compatible with DaVinci Resolve, madVR, OBS, and ReShade. Uses ArgyllCMS collink when available with pure-Rust moxcms fallback.
 profiles-action-import = Import Primary .icc / .icm
 profiles-action-import-compare = Import 2nd Compare ICC
 profiles-action-compare-p3 = Compare: Built-in Display P3
@@ -215,17 +256,17 @@ wayland-patch-windowed = Windowed Patch
 
 # Preferences & Persistence
 settings-title = Preferences
-settings-tab-general = General & Look
+settings-tab-general = General & Appearance
 settings-tab-targets = Default Targets
 settings-tab-runtime = Argyll & Paths
 settings-tab-about = About Achroma
 settings-section-general = Appearance, Locale & Persistent Config (config.toml)
-settings-neutral-lock-sub = Force zero-chroma neutral dark gray everywhere; otherwise activates automatically while measuring
+settings-neutral-lock-sub = Zero-chroma dark gray applies only when explicitly selected as Appearance; switching tabs never flips window theme
 settings-vcgt-guard = Tray VCGT Guard (Reapply Gamma LUT after games/wake)
 settings-argyll-path = Custom ArgyllCMS bin Directory
 settings-jobs-path = Session Jobs Directory
 settings-dweb-port = Wayland -dweb Bridge Port
-settings-about-body = Achroma v1.0.0 (Apache-2.0) pairs a pure-Rust color science core with four true OS-native UI shells. Standard releases aggregate official standalone ArgyllCMS 3.5.0 external binaries (AGPL-3.0; see bundled License.txt).
+settings-about-body = Achroma v1.1.0 (Apache-2.0) pairs a pure-Rust color science core with five true OS-native UI shells (Linux, macOS, Windows, Android, iOS). Desktop Standard releases aggregate official standalone ArgyllCMS 3.5.0 external binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active

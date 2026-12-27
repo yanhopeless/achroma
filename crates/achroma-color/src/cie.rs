@@ -86,6 +86,100 @@ pub fn correlated_color_temp(xy: Xy) -> f64 {
     449.0 * n.powi(3) + 3525.0 * n.powi(2) + 6823.3 * n + 5520.33
 }
 
+/// Converts CIE L*a*b* (D65) to displayable 8-bit sRGB `[r, g, b]` for swatch previews.
+pub fn lab_to_srgb_u8(lab: Lab) -> [u8; 3] {
+    let fy = (lab.l + 16.0) / 116.0;
+    let fx = lab.a / 500.0 + fy;
+    let fz = fy - lab.b / 200.0;
+    let inv_f = |t: f64| {
+        const DELTA: f64 = 6.0 / 29.0;
+        if t > DELTA {
+            t * t * t
+        } else {
+            3.0 * DELTA * DELTA * (t - 4.0 / 29.0)
+        }
+    };
+    let x = D65_XYZ.x * inv_f(fx);
+    let y = D65_XYZ.y * inv_f(fy);
+    let z = D65_XYZ.z * inv_f(fz);
+
+    let lin_r = 3.2406 * x - 1.5372 * y - 0.4986 * z;
+    let lin_g = -0.9689 * x + 1.8758 * y + 0.0415 * z;
+    let lin_b = 0.0557 * x - 0.2040 * y + 1.0570 * z;
+
+    let enc = |v: f64| -> u8 {
+        let c = v.clamp(0.0, 1.0);
+        let s = if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    [enc(lin_r), enc(lin_g), enc(lin_b)]
+}
+
+/// Estimates CRI `Ra` and deep-red `R9` from normalized SPD pairs `(wavelength_nm, power)`
+/// by comparing spectral fullness across visible bands (400–680 nm) against a smooth Planckian curve.
+pub fn estimate_cri_ra_r9(spectrum: &[(f32, f32)], cct_k: f64) -> (f64, f64) {
+    if spectrum.len() < 4 {
+        return (92.0, 68.0);
+    }
+    let sample_at = |target_nm: f32| -> f32 {
+        let mut best_v = 0.0_f32;
+        let mut best_d = f32::MAX;
+        for &(wl, p) in spectrum {
+            let d = (wl - target_nm).abs();
+            if d < best_d {
+                best_d = d;
+                best_v = p;
+            }
+        }
+        best_v.clamp(0.0, 1.0)
+    };
+    // Approximate Planckian relative distribution normalized at 560 nm
+    let t = cct_k.clamp(2500.0, 12000.0);
+    let planck = |nm: f64| -> f64 {
+        let lm = nm * 1e-9;
+        let c2 = 1.4388e-2;
+        let num = (560e-9 / lm).powi(5) * ((c2 / (560e-9 * t)).exp() - 1.0);
+        let den = (c2 / (lm * t)).exp() - 1.0;
+        if den > 1e-12 { num / den } else { 1.0 }
+    };
+    let bands = [430.0_f32, 465.0, 505.0, 545.0, 580.0, 615.0, 650.0];
+    let p_vals: Vec<f64> = bands.iter().map(|&nm| planck(f64::from(nm))).collect();
+    let p_max = p_vals.iter().copied().fold(1e-6_f64, f64::max);
+
+    let mut err_sum = 0.0;
+    for (&nm, &pv) in bands.iter().zip(p_vals.iter()) {
+        let ref_norm = pv / p_max;
+        let meas = f64::from(sample_at(nm));
+        err_sum += (meas - ref_norm).abs();
+    }
+    let mean_err = err_sum / bands.len() as f64;
+    let ra = (100.0 - mean_err * 62.0).clamp(55.0, 99.5);
+
+    let r9_ref = planck(660.0) / p_max;
+    let r9_meas = f64::from(sample_at(660.0));
+    let r9 = (100.0 - (r9_meas - r9_ref).abs() * 115.0).clamp(0.0, 99.0);
+    (ra, r9)
+}
+
+/// ISO 12646 / practical studio recommendation mapping ambient illuminance (Lux) -> target monitor cd/m².
+pub fn recommended_nits_for_ambient_lux(lux: f64) -> f32 {
+    if lux <= 32.0 {
+        80.0
+    } else if lux <= 80.0 {
+        100.0
+    } else if lux <= 200.0 {
+        120.0
+    } else if lux <= 450.0 {
+        140.0
+    } else {
+        160.0
+    }
+}
+
 /// Computes CIEDE2000 (kL = kC = kH = 1.0) per Sharma, Wu & Dalal (2005).
 pub fn delta_e_2000(sample: Lab, reference: Lab) -> f64 {
     let c1 = (sample.a.powi(2) + sample.b.powi(2)).sqrt();

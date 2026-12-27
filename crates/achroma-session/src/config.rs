@@ -11,10 +11,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct AchromaConfig {
     pub schema_version: u32,
     pub locale: String,
+    /// `"system"` | `"light"` | `"dark"` | `"neutral_gray"`
+    pub theme_mode: String,
     pub neutral_gray_locked: bool,
     pub oled_panel_guard: bool,
     pub cie_use_uv_1976: bool,
     pub vcgt_tray_guard_active: bool,
+    pub skip_osd_tuning: bool,
+    pub auto_deploy_on_pass: bool,
     pub custom_argyll_dir: Option<String>,
     pub custom_jobs_dir: Option<String>,
     pub wayland_dweb_port: u16,
@@ -31,10 +35,13 @@ impl Default for AchromaConfig {
         Self {
             schema_version: 1,
             locale: "zh-CN".to_owned(),
+            theme_mode: "system".to_owned(),
             neutral_gray_locked: false,
             oled_panel_guard: false,
             cie_use_uv_1976: false,
             vcgt_tray_guard_active: true,
+            skip_osd_tuning: false,
+            auto_deploy_on_pass: true,
             custom_argyll_dir: None,
             custom_jobs_dir: None,
             wayland_dweb_port: 8088,

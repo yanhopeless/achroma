@@ -95,6 +95,11 @@ class MainActivity : ComponentActivity() {
             uri?.let { exportFileToUri(it, "achroma_history.csv", "export_history_csv") }
         }
 
+    private val saveCubeLutLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
+            uri?.let { exportFileToUri(it, "achroma_3dlut.cube", "export_cube_lut") }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -124,7 +129,8 @@ class MainActivity : ComponentActivity() {
                 onImportColProj = { pickColProjLauncher.launch(arrayOf("*/*")) },
                 onExportColProj = { saveColProjLauncher.launch("printer_job.colproj") },
                 onExportHtml = { saveHtmlLauncher.launch("achroma-verification-report.html") },
-                onExportCsv = { saveCsvLauncher.launch("achroma-history.csv") }
+                onExportCsv = { saveCsvLauncher.launch("achroma-history.csv") },
+                onExportCubeLut = { saveCubeLutLauncher.launch("achroma-display-3dlut.cube") }
             )
         }
     }

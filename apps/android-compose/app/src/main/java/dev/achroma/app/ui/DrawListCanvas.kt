@@ -1,6 +1,8 @@
 package dev.achroma.app.ui
 
 import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -16,14 +18,26 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.nio.ByteBuffer
+import kotlin.math.min
 
 private sealed interface ParsedOp {
     data class FillRect(val x: Float, val y: Float, val w: Float, val h: Float, val color: Color) : ParsedOp
+    data class FillPolygon(val pts: List<Pair<Float, Float>>, val color: Color) : ParsedOp
     data class Polyline(val pts: List<Pair<Float, Float>>, val closed: Boolean, val width: Float, val color: Color) : ParsedOp
     data class Circle(val cx: Float, val cy: Float, val radius: Float, val color: Color) : ParsedOp
+    data class DrawText(
+        val x: Float,
+        val y: Float,
+        val text: String,
+        val size: Float,
+        val color: Color,
+        val align: String
+    ) : ParsedOp
 }
 
 private data class ParsedDrawList(val width: Float, val height: Float, val ops: List<ParsedOp>)
@@ -46,6 +60,17 @@ private fun parseDrawList(json: String): ParsedDrawList {
                     readColor(r.getJSONObject("color"))
                 )
             )
+        }
+        op.optJSONObject("FillPolygon")?.let { p ->
+            val ptsArr = p.getJSONArray("points")
+            if (ptsArr.length() >= 3) {
+                val pts = ArrayList<Pair<Float, Float>>(ptsArr.length())
+                for (j in 0 until ptsArr.length()) {
+                    val pt = ptsArr.getJSONArray(j)
+                    pts.add(pt.getDouble(0).toFloat() to pt.getDouble(1).toFloat())
+                }
+                out.add(ParsedOp.FillPolygon(pts, readColor(p.getJSONObject("color"))))
+            }
         }
         op.optJSONObject("StrokePolyline")?.let { p ->
             val ptsArr = p.getJSONArray("points")
@@ -75,6 +100,18 @@ private fun parseDrawList(json: String): ParsedDrawList {
                 )
             )
         }
+        op.optJSONObject("DrawText")?.let { t ->
+            out.add(
+                ParsedOp.DrawText(
+                    t.getDouble("x").toFloat(),
+                    t.getDouble("y").toFloat(),
+                    t.optString("text", ""),
+                    t.optDouble("size", 10.0).toFloat(),
+                    readColor(t.getJSONObject("color")),
+                    t.optString("align", "left")
+                )
+            )
+        }
     }
     return ParsedDrawList(srcW, srcH, out)
 }
@@ -82,9 +119,15 @@ private fun parseDrawList(json: String): ParsedDrawList {
 @Composable
 fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
     val parsed = remember(drawListJson) { parseDrawList(drawListJson) }
+    val textPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+    }
     Canvas(modifier = modifier.clip(RoundedCornerShape(12.dp))) {
         val sx = size.width / parsed.width
         val sy = size.height / parsed.height
+        val scaleMin = min(sx, sy)
 
         for (op in parsed.ops) {
             when (op) {
@@ -93,6 +136,15 @@ fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
                     topLeft = Offset(op.x * sx, op.y * sy),
                     size = Size(op.w * sx, op.h * sy)
                 )
+                is ParsedOp.FillPolygon -> {
+                    val path = Path()
+                    path.moveTo(op.pts[0].first * sx, op.pts[0].second * sy)
+                    for (j in 1 until op.pts.size) {
+                        path.lineTo(op.pts[j].first * sx, op.pts[j].second * sy)
+                    }
+                    path.close()
+                    drawPath(path = path, color = op.color)
+                }
                 is ParsedOp.Polyline -> {
                     val path = Path()
                     path.moveTo(op.pts[0].first * sx, op.pts[0].second * sy)
@@ -111,6 +163,16 @@ fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
                     radius = op.radius,
                     center = Offset(op.cx * sx, op.cy * sy)
                 )
+                is ParsedOp.DrawText -> {
+                    textPaint.color = op.color.toArgb()
+                    textPaint.textSize = (op.size * scaleMin).coerceAtLeast(18f)
+                    textPaint.textAlign = when (op.align) {
+                        "center" -> Paint.Align.CENTER
+                        "right" -> Paint.Align.RIGHT
+                        else -> Paint.Align.LEFT
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(op.text, op.x * sx, op.y * sy, textPaint)
+                }
             }
         }
     }

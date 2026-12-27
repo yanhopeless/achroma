@@ -30,98 +30,293 @@ func savePanelPath(title: String, defaultName: String) -> String? {
     return panel.runModal() == .OK ? panel.url?.path : nil
 }
 
+struct KpiTile: View {
+    let label: String
+    let value: String
+    var accent: Color = .primary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value)
+                .font(.title3.weight(.semibold).monospacedDigit())
+                .foregroundStyle(accent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
 struct DisplayDetailView: View {
     @ObservedObject var store: AchromaStore
+    @State private var kelvinInput: String = "6500"
+    @State private var nitsInput: String = "120"
+    @State private var whiteXInput: String = "0.3127"
+    @State private var whiteYInput: String = "0.3290"
+    @State private var customGammaInput: String = "2.2"
 
     var body: some View {
         let s = store.snapshot
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                GroupBox(s.t("display-section-device")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(s.primary_display).font(.headline)
-                                Text(s.connected_instrument ?? s.t("status-no-instrument"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                // Top KPI summary strip
+                HStack(spacing: 12) {
+                    KpiTile(label: s.t("hud-luminance"), value: String(format: "%.1f cd/m²", s.tuning_luminance_nits))
+                    KpiTile(label: s.t("hud-cct"), value: String(format: "%.0f K", s.tuning_cct_k))
+                    KpiTile(
+                        label: "ΔE2000",
+                        value: String(format: "%.2f (%@)", s.verify_mean_de, s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")),
+                        accent: s.verify_passed ? .green : .orange
+                    )
+                    KpiTile(label: "Gamut", value: String(format: "%.0f%% sRGB · %.0f%% P3", s.srgb_coverage_pct, s.p3_coverage_pct))
+                }
+
+                // Segmented Sub-Tab: Calibrate & Verify | Uniformity Test
+                Picker("", selection: Binding(
+                    get: { s.display_subtab },
+                    set: { tab in store.send(["type": "set_display_subtab", "tab": tab]) }
+                )) {
+                    Text(s.t("display-subtab-calibrate")).tag("calibrate")
+                    Text(s.t("display-subtab-uniformity")).tag("uniformity")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 420)
+
+                if s.display_subtab == "uniformity" {
+                    uniformityContent(s)
+                } else {
+                    calibrateContent(s)
+                }
+            }
+            .padding(20)
+        }
+        .onAppear {
+            kelvinInput = s.display_white_point_k.map { "\($0)" } ?? "6500"
+            nitsInput = s.display_luminance_nits.map { String(format: "%.0f", $0) } ?? "120"
+        }
+    }
+
+    @ViewBuilder
+    private func uniformityContent(_ s: UiSnapshotDTO) -> some View {
+        GroupBox(s.t("uniformity-title")) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Picker("", selection: Binding(
+                        get: { Int(s.uniformity_side) },
+                        set: { side in store.send(["type": "set_uniformity_grid_size", "side": side]) }
+                    )) {
+                        Text(s.t("uniformity-grid-9")).tag(3)
+                        Text(s.t("uniformity-grid-25")).tag(5)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 280)
+
+                    Spacer()
+
+                    Text(String(
+                        format: "Max ΔLum %.1f%% · Max ΔE %.2f · %@",
+                        s.uniformity_max_lum_delta_pct,
+                        s.uniformity_max_de,
+                        s.uniformity_passed ? s.t("verify-pass") : s.t("verify-fail")
+                    ))
+                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(s.uniformity_passed ? .green : .orange)
+                }
+
+                Text(s.t("uniformity-criterion"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                let uW: CGFloat = 600
+                let uH: CGFloat = 340
+                DrawListCanvas(drawList: store.fetchChart("display_uniformity", width: Float(uW), height: Float(uH)))
+                    .frame(width: uW, height: uH)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onEnded { val in
+                                let side = max(Int(s.uniformity_side), 3)
+                                let col = min(max(Int((val.location.x / uW) * CGFloat(side)), 0), side - 1)
+                                let row = min(max(Int((val.location.y / uH) * CGFloat(side)), 0), side - 1)
+                                store.send(["type": "uniformity_select_cell", "row": row, "col": col])
                             }
-                            Spacer()
-                            Button(s.t("display-action-hud")) { store.showTuningHud = true }
+                    )
+
+                HStack(spacing: 10) {
+                    Button("\(s.t("uniformity-measure-cell")) (\(s.uniformity_selected_row + 1),\(s.uniformity_selected_col + 1))") {
+                        store.send("uniformity_measure_cell")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button(s.t("uniformity-measure-demo")) { store.send("uniformity_populate_demo") }
+                    Button(s.t("uniformity-reset"), role: .destructive) { store.send("uniformity_reset") }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    @ViewBuilder
+    private func calibrateContent(_ s: UiSnapshotDTO) -> some View {
+        // 1. Device & Panel Guard
+        GroupBox(s.t("display-section-device")) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(s.primary_display).font(.headline)
+                        Text(s.connected_instrument ?? s.t("status-no-instrument"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(s.t("display-action-hud")) { store.showTuningHud = true }
+                }
+                if s.displays.count > 1 {
+                    Picker(s.t("display-select-monitor"), selection: Binding(
+                        get: { s.selected_display_index },
+                        set: { idx in store.send(["type": "select_display", "index": idx]) }
+                    )) {
+                        ForEach(Array(s.displays.enumerated()), id: \.offset) { idx, d in
+                            Text("\(d.model_name) (\(d.connector))").tag(idx)
                         }
-                        if s.displays.count > 1 {
-                            Picker(s.t("display-select-monitor"), selection: Binding(
-                                get: { s.selected_display_index },
-                                set: { idx in store.send(["type": "select_display", "index": idx]) }
+                    }
+                }
+                Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
+                    get: { s.oled_panel_guard },
+                    set: { _ in store.send("toggle_oled_guard") }
+                ))
+            }
+            .padding(6)
+        }
+
+        // 2. 1-Click Auto Closed-Loop Calibration Wizard
+        GroupBox(s.t("display-section-wizard")) {
+            VStack(alignment: .leading, spacing: 10) {
+                ProgressView(value: Double(s.auto_cal_step_index), total: 5.0)
+                HStack(spacing: 10) {
+                    Button(s.t("display-wizard-start")) { store.send("start_auto_calibration") }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(s.live_job_running && s.auto_cal_stage != "waiting_osd")
+
+                    if s.auto_cal_stage == "waiting_osd" {
+                        Button(s.t("display-wizard-osd-done")) { store.send("confirm_osd_tuning_done") }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                    }
+                    if s.auto_cal_stage != "idle" && s.auto_cal_stage != "completed" {
+                        Button(s.t("display-wizard-cancel"), role: .destructive) { store.send("cancel_auto_calibration") }
+                    }
+                    Spacer()
+                    Text("\(s.auto_cal_step_index) / 5 · \(s.auto_cal_stage)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 18) {
+                    Toggle(s.t("display-wizard-skip-osd"), isOn: Binding(
+                        get: { s.skip_osd_tuning },
+                        set: { v in store.send(["type": "set_skip_osd_tuning", "skip": v]) }
+                    ))
+                    Toggle(s.t("display-wizard-auto-deploy"), isOn: Binding(
+                        get: { s.auto_deploy_on_pass },
+                        set: { v in store.send(["type": "set_auto_deploy_on_pass", "enabled": v]) }
+                    ))
+                }
+            }
+            .padding(6)
+        }
+
+        // 3. Target Parameters (Native Pickers + Exact Custom K / CIE xy / nits / Gamma)
+        GroupBox(s.t("display-section-target")) {
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("Preset", selection: Binding(
+                    get: { s.preset },
+                    set: { p in store.send(["type": "apply_display_preset", "preset": p]) }
+                )) {
+                    Text(s.t("display-preset-srgb")).tag("srgb_d65")
+                    Text(s.t("display-preset-p3")).tag("display_p3")
+                    Text(s.t("display-preset-softproof")).tag("soft_proof_d50")
+                    Text(s.t("display-preset-native")).tag("native")
+                }
+                .pickerStyle(.segmented)
+
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
+                    GridRow {
+                        Text(s.t("display-target-wp")).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            TextField("6500", text: $kelvinInput)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 78)
+                            Button("K") {
+                                if let k = Int(kelvinInput) {
+                                    store.send(["type": "set_display_white_point", "kelvin": k])
+                                }
+                            }
+                            Button("Native") {
+                                store.send(["type": "set_display_white_point", "kelvin": NSNull()])
+                            }
+                        }
+                        Text(s.t("display-target-xy")).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            TextField("x", text: $whiteXInput).textFieldStyle(.roundedBorder).frame(width: 68)
+                            TextField("y", text: $whiteYInput).textFieldStyle(.roundedBorder).frame(width: 68)
+                            Button("xy") {
+                                if let x = Double(whiteXInput), let y = Double(whiteYInput) {
+                                    store.send(["type": "set_display_white_xy", "x": x, "y": y])
+                                }
+                            }
+                        }
+                    }
+
+                    GridRow {
+                        Text(s.t("display-target-lum")).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            TextField("120", text: $nitsInput)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 78)
+                            Button("cd/m²") {
+                                if let n = Double(nitsInput) {
+                                    store.send(["type": "set_display_luminance", "nits": n])
+                                }
+                            }
+                            Button("Native") {
+                                store.send(["type": "set_display_luminance", "nits": NSNull()])
+                            }
+                        }
+                        Text(s.t("display-target-curve")).font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Picker("", selection: Binding(
+                                get: { s.display_tone_curve.hasPrefix("gamma:") ? "gamma22" : s.display_tone_curve },
+                                set: { code in store.send(["type": "set_display_tone_curve", "curve": code]) }
                             )) {
-                                ForEach(Array(s.displays.enumerated()), id: \.offset) { idx, d in
-                                    Text("\(d.model_name) (\(d.connector))").tag(idx)
+                                Text("Gamma 2.2").tag("gamma22")
+                                Text("sRGB").tag("srgb")
+                                Text("L*").tag("lstar")
+                                Text("BT.1886").tag("bt1886")
+                                Text("Native").tag("native")
+                            }
+                            .frame(width: 112)
+                            TextField("2.2", text: $customGammaInput).textFieldStyle(.roundedBorder).frame(width: 52)
+                            Button("γ") {
+                                if let g = Double(customGammaInput) {
+                                    store.send(["type": "set_display_custom_gamma", "gamma": g])
                                 }
                             }
-                        }
-                        Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
-                            get: { s.oled_panel_guard },
-                            set: { _ in store.send("toggle_oled_guard") }
-                        ))
-                    }
-                    .padding(6)
-                }
-
-                GroupBox(s.t("display-section-pipeline")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            Button(s.t("display-step-dispcal")) { store.send("start_live_dispcal") }
-                                .buttonStyle(.borderedProminent)
-                            Button(s.t("display-step-dispread")) { store.send("start_live_dispread") }
-                            Button(s.t("display-step-colprof")) { store.send("start_live_display_colprof") }
-                            Button(s.t("display-step-profcheck")) { store.send("start_live_display_profcheck") }
-                            if s.live_job_running {
-                                Button(s.t("display-step-stop"), role: .destructive) { store.send("stop_live_job") }
-                            }
-                        }
-                        if let dir = s.active_job_dir {
-                            Text(dir).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
-                    .padding(6)
-                }
 
-                GroupBox(s.t("display-section-target")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            presetBtn("srgb_d65", s.t("display-preset-srgb"), s.preset)
-                            presetBtn("display_p3", s.t("display-preset-p3"), s.preset)
-                            presetBtn("soft_proof_d50", s.t("display-preset-softproof"), s.preset)
-                            presetBtn("native", s.t("display-preset-native"), s.preset)
+                    GridRow {
+                        Text(s.t("display-target-quality")).font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { s.display_quality },
+                            set: { q in store.send(["type": "set_display_quality", "quality": q]) }
+                        )) {
+                            Text(s.t("display-quality-low")).tag("low")
+                            Text(s.t("display-quality-medium")).tag("medium")
+                            Text(s.t("display-quality-high")).tag("high")
                         }
-                        HStack(spacing: 10) {
-                            Text(s.t("display-target-wp")).font(.caption)
-                            ForEach([("5000K", 5000 as Int?), ("5800K", 5800), ("6500K", 6500), ("Native", nil)], id: \.0) { lbl, k in
-                                Button(lbl) {
-                                    if let k { store.send(["type": "set_display_white_point", "kelvin": k]) }
-                                    else { store.send(["type": "set_display_white_point", "kelvin": NSNull()]) }
-                                }
-                            }
-                            Divider().frame(height: 14)
-                            Text(s.t("display-target-lum")).font(.caption)
-                            ForEach([("90", 90.0 as Double?), ("120", 120.0), ("160", 160.0), ("Native", nil)], id: \.0) { lbl, n in
-                                Button(lbl) {
-                                    if let n { store.send(["type": "set_display_luminance", "nits": n]) }
-                                    else { store.send(["type": "set_display_luminance", "nits": NSNull()]) }
-                                }
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            Text(s.t("display-target-curve")).font(.caption)
-                            ForEach([("2.2", "gamma22"), ("sRGB", "srgb"), ("L*", "lstar"), ("BT.1886", "bt1886"), ("Native", "native")], id: \.1) { lbl, code in
-                                Button(lbl) { store.send(["type": "set_display_tone_curve", "curve": code]) }
-                            }
-                            Divider().frame(height: 14)
-                            ForEach([("display-quality-low", "low"), ("display-quality-medium", "medium"), ("display-quality-high", "high")], id: \.1) { key, code in
-                                Button(s.t(key)) { store.send(["type": "set_display_quality", "quality": code]) }
-                            }
-                        }
-                        HStack(spacing: 8) {
+                        .frame(width: 140)
+                        Text("CCSS / CCMX").font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
                             Button(s.t("display-ccss-import")) {
                                 if let p = openPanelPath(title: s.t("display-ccss-import"), extensions: ["ccss", "ccmx"]) {
                                     store.send(["type": "import_display_ccss", "path": p])
@@ -132,114 +327,119 @@ struct DisplayDetailView: View {
                                 Button(s.t("display-ccss-clear")) { store.send("clear_display_ccss") }
                             }
                         }
-                        if let ccmx = s.display_ccmx_summary ?? s.display_ccss_path {
-                            Text(ccmx).font(.caption2).foregroundStyle(.secondary)
-                        }
-                        Text(s.dispcal_cli)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
                     }
-                    .padding(6)
                 }
 
-                HStack(spacing: 14) {
-                    GroupBox(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") {
-                        VStack(alignment: .leading, spacing: 6) {
-                            DrawListCanvas(drawList: store.fetchChart("display_cie", width: 320, height: 210))
-                                .frame(height: 210)
-                            Text(String(format: "%.1f%% sRGB · %.1f%% P3 · %.1f%% Adobe RGB",
-                                        s.srgb_coverage_pct, s.p3_coverage_pct, s.adobe_rgb_coverage_pct))
+                if let ccmx = s.display_ccmx_summary ?? s.display_ccss_path {
+                    Text(ccmx).font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(s.dispcal_cli)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            .padding(6)
+        }
+
+        // 4. Manual Step Pipeline
+        GroupBox(s.t("display-section-pipeline")) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Button(s.t("display-step-dispcal")) { store.send("start_live_dispcal") }
+                    Button(s.t("display-step-dispread")) { store.send("start_live_dispread") }
+                    Button(s.t("display-step-colprof")) { store.send("start_live_display_colprof") }
+                    Button(s.t("display-step-profcheck")) { store.send("start_live_display_profcheck") }
+                    if s.live_job_running {
+                        Button(s.t("display-step-stop"), role: .destructive) { store.send("stop_live_job") }
+                    }
+                }
+                if let dir = s.active_job_dir {
+                    Text(dir).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+            .padding(6)
+        }
+
+        // 5. Adaptive Light/Dark Scientific Charts
+        HStack(spacing: 14) {
+            GroupBox(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") {
+                DrawListCanvas(drawList: store.fetchChart("display_cie", width: 340, height: 220))
+                    .frame(height: 220)
+                    .padding(4)
+            }
+            GroupBox("1D VCGT / TRC") {
+                DrawListCanvas(drawList: store.fetchChart("display_trc", width: 340, height: 220))
+                    .frame(height: 220)
+                    .padding(4)
+            }
+        }
+
+        // 6. Verification & History Drift
+        GroupBox(s.t("display-section-verify")) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(String(format: "ΔE2000 %.2f · P95 %.2f · Max %.2f (%@) · %@",
+                            s.verify_mean_de, s.verify_p95_de, s.verify_max_de, s.verify_worst_patch,
+                            s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")))
+                    .font(.callout.monospacedDigit())
+                DrawListCanvas(drawList: store.fetchChart("delta_e_heatmap", width: 680, height: 108))
+                    .frame(height: 108)
+                DrawListCanvas(drawList: store.fetchChart("history_trend", width: 680, height: 132))
+                    .frame(height: 132)
+                HStack(spacing: 8) {
+                    Button(s.t("display-action-record-history")) { store.send("record_calibration_snapshot") }
+                    Button(s.t("display-action-export-html")) {
+                        if let p = savePanelPath(title: s.t("display-action-export-html"), defaultName: "achroma-report.html") {
+                            store.send(["type": "export_html_report", "path": p])
+                        }
+                    }
+                    Button(s.t("display-action-export-csv")) {
+                        if let p = savePanelPath(title: s.t("display-action-export-csv"), defaultName: "achroma-history.csv") {
+                            store.send(["type": "export_history_csv", "path": p])
+                        }
+                    }
+                    Button(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") { store.send("toggle_cie_mode") }
+                    Button(s.t("display-action-terminal")) { store.send("toggle_terminal_drawer") }
+                }
+            }
+            .padding(6)
+        }
+
+        if !s.history_entries.isEmpty {
+            GroupBox(s.t("display-section-history")) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(s.history_entries.reversed().prefix(6)) { entry in
+                        HStack {
+                            Text(entry.timestamp_utc).font(.caption.monospacedDigit())
+                            Spacer()
+                            Text(String(format: "%.0f K · %.1f cd/m² · ΔE %.2f / %.2f",
+                                        entry.white_point_cct_k, entry.luminance_nits, entry.mean_de2000, entry.max_de2000))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(4)
-                    }
-                    GroupBox("1D VCGT / TRC") {
-                        DrawListCanvas(drawList: store.fetchChart("display_trc", width: 320, height: 210))
-                            .frame(height: 210)
-                            .padding(4)
                     }
                 }
-
-                GroupBox(s.t("display-section-verify")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(String(format: "ΔE2000 %.2f · P95 %.2f · Max %.2f (%@) · %@",
-                                    s.verify_mean_de, s.verify_p95_de, s.verify_max_de, s.verify_worst_patch,
-                                    s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")))
-                            .font(.callout.monospacedDigit())
-                        DrawListCanvas(drawList: store.fetchChart("delta_e_heatmap", width: 640, height: 100))
-                            .frame(height: 100)
-                        DrawListCanvas(drawList: store.fetchChart("history_trend", width: 640, height: 120))
-                            .frame(height: 120)
-                        HStack(spacing: 8) {
-                            Button(s.t("display-action-record-history")) { store.send("record_calibration_snapshot") }
-                            Button(s.t("display-action-export-html")) {
-                                if let p = savePanelPath(title: s.t("display-action-export-html"), defaultName: "achroma-report.html") {
-                                    store.send(["type": "export_html_report", "path": p])
-                                }
-                            }
-                            Button(s.t("display-action-export-csv")) {
-                                if let p = savePanelPath(title: s.t("display-action-export-csv"), defaultName: "achroma-history.csv") {
-                                    store.send(["type": "export_history_csv", "path": p])
-                                }
-                            }
-                            Button(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") { store.send("toggle_cie_mode") }
-                            Button(s.t("display-action-terminal")) { store.send("toggle_terminal_drawer") }
-                        }
-                    }
-                    .padding(6)
-                }
-
-                if !s.history_entries.isEmpty {
-                    GroupBox(s.t("display-section-history")) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(s.history_entries.reversed().prefix(6)) { entry in
-                                HStack {
-                                    Text(entry.timestamp_utc).font(.caption.monospacedDigit())
-                                    Spacer()
-                                    Text(String(format: "%.0f K · %.1f cd/m² · ΔE %.2f / %.2f",
-                                                entry.white_point_cct_k, entry.luminance_nits, entry.mean_de2000, entry.max_de2000))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .padding(6)
-                    }
-                }
-
-                if s.show_terminal_drawer {
-                    GroupBox(s.t("display-section-terminal")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(s.raw_pty_log.joined(separator: "\n"))
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                            HStack(spacing: 8) {
-                                Button(s.t("pty-key-space")) { store.send(["type": "send_pty_key", "key": "Space"]) }
-                                Button(s.t("pty-key-continue")) { store.send(["type": "send_pty_key", "key": "7"]) }
-                                Button(s.t("pty-key-esc")) { store.send(["type": "send_pty_key", "key": "Esc"]) }
-                                Button(s.t("pty-replay-i1d")) { store.send(["type": "replay_mock", "family": "i1display"]) }
-                                Button(s.t("pty-replay-i1p")) { store.send(["type": "replay_mock", "family": "i1pro"]) }
-                                Button(s.t("pty-replay-spyder")) { store.send(["type": "replay_mock", "family": "spyder"]) }
-                                Button(s.t("pty-replay-munki")) { store.send(["type": "replay_mock", "family": "colormunki"]) }
-                            }
-                        }
-                        .padding(6)
-                    }
-                }
+                .padding(6)
             }
-            .padding(20)
         }
-    }
 
-    @ViewBuilder
-    private func presetBtn(_ id: String, _ title: String, _ active: String) -> some View {
-        if active == id {
-            Button(title) { store.send(["type": "apply_display_preset", "preset": id]) }
-                .buttonStyle(.borderedProminent)
-        } else {
-            Button(title) { store.send(["type": "apply_display_preset", "preset": id]) }
+        if s.show_terminal_drawer {
+            GroupBox(s.t("display-section-terminal")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(s.raw_pty_log.joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                    HStack(spacing: 8) {
+                        Button(s.t("pty-key-space")) { store.send(["type": "send_pty_key", "key": "Space"]) }
+                        Button(s.t("pty-key-continue")) { store.send(["type": "send_pty_key", "key": "7"]) }
+                        Button(s.t("pty-key-esc")) { store.send(["type": "send_pty_key", "key": "Esc"]) }
+                        Button(s.t("pty-replay-i1d")) { store.send(["type": "replay_mock", "family": "i1display"]) }
+                        Button(s.t("pty-replay-i1p")) { store.send(["type": "replay_mock", "family": "i1pro"]) }
+                        Button(s.t("pty-replay-spyder")) { store.send(["type": "replay_mock", "family": "spyder"]) }
+                        Button(s.t("pty-replay-munki")) { store.send(["type": "replay_mock", "family": "colormunki"]) }
+                    }
+                }
+                .padding(6)
+            }
         }
     }
 }
@@ -252,6 +452,13 @@ struct PrinterDetailView: View {
         let s = store.snapshot
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 12) {
+                    KpiTile(label: s.t("printer-paper-size"), value: "\(s.printer_paper_size) · \(s.printer_pages)p")
+                    KpiTile(label: "Patches", value: "\(s.printer_total_patches) (\(s.printer_rows_per_page)×\(s.printer_cols_per_row))")
+                    KpiTile(label: "Active Row", value: "Row \(s.printer_active_row_label)")
+                    KpiTile(label: "Progress", value: "\(s.printer_completed_rows) / \(s.printer_rows_per_page)")
+                }
+
                 GroupBox(s.t("printer-section-chart")) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -266,35 +473,64 @@ struct PrinterDetailView: View {
                         }
                         .onAppear { projectNameDraft = s.printer_project_name }
 
-                        Text("\(s.printer_paper_size) · \(s.printer_color_space) · \(s.printer_instrument_code) · \(s.printer_total_patches) patches · \(s.printer_pages)p (\(s.printer_rows_per_page)×\(s.printer_cols_per_row))")
-                            .font(.callout.monospacedDigit())
+                        HStack(spacing: 14) {
+                            Picker("Color", selection: Binding(
+                                get: { s.printer_color_space.lowercased() },
+                                set: { code in store.send(["type": "set_printer_color_space", "space": code]) }
+                            )) {
+                                Text("RGB").tag("rgb")
+                                Text("CMYK").tag("cmyk")
+                                Text("Grayscale").tag("grayscale")
+                            }
+                            .frame(width: 150)
 
-                        HStack(spacing: 8) {
-                            ForEach([("RGB", "rgb"), ("CMYK", "cmyk"), ("Grayscale", "gray")], id: \.1) { lbl, code in
-                                Button(lbl) { store.send(["type": "set_printer_color_space", "space": code]) }
+                            Picker(s.t("printer-paper-size"), selection: Binding(
+                                get: { s.printer_paper_size },
+                                set: { p in store.send(["type": "set_printer_paper_size", "paper": p]) }
+                            )) {
+                                Text("A4").tag("A4")
+                                Text("Letter").tag("Letter")
+                                Text("A3").tag("A3")
                             }
-                            Divider().frame(height: 16)
-                            ForEach(["A4", "Letter", "A3"], id: \.self) { paper in
-                                Button(paper) { store.send(["type": "set_printer_paper_size", "paper": paper]) }
+                            .frame(width: 140)
+
+                            Picker("Instrument", selection: Binding(
+                                get: { s.printer_instrument_code },
+                                set: { code in store.send(["type": "set_printer_instrument", "instrument": code]) }
+                            )) {
+                                Text("i1Pro").tag("i1")
+                                Text("ColorMunki").tag("CM")
+                                Text("SpyderPrint").tag("SP")
                             }
-                            Divider().frame(height: 16)
-                            ForEach([("i1Pro", "i1"), ("ColorMunki", "CM"), ("SpyderPrint", "SP")], id: \.1) { lbl, code in
-                                Button(lbl) { store.send(["type": "set_printer_instrument", "instrument": code]) }
-                            }
+                            .frame(width: 170)
                         }
-                        HStack(spacing: 8) {
-                            ForEach([210, 480, 960], id: \.self) { count in
-                                Button("\(count)") { store.send(["type": "set_printer_patch_count", "count": count]) }
+
+                        HStack(spacing: 14) {
+                            Picker("Patches", selection: Binding(
+                                get: { Int(s.printer_total_patches) },
+                                set: { n in store.send(["type": "set_printer_patch_count", "count": n]) }
+                            )) {
+                                Text("210").tag(210)
+                                Text("480").tag(480)
+                                Text("960").tag(960)
                             }
-                            Divider().frame(height: 16)
+                            .frame(width: 140)
+
+                            Picker("Illuminant", selection: Binding(
+                                get: { s.printer_illuminant },
+                                set: { ill in store.send(["type": "set_printer_illuminant", "illuminant": ill]) }
+                            )) {
+                                Text("D50").tag("D50")
+                                Text("D65").tag("D65")
+                            }
+                            .frame(width: 140)
+
                             Toggle(s.t("printer-fwa-toggle"), isOn: Binding(
                                 get: { s.printer_fwa },
                                 set: { enabled in store.send(["type": "set_printer_fwa", "enabled": enabled]) }
                             ))
-                            ForEach(["D50", "D65"], id: \.self) { illum in
-                                Button(illum) { store.send(["type": "set_printer_illuminant", "illuminant": illum]) }
-                            }
                         }
+
                         HStack(spacing: 8) {
                             Button(s.t("printer-action-save-proj")) {
                                 if let p = savePanelPath(title: s.t("printer-action-save-proj"), defaultName: "\(s.printer_project_name).colproj") {
@@ -334,10 +570,23 @@ struct PrinterDetailView: View {
 
                 GroupBox(s.t("printer-section-workbench")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Row \(s.printer_active_row_label) (\(s.printer_completed_rows)/\(s.printer_rows_per_page)) · \(s.printer_chartread_cli)")
-                            .font(.caption.monospacedDigit())
-                        DrawListCanvas(drawList: store.fetchChart("printer_strips", width: 640, height: 210))
-                            .frame(height: 210)
+                        Text(s.t("printer-rescan-row-hint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        let gridH: CGFloat = 220
+                        DrawListCanvas(drawList: store.fetchChart("printer_strips", width: 680, height: Float(gridH)))
+                            .frame(height: gridH)
+                            .contentShape(Rectangle())
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onEnded { val in
+                                        let rows = max(Int(s.printer_rows_per_page), 1)
+                                        let pad: CGFloat = 10.0
+                                        let frac = min(max((val.location.y - pad) / (gridH - pad * 2.0), 0), 0.999)
+                                        let rowIdx = Int(frac * CGFloat(rows))
+                                        store.send(["type": "printer_select_row_for_rescan", "row": rowIdx])
+                                    }
+                            )
                         HStack(spacing: 8) {
                             Button(s.t("printer-action-scan-ok")) { store.send("printer_simulate_strip_pass") }
                                 .buttonStyle(.borderedProminent)
@@ -356,15 +605,25 @@ struct PrinterDetailView: View {
 struct ScannerDetailView: View {
     @ObservedObject var store: AchromaStore
     @State private var activeDragCorner: Int? = nil
+    @State private var lastPanLocation: CGPoint? = nil
     private let stageW: CGFloat = 560
     private let stageH: CGFloat = 350
+
+    private func targetCode(for kind: String) -> String {
+        switch kind {
+        case "It871Transmissive": return "it8_7_1"
+        case "ColorChecker24": return "cc24"
+        case "ColorCheckerSg": return "ccsg"
+        default: return "it8_7_2"
+        }
+    }
 
     var body: some View {
         let s = store.snapshot
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 GroupBox(s.t("scanner-section-target")) {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("\(s.scanner_image_label) · \(s.scanner_image_width)×\(s.scanner_image_height) \(s.scanner_image_bpp)-bit · \(s.scanner_target_cht) · Zoom \(Int(s.scanner_zoom * 100))% · Margin \(Int(s.scanner_inner_shrink * 100))%")
                             .font(.callout.monospacedDigit())
                         if !s.scanner_flagged_patches.isEmpty {
@@ -372,7 +631,7 @@ struct ScannerDetailView: View {
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
-                        HStack(spacing: 8) {
+                        HStack(spacing: 10) {
                             Button(s.t("scanner-action-import-tiff")) {
                                 if let p = openPanelPath(title: s.t("scanner-action-import-tiff"), extensions: ["tif", "tiff"]) {
                                     store.send(["type": "import_scanner_tiff", "path": p])
@@ -384,17 +643,35 @@ struct ScannerDetailView: View {
                                     store.send(["type": "set_scanner_ref_path", "path": p])
                                 }
                             }
-                            ForEach([("IT8.7/2", "it8_7_2"), ("IT8.7/1", "it8_7_1"), ("ColorChecker 24", "cc24"), ("ColorChecker SG", "ccsg")], id: \.1) { lbl, k in
-                                Button(lbl) { store.send(["type": "set_scanner_target", "kind": k]) }
+                            Picker("Target", selection: Binding(
+                                get: { targetCode(for: s.scanner_target_kind) },
+                                set: { k in store.send(["type": "set_scanner_target", "kind": k]) }
+                            )) {
+                                Text("IT8.7/2").tag("it8_7_2")
+                                Text("IT8.7/1").tag("it8_7_1")
+                                Text("ColorChecker 24").tag("cc24")
+                                Text("ColorChecker SG").tag("ccsg")
                             }
+                            .frame(width: 210)
                         }
                         HStack(spacing: 8) {
+                            Picker("", selection: Binding(
+                                get: { s.scanner_pan_mode },
+                                set: { pm in store.send(["type": "scanner_set_pan_mode", "pan_mode": pm]) }
+                            )) {
+                                Text(s.t("scanner-mode-corners")).tag(false)
+                                Text(s.t("scanner-mode-pan")).tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(width: 240)
+
                             Button(s.t("scanner-zoom-in")) { store.send(["type": "scanner_zoom_by", "factor": 1.25]) }
                             Button(s.t("scanner-zoom-out")) { store.send(["type": "scanner_zoom_by", "factor": 0.8]) }
                             Button(s.t("scanner-margin-down")) { store.send(["type": "adjust_scanner_shrink", "delta": -0.05]) }
                             Button(s.t("scanner-margin-up")) { store.send(["type": "adjust_scanner_shrink", "delta": 0.05]) }
                             Button(s.t("scanner-action-reset-view")) { store.send("scanner_reset_view") }
-                            Divider().frame(height: 14)
+                        }
+                        HStack(spacing: 8) {
                             Button(s.t("scanner-step-scanin")) { store.send("start_live_scanner_scanin") }
                             Button(s.t("scanner-step-colprof")) { store.send("start_live_scanner_colprof") }
                         }
@@ -402,6 +679,7 @@ struct ScannerDetailView: View {
                     .padding(6)
                 }
 
+                // Localized neutral surround ONLY for the optical 16-bit target stage & loupe
                 HStack(alignment: .top, spacing: 16) {
                     ZStack {
                         if let cg = store.fetchScannerImage(width: UInt32(stageW), height: UInt32(stageH)) {
@@ -416,18 +694,31 @@ struct ScannerDetailView: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { val in
-                                let span = max(0.15, min(1.0, 1.0 / max(1.0, s.scanner_zoom)))
-                                let u0 = 0.5 - span * 0.5
-                                let v0 = 0.5 - span * 0.5
-                                let u = Float(min(max(Double(u0) + (val.location.x / stageW) * Double(span), 0), 1))
-                                let v = Float(min(max(Double(v0) + (val.location.y / stageH) * Double(span), 0), 1))
-                                let idx = activeDragCorner ?? nearestCorner(u: u, v: v, corners: s.scanner_corners_norm)
-                                activeDragCorner = idx
-                                store.send(["type": "scanner_move_corner", "index": idx, "u": u, "v": v, "dragging": true])
+                                if s.scanner_pan_mode {
+                                    if let prev = lastPanLocation {
+                                        let span = max(0.15, min(1.0, 1.0 / max(1.0, Double(s.scanner_zoom))))
+                                        let du = Float(-((val.location.x - prev.x) / stageW) * span)
+                                        let dv = Float(-((val.location.y - prev.y) / stageH) * span)
+                                        store.send(["type": "scanner_pan_by", "du": du, "dv": dv])
+                                    }
+                                    lastPanLocation = val.location
+                                } else {
+                                    let span = max(0.15, min(1.0, 1.0 / max(1.0, s.scanner_zoom)))
+                                    let u0 = 0.5 - span * 0.5
+                                    let v0 = 0.5 - span * 0.5
+                                    let u = Float(min(max(Double(u0) + (val.location.x / stageW) * Double(span), 0), 1))
+                                    let v = Float(min(max(Double(v0) + (val.location.y / stageH) * Double(span), 0), 1))
+                                    let idx = activeDragCorner ?? nearestCorner(u: u, v: v, corners: s.scanner_corners_norm)
+                                    activeDragCorner = idx
+                                    store.send(["type": "scanner_move_corner", "index": idx, "u": u, "v": v, "dragging": true])
+                                }
                             }
                             .onEnded { _ in
-                                activeDragCorner = nil
-                                store.send("scanner_end_drag")
+                                lastPanLocation = nil
+                                if activeDragCorner != nil {
+                                    activeDragCorner = nil
+                                    store.send("scanner_end_drag")
+                                }
                             }
                     )
 
@@ -438,13 +729,17 @@ struct ScannerDetailView: View {
                             }
                         }
                         if let loupe = store.fetchLoupeImage(size: 148) {
-                            Text(s.t("scanner-loupe-label")).font(.caption)
+                            Text(s.t("scanner-loupe-label"))
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.85))
                             Image(decorative: loupe, scale: 1.0)
                                 .frame(width: 148, height: 148)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
+                .padding(14)
+                .background(Color(red: 0.11, green: 0.11, blue: 0.11), in: RoundedRectangle(cornerRadius: 12))
             }
             .padding(20)
         }
@@ -467,37 +762,94 @@ struct ScannerDetailView: View {
 struct SpotDetailView: View {
     @ObservedObject var store: AchromaStore
 
+    private func swatchColor(_ rgb: [UInt8]) -> Color {
+        guard rgb.count >= 3 else { return .gray }
+        return Color(.sRGB, red: Double(rgb[0]) / 255.0, green: Double(rgb[1]) / 255.0, blue: Double(rgb[2]) / 255.0, opacity: 1.0)
+    }
+
     var body: some View {
         let s = store.snapshot
+        let lum = s.spot_xyz.count > 1 ? s.spot_xyz[1] : 0
+        let xyStr = s.spot_xy.count >= 2 ? String(format: "%.4f, %.4f", s.spot_xy[0], s.spot_xy[1]) : "—"
+        let uvStr = s.spot_uv.count >= 2 ? String(format: "%.4f, %.4f", s.spot_uv[0], s.spot_uv[1]) : "—"
+
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GroupBox(s.t("spot-section-live")) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 24) {
-                            LabeledContent(s.t("spot-luminance")) {
-                                Text(String(format: "%.1f cd/m²", s.spot_xyz.count > 1 ? s.spot_xyz[1] : 0))
-                                    .font(.title3.monospacedDigit())
-                            }
-                            LabeledContent(s.t("spot-cct")) {
-                                Text(String(format: "%.0f K", s.spot_cct_k)).font(.title3.monospacedDigit())
-                            }
-                            LabeledContent("Lux") {
-                                Text(String(format: "%.0f lx", s.spot_lux)).font(.title3.monospacedDigit())
-                            }
-                            LabeledContent(s.t("spot-de")) {
-                                Text(s.spot_delta_e_ref.map { String(format: "%.2f", $0) } ?? "—")
-                                    .font(.title3.monospacedDigit())
-                            }
+                HStack(spacing: 12) {
+                    KpiTile(label: s.t("spot-luminance"), value: String(format: "%.1f cd/m²", lum))
+                    KpiTile(label: s.t("spot-cct"), value: String(format: "%.0f K", s.spot_cct_k))
+                    KpiTile(label: s.t("spot-de"), value: s.spot_delta_e_ref.map { String(format: "%.2f", $0) } ?? "—")
+                    KpiTile(label: s.t("spot-cri"), value: String(format: "Ra %.1f · R9 %.0f", s.spot_cri_ra, s.spot_cri_r9))
+                }
+
+                // Localized neutral surround ONLY for visual color swatch comparison
+                HStack(spacing: 16) {
+                    HStack(spacing: 2) {
+                        VStack {
+                            Spacer()
+                            Text(s.t("spot-swatch-measured"))
+                                .font(.caption2.weight(.semibold))
+                                .padding(4)
+                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(.white)
                         }
-                        DrawListCanvas(drawList: store.fetchChart("spot_spd", width: 640, height: 180))
-                            .frame(height: 180)
-                        HStack(spacing: 8) {
+                        .padding(6)
+                        .frame(width: 110, height: 84)
+                        .background(swatchColor(s.spot_swatch_rgb))
+
+                        VStack {
+                            Spacer()
+                            Text(s.t("spot-swatch-reference"))
+                                .font(.caption2.weight(.semibold))
+                                .padding(4)
+                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(6)
+                        .frame(width: 110, height: 84)
+                        .background(s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.25))
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("CIE 1931 xy: \(xyStr)   ·   CIE 1976 u'v': \(uvStr)")
+                            .font(.callout.monospacedDigit())
+                            .foregroundStyle(.white)
+                        if s.spot_lab.count >= 3 {
+                            Text(String(format: "CIE L*a*b*: %.2f, %+.2f, %+.2f   ·   %.0f lx",
+                                        s.spot_lab[0], s.spot_lab[1], s.spot_lab[2], s.spot_lux))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                        HStack(spacing: 10) {
+                            Text("\(s.t("spot-ambient-advice")): \(Int(s.spot_recommended_nits)) cd/m²")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.85))
+                            Button(s.t("spot-apply-recommended")) { store.send("apply_recommended_luminance") }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(14)
+                .background(Color(red: 0.11, green: 0.11, blue: 0.11), in: RoundedRectangle(cornerRadius: 12))
+
+                GroupBox(s.t("spot-section-live")) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        DrawListCanvas(drawList: store.fetchChart("spot_spd", width: 680, height: 196))
+                            .frame(height: 196)
+                        HStack(spacing: 10) {
                             Button(s.t("spot-action-measure")) { store.send("spot_simulate_reading") }
                                 .buttonStyle(.borderedProminent)
                             Button(s.t("spot-action-set-ref")) { store.send("spot_set_reference") }
                             Button(s.spot_ambient_mode ? s.t("spot-mode-ambient") : s.t("spot-mode-emissive")) {
                                 store.send("spot_toggle_ambient")
                             }
+                            Toggle(s.t("spot-continuous"), isOn: Binding(
+                                get: { s.spot_continuous_mode },
+                                set: { _ in store.send("spot_toggle_continuous") }
+                            ))
                             Button(s.t("spot-action-run-live")) { store.send("start_live_spotread") }
                         }
                     }
@@ -516,70 +868,129 @@ struct ProfilesDetailView: View {
         let s = store.snapshot
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                GroupBox(s.t("profiles-section-inspector")) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(s.profile_selected_label) · \(s.profile_class) / \(s.profile_color_space) · \(s.profile_size_bytes) B · VCGT: \(s.profile_has_vcgt ? "Yes" : "No") · MHC2: \(s.profile_has_mhc2 ? "Yes" : "No")")
-                            .font(.callout.monospacedDigit())
-                        HStack(spacing: 8) {
-                            Button(s.t("profiles-action-import")) {
-                                if let p = openPanelPath(title: s.t("profiles-action-import"), extensions: ["icc", "icm"]) {
-                                    store.send(["type": "import_profile", "path": p])
+                Picker("", selection: Binding(
+                    get: { s.profiles_subtab },
+                    set: { tab in store.send(["type": "set_profiles_subtab", "tab": tab]) }
+                )) {
+                    Text(s.t("profiles-subtab-inspector")).tag("inspector")
+                    Text(s.t("profiles-subtab-lut3d")).tag("lut3d")
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 420)
+
+                if s.profiles_subtab == "lut3d" {
+                    GroupBox(s.t("profiles-section-lut3d")) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(s.t("profiles-lut-note"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 14) {
+                                Picker(s.t("profiles-lut-source"), selection: Binding(
+                                    get: { s.lut_source_space },
+                                    set: { sp in store.send(["type": "set_lut_source_space", "space": sp]) }
+                                )) {
+                                    Text("Rec.709").tag("rec709")
+                                    Text("sRGB").tag("srgb")
+                                    Text("Display P3").tag("display_p3")
+                                    Text("Rec.2020").tag("rec2020")
+                                }
+                                .frame(width: 210)
+
+                                Picker(s.t("profiles-lut-grid"), selection: Binding(
+                                    get: { Int(s.lut_grid_size) },
+                                    set: { sz in store.send(["type": "set_lut_grid_size", "size": sz]) }
+                                )) {
+                                    Text("17×17×17").tag(17)
+                                    Text("33×33×33").tag(33)
+                                    Text("65×65×65").tag(65)
+                                }
+                                .frame(width: 170)
+
+                                Picker(s.t("profiles-lut-intent"), selection: Binding(
+                                    get: { s.lut_intent },
+                                    set: { intent in store.send(["type": "set_lut_intent", "intent": intent]) }
+                                )) {
+                                    Text("Perceptual").tag("perceptual")
+                                    Text("Relative").tag("relative")
+                                    Text("Absolute").tag("absolute")
+                                }
+                                .frame(width: 180)
+                            }
+                            Button(s.t("profiles-lut-export")) {
+                                let defName = "\(s.lut_source_space)_to_\(s.lut_grid_size)cube.cube"
+                                if let p = savePanelPath(title: s.t("profiles-lut-export"), defaultName: defName) {
+                                    store.send(["type": "export_cube_lut", "path": p])
                                 }
                             }
                             .buttonStyle(.borderedProminent)
-                            Button(s.t("profiles-action-import-compare")) {
-                                if let p = openPanelPath(title: s.t("profiles-action-import-compare"), extensions: ["icc", "icm"]) {
-                                    store.send(["type": "import_compare_profile", "path": p])
-                                }
-                            }
-                            Button(s.t("profiles-action-compare-p3")) { store.send("set_compare_builtin_p3") }
-                            Button(s.t("profiles-action-compare-srgb")) { store.send("set_compare_builtin_srgb") }
-                            Button(s.t("profiles-action-clear-compare")) { store.send("clear_compare_profile") }
                         }
+                        .padding(8)
                     }
-                    .padding(6)
-                }
-
-                HStack(spacing: 14) {
-                    GroupBox(s.t("profiles-section-gamut")) {
-                        DrawListCanvas(drawList: store.fetchChart("profile_dual_cie", width: 320, height: 220))
-                            .frame(height: 220)
-                    }
-                    GroupBox("1D TRC / VCGT") {
-                        DrawListCanvas(drawList: store.fetchChart("profile_trc", width: 320, height: 220))
-                            .frame(height: 220)
-                    }
-                }
-
-                if !s.installed_profiles.isEmpty {
-                    GroupBox(s.t("profiles-section-dirs")) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(s.installed_profiles.prefix(12), id: \.self) { path in
-                                HStack {
-                                    Text(URL(fileURLWithPath: path).lastPathComponent)
-                                        .font(.caption)
-                                    Spacer()
-                                    Button(s.t("profiles-section-inspector")) {
-                                        store.send(["type": "select_system_profile", "path": path])
+                } else {
+                    GroupBox(s.t("profiles-section-inspector")) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(s.profile_selected_label) · \(s.profile_class) / \(s.profile_color_space) · \(s.profile_size_bytes) B · VCGT: \(s.profile_has_vcgt ? "Yes" : "No") · MHC2: \(s.profile_has_mhc2 ? "Yes" : "No")")
+                                .font(.callout.monospacedDigit())
+                            HStack(spacing: 8) {
+                                Button(s.t("profiles-action-import")) {
+                                    if let p = openPanelPath(title: s.t("profiles-action-import"), extensions: ["icc", "icm"]) {
+                                        store.send(["type": "import_profile", "path": p])
                                     }
-                                    .buttonStyle(.borderless)
                                 }
+                                .buttonStyle(.borderedProminent)
+                                Button(s.t("profiles-action-import-compare")) {
+                                    if let p = openPanelPath(title: s.t("profiles-action-import-compare"), extensions: ["icc", "icm"]) {
+                                        store.send(["type": "import_compare_profile", "path": p])
+                                    }
+                                }
+                                Button(s.t("profiles-action-compare-p3")) { store.send("set_compare_builtin_p3") }
+                                Button(s.t("profiles-action-compare-srgb")) { store.send("set_compare_builtin_srgb") }
+                                Button(s.t("profiles-action-clear-compare")) { store.send("clear_compare_profile") }
                             }
                         }
                         .padding(6)
                     }
-                }
 
-                GroupBox(s.t("profiles-section-deploy")) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("\(s.deploy_plan.backend_label) · \(s.deploy_plan.notes)").font(.callout)
-                        Text(s.deploy_plan.apply_command_preview)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        Button(s.t("profiles-deploy-action")) { store.send("deploy_selected_profile") }
-                            .buttonStyle(.borderedProminent)
+                    HStack(spacing: 14) {
+                        GroupBox(s.t("profiles-section-gamut")) {
+                            DrawListCanvas(drawList: store.fetchChart("profile_dual_cie", width: 340, height: 220))
+                                .frame(height: 220)
+                        }
+                        GroupBox("1D TRC / VCGT") {
+                            DrawListCanvas(drawList: store.fetchChart("profile_trc", width: 340, height: 220))
+                                .frame(height: 220)
+                        }
                     }
-                    .padding(6)
+
+                    if !s.installed_profiles.isEmpty {
+                        GroupBox(s.t("profiles-section-dirs")) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(s.installed_profiles.prefix(12), id: \.self) { path in
+                                    HStack {
+                                        Text(URL(fileURLWithPath: path).lastPathComponent).font(.caption)
+                                        Spacer()
+                                        Button(s.t("profiles-section-inspector")) {
+                                            store.send(["type": "select_system_profile", "path": path])
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+                                }
+                            }
+                            .padding(6)
+                        }
+                    }
+
+                    GroupBox(s.t("profiles-section-deploy")) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(s.deploy_plan.backend_label) · \(s.deploy_plan.notes)").font(.callout)
+                            Text(s.deploy_plan.apply_command_preview)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Button(s.t("profiles-deploy-action")) { store.send("deploy_selected_profile") }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .padding(6)
+                    }
                 }
             }
             .padding(20)

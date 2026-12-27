@@ -1,6 +1,7 @@
-//! Calibration drift trend plot (mean ΔE2000 & white point CCT over historical runs).
+//! Calibration drift trend plot (mean ΔE2000 & max ΔE2000 over historical runs)
+//! with adaptive Light/Dark theme, axis labels, and legend.
 
-use crate::draw_list::{DrawList, DrawOp, Rgba8};
+use crate::draw_list::{ChartTheme, DrawList, DrawOp, Rgba8, TextAlign};
 
 #[derive(Debug, Clone, Copy)]
 pub struct TrendPoint {
@@ -9,32 +10,55 @@ pub struct TrendPoint {
     pub cct_kelvin: f32,
 }
 
-/// Plots historical calibration stability: mean ΔE2000 (green) & max ΔE2000 (amber) against a 2.0 threshold line.
 pub fn build_history_trend_plot(width: f32, height: f32, points: &[TrendPoint]) -> DrawList {
+    build_history_trend_plot_themed(width, height, points, ChartTheme::Dark)
+}
+
+pub fn build_history_trend_plot_themed(
+    width: f32,
+    height: f32,
+    points: &[TrendPoint],
+    theme: ChartTheme,
+) -> DrawList {
+    let pal = theme.palette();
     let mut dl = DrawList::new(width, height);
-    let pad = 14.0_f32;
-    let pw = (width - pad * 2.0).max(1.0);
-    let ph = (height - pad * 2.0).max(1.0);
+    let pad_l = 32.0_f32;
+    let pad_r = 14.0_f32;
+    let pad_t = 16.0_f32;
+    let pad_b = 14.0_f32;
+    let pw = (width - pad_l - pad_r).max(1.0);
+    let ph = (height - pad_t - pad_b).max(1.0);
 
-    dl.push(DrawOp::FillRect {
-        x: 0.0,
-        y: 0.0,
-        w: width,
-        h: height,
-        color: Rgba8::NEUTRAL_BG,
-    });
+    dl.fill_background(pal);
 
-    // Horizontal reference grid (0..3.0 ΔE2000, highlight 1.0 & 2.0)
+    // Horizontal ΔE reference lines (1.0, 2.0, 3.0)
     let y_max = 3.0_f32;
-    for level in [1.0_f32, 2.0_f32] {
-        let gy = height - pad - (level / y_max) * ph;
+    for level in [1.0_f32, 2.0_f32, 3.0_f32] {
+        let gy = height - pad_b - (level / y_max) * ph;
         dl.push(DrawOp::StrokePolyline {
-            points: vec![(pad, gy), (width - pad, gy)],
+            points: vec![(pad_l, gy), (width - pad_r, gy)],
             closed: false,
             width: 1.0,
-            color: Rgba8::NEUTRAL_GRID,
+            color: pal.grid,
+        });
+        dl.push(DrawOp::DrawText {
+            x: pad_l - 4.0,
+            y: gy + 3.0,
+            text: format!("{level:.0}"),
+            size: 9.0,
+            color: pal.text_muted,
+            align: TextAlign::Right,
         });
     }
+
+    dl.push(DrawOp::DrawText {
+        x: width - pad_r - 2.0,
+        y: pad_t - 4.0,
+        text: "Mean ΔE (Green) · Max ΔE (Amber)".to_owned(),
+        size: 9.0,
+        color: pal.text_muted,
+        align: TextAlign::Right,
+    });
 
     if points.is_empty() {
         return dl;
@@ -47,11 +71,11 @@ pub fn build_history_trend_plot(width: f32, height: f32, points: &[TrendPoint]) 
             .enumerate()
             .map(|(i, p)| {
                 let x = if points.len() == 1 {
-                    pad + pw * 0.5
+                    pad_l + pw * 0.5
                 } else {
-                    pad + (i as f32 / denom) * pw
+                    pad_l + (i as f32 / denom) * pw
                 };
-                let y = height - pad - (extract(p).clamp(0.0, y_max) / y_max) * ph;
+                let y = height - pad_b - (extract(p).clamp(0.0, y_max) / y_max) * ph;
                 (x, y)
             })
             .collect()
@@ -64,15 +88,15 @@ pub fn build_history_trend_plot(width: f32, height: f32, points: &[TrendPoint]) 
         dl.push(DrawOp::StrokePolyline {
             points: max_pts.clone(),
             closed: false,
-            width: 1.4,
-            color: Rgba8::new(0xD9, 0xA8, 0x4E, 0xDD),
+            width: 1.5,
+            color: Rgba8::AMBER,
         });
     }
     if mean_pts.len() >= 2 {
         dl.push(DrawOp::StrokePolyline {
             points: mean_pts.clone(),
             closed: false,
-            width: 1.9,
+            width: 2.0,
             color: Rgba8::GREEN_CH,
         });
     }
@@ -81,7 +105,7 @@ pub fn build_history_trend_plot(width: f32, height: f32, points: &[TrendPoint]) 
         dl.push(DrawOp::FillCircle {
             cx,
             cy,
-            radius: 3.0,
+            radius: 3.2,
             color: Rgba8::GREEN_CH,
         });
     }
@@ -89,8 +113,8 @@ pub fn build_history_trend_plot(width: f32, height: f32, points: &[TrendPoint]) 
         dl.push(DrawOp::FillCircle {
             cx,
             cy,
-            radius: 2.5,
-            color: Rgba8::new(0xD9, 0xA8, 0x4E, 0xFF),
+            radius: 2.6,
+            color: Rgba8::AMBER,
         });
     }
 
@@ -120,7 +144,7 @@ mod tests {
                 cct_kelvin: 6502.0,
             },
         ];
-        let dl = build_history_trend_plot(320.0, 120.0, &pts);
+        let dl = build_history_trend_plot_themed(320.0, 120.0, &pts, ChartTheme::Light);
         assert!(dl.ops.len() >= 10);
     }
 }

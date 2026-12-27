@@ -3,6 +3,8 @@ package dev.achroma.app.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,11 +28,12 @@ import dev.achroma.app.core.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.hypot
 import kotlin.math.sqrt
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AchromaApp(
     session: AchromaSession,
@@ -43,17 +46,28 @@ fun AchromaApp(
     onImportColProj: () -> Unit,
     onExportColProj: () -> Unit,
     onExportHtml: () -> Unit,
-    onExportCsv: () -> Unit
+    onExportCsv: () -> Unit,
+    onExportCubeLut: () -> Unit
 ) {
-    val effectiveNeutral = snap.optBoolean("effective_neutral_gray", false)
+    val themeMode = snap.optString("theme_mode", "system")
+    val systemDark = isSystemInDarkTheme()
     val route = snap.optString("route", "spot")
     val isTablet = LocalConfiguration.current.screenWidthDp >= 600
     val liveJob = snap.optBoolean("live_job_running", false)
     val installing = snap.optBoolean("installing_argyll", false)
     val receiverActive = snap.optBoolean("wireless_receiver_active", false)
+    val spotContinuous = snap.optBoolean("spot_continuous_mode", false)
+    var themeMenuOpen by remember { mutableStateOf(false) }
 
     fun send(type: String) = onUpdate(session.dispatch(type))
     fun sendObj(obj: JSONObject) = onUpdate(session.dispatch(obj))
+
+    // Sync Android OS dark mode to Rust charts when themeMode == "system"
+    LaunchedEffect(systemDark, themeMode) {
+        if (themeMode == "system" && snap.optBoolean("chart_dark_mode", false) != systemDark) {
+            sendObj(JSONObject().put("type", "set_system_dark_mode").put("dark", systemDark))
+        }
+    }
 
     // Poll background PTY job or archive installer
     LaunchedEffect(liveJob, installing) {
@@ -64,6 +78,14 @@ fun AchromaApp(
             if (next.optLong("snapshot_version", 0) != prevVer) {
                 onUpdate(next)
             }
+        }
+    }
+
+    // Continuous spot polling
+    LaunchedEffect(spotContinuous, route) {
+        while (spotContinuous && route == "spot") {
+            delay(1000)
+            onUpdate(session.dispatch("spot_simulate_reading"))
         }
     }
 
@@ -92,24 +114,40 @@ fun AchromaApp(
         Triple("profiles", snap.str("nav-profiles", "Profiles"), Icons.Outlined.Palette)
     )
 
-    AchromaTheme(effectiveNeutralGray = effectiveNeutral) {
+    val themeLabels = listOf(
+        "system" to snap.str("theme-system", "System"),
+        "light" to snap.str("theme-light", "Light"),
+        "dark" to snap.str("theme-dark", "Dark"),
+        "neutral_gray" to snap.str("theme-neutral-gray", "Neutral Gray")
+    )
+
+    AchromaTheme(themeMode = themeMode) {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = { Text("Achroma", fontWeight = FontWeight.SemiBold) },
                     actions = {
-                        FilterChip(
-                            selected = snap.optBoolean("neutral_gray_locked", false),
-                            onClick = { send("toggle_neutral_gray_lock") },
-                            label = {
-                                Text(
-                                    if (snap.optBoolean("neutral_gray_locked", false))
-                                        snap.str("mode-neutral-gray", "Neutral")
-                                    else
-                                        snap.str("mode-auto-native", "Auto")
-                                )
+                        Box {
+                            IconButton(onClick = { themeMenuOpen = true }) {
+                                Icon(Icons.Outlined.Contrast, contentDescription = snap.str("theme-label", "Appearance"))
                             }
-                        )
+                            DropdownMenu(expanded = themeMenuOpen, onDismissRequest = { themeMenuOpen = false }) {
+                                themeLabels.forEach { (slug, label) ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (themeMode == slug) "✓ $label" else label,
+                                                fontWeight = if (themeMode == slug) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            themeMenuOpen = false
+                                            sendObj(JSONObject().put("type", "set_theme_mode").put("mode", slug))
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         TextButton(onClick = { send("toggle_locale") }) {
                             Text(snap.str("locale-switch", "中文 / EN"))
                         }
@@ -193,9 +231,9 @@ fun AchromaApp(
                         "printer" -> PrinterScreen(session, snap, ::send, ::sendObj, onImportColProj, onExportColProj)
                         "scanner" -> ScannerScreen(session, snap, ::send, ::sendObj, onPickTiff, onPickRef)
                         "display" -> DisplayScreen(session, snap, ::send, ::sendObj, onExportHtml, onExportCsv)
-                        "profiles" -> ProfilesScreen(session, snap, ::send, onPickProfile, onPickCompareProfile)
+                        "profiles" -> ProfilesScreen(session, snap, ::send, ::sendObj, onPickProfile, onPickCompareProfile, onExportCubeLut)
                         "instruments" -> InstrumentsScreen(session, snap, ::send, ::sendObj)
-                        "settings" -> SettingsScreen(snap, ::send)
+                        "settings" -> SettingsScreen(snap, ::send, ::sendObj, themeLabels)
                         else -> SpotScreen(session, snap, ::send)
                     }
                 }
@@ -244,13 +282,84 @@ private fun FullscreenPatchReceiverOverlay(snap: JSONObject, onExit: () -> Unit)
     }
 }
 
+private fun jsonRgbColor(arr: JSONArray?): Color {
+    if (arr == null || arr.length() < 3) return Color(0xFF404040)
+    return Color(arr.optInt(0, 128), arr.optInt(1, 128), arr.optInt(2, 128), 255)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String) -> Unit) {
     val xyz = snap.optJSONArray("spot_xyz")
+    val xy = snap.optJSONArray("spot_xy")
+    val uv = snap.optJSONArray("spot_uv")
     val lum = xyz?.optDouble(1, 0.0) ?: 0.0
     val cct = snap.optDouble("spot_cct_k", 6500.0)
     val lux = snap.optDouble("spot_lux", 0.0)
+    val criRa = snap.optDouble("spot_cri_ra", 95.0)
+    val criR9 = snap.optDouble("spot_cri_r9", 80.0)
+    val recNits = snap.optDouble("spot_recommended_nits", 120.0).toInt()
     val de = if (snap.isNull("spot_delta_e_ref")) "—" else String.format("%.2f", snap.optDouble("spot_delta_e_ref", 0.0))
+
+    val measColor = jsonRgbColor(snap.optJSONArray("spot_swatch_rgb"))
+    val refColor = jsonRgbColor(snap.optJSONArray("spot_ref_swatch_rgb"))
+
+    // Localized neutral surround ONLY for visual color swatch comparison
+    Surface(
+        color = Color(0xFF1C1C1C),
+        contentColor = Color(0xFFEAEAEA),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(10.dp))) {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight().background(measColor).padding(8.dp)) {
+                    Text(
+                        snap.str("spot-swatch-measured", "Measured"),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.BottomStart)
+                    )
+                }
+                Spacer(modifier = Modifier.width(2.dp))
+                Box(modifier = Modifier.weight(1f).fillMaxHeight().background(refColor).padding(8.dp)) {
+                    Text(
+                        snap.str("spot-swatch-reference", "Reference"),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.align(Alignment.BottomStart)
+                    )
+                }
+            }
+            Text(
+                String.format(
+                    "xy %.4f, %.4f · u'v' %.4f, %.4f · Ra %.1f / R9 %.0f",
+                    xy?.optDouble(0, 0.3127) ?: 0.3127,
+                    xy?.optDouble(1, 0.3290) ?: 0.3290,
+                    uv?.optDouble(0, 0.1978) ?: 0.1978,
+                    uv?.optDouble(1, 0.4683) ?: 0.4683,
+                    criRa,
+                    criR9
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFDCDCDC)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${snap.str("spot-ambient-advice", "Recommended")}: $recNits cd/m²",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color(0xFFCCCCCC)
+                )
+                FilledTonalButton(onClick = { send("apply_recommended_luminance") }) {
+                    Text(snap.str("spot-apply-recommended", "Apply"))
+                }
+            }
+        }
+    }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -262,10 +371,10 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
                 MetricColumn(snap.str("spot-de", "ΔE2000"), de)
             }
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("spot_spd", 640f, 180f) },
-                modifier = Modifier.fillMaxWidth().height(180.dp)
+                drawListJson = remember(snap) { session.chartJson("spot_spd", 640f, 190f) },
+                modifier = Modifier.fillMaxWidth().height(190.dp)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { send("spot_simulate_reading") }) {
                     Text(snap.str("spot-action-measure", "Measure"))
                 }
@@ -280,11 +389,17 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
                             snap.str("spot-mode-emissive", "Emissive")
                     )
                 }
+                FilterChip(
+                    selected = snap.optBoolean("spot_continuous_mode", false),
+                    onClick = { send("spot_toggle_continuous") },
+                    label = { Text(snap.str("spot-continuous", "Continuous")) }
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DisplayScreen(
     session: AchromaSession,
@@ -294,6 +409,82 @@ private fun DisplayScreen(
     onExportHtml: () -> Unit,
     onExportCsv: () -> Unit
 ) {
+    val subtab = snap.optString("display_subtab", "calibrate")
+    val latestSnap by rememberUpdatedState(snap)
+    val latestSendObj by rememberUpdatedState(sendObj)
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = subtab != "uniformity",
+            onClick = { sendObj(JSONObject().put("type", "set_display_subtab").put("tab", "calibrate")) },
+            label = { Text(snap.str("display-subtab-calibrate", "Calibrate & Verify")) }
+        )
+        FilterChip(
+            selected = subtab == "uniformity",
+            onClick = { sendObj(JSONObject().put("type", "set_display_subtab").put("tab", "uniformity")) },
+            label = { Text(snap.str("display-subtab-uniformity", "Uniformity Test")) }
+        )
+    }
+
+    if (subtab == "uniformity") {
+        val uSide = snap.optInt("uniformity_side", 3)
+        val selR = snap.optInt("uniformity_selected_row", 1)
+        val selC = snap.optInt("uniformity_selected_col", 1)
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(snap.str("uniformity-title", "Display Uniformity"), style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = uSide == 3,
+                        onClick = { sendObj(JSONObject().put("type", "set_uniformity_grid_size").put("side", 3)) },
+                        label = { Text(snap.str("uniformity-grid-9", "3×3 (9-pt)")) }
+                    )
+                    FilterChip(
+                        selected = uSide == 5,
+                        onClick = { sendObj(JSONObject().put("type", "set_uniformity_grid_size").put("side", 5)) },
+                        label = { Text(snap.str("uniformity-grid-25", "5×5 (25-pt)")) }
+                    )
+                }
+                Text(
+                    String.format(
+                        "Max ΔLum %.1f%% · Max ΔE %.2f · %s",
+                        snap.optDouble("uniformity_max_lum_delta_pct", 0.0),
+                        snap.optDouble("uniformity_max_de", 0.0),
+                        if (snap.optBoolean("uniformity_passed", true)) snap.str("verify-pass", "PASS") else snap.str("verify-fail", "FAIL")
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                DrawListCanvas(
+                    drawListJson = remember(snap) { session.chartJson("display_uniformity", 560f, 300f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(270.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures { offset ->
+                                val side = latestSnap.optInt("uniformity_side", 3).coerceAtLeast(3)
+                                val col = ((offset.x / size.width) * side).toInt().coerceIn(0, side - 1)
+                                val row = ((offset.y / size.height) * side).toInt().coerceIn(0, side - 1)
+                                latestSendObj(JSONObject().put("type", "uniformity_select_cell").put("row", row).put("col", col))
+                            }
+                        }
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { send("uniformity_measure_cell") }) {
+                        Text("${snap.str("uniformity-measure-cell", "Measure")} (${selR + 1},${selC + 1})")
+                    }
+                    FilledTonalButton(onClick = { send("uniformity_populate_demo") }) {
+                        Text(snap.str("uniformity-measure-demo", "Demo"))
+                    }
+                    OutlinedButton(onClick = { send("uniformity_reset") }) {
+                        Text(snap.str("uniformity-reset", "Reset"))
+                    }
+                }
+            }
+        }
+        return
+    }
+
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("display-section-device", "Display"), style = MaterialTheme.typography.titleMedium)
@@ -314,7 +505,7 @@ private fun DisplayScreen(
                     onCheckedChange = { send("toggle_oled_guard") }
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("srgb_d65" to "sRGB", "display_p3" to "P3", "soft_proof_d50" to "D50", "native" to "Native").forEach { (id, lbl) ->
                     FilterChip(
                         selected = snap.optString("preset") == id,
@@ -323,7 +514,7 @@ private fun DisplayScreen(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("low" to "-ql", "medium" to "-qm", "high" to "-qh").forEach { (q, lbl) ->
                     FilterChip(
                         selected = snap.optString("display_quality") == q,
@@ -355,14 +546,14 @@ private fun DisplayScreen(
                 modifier = Modifier.fillMaxWidth().height(210.dp)
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("delta_e_heatmap", 600f, 100f) },
-                modifier = Modifier.fillMaxWidth().height(96.dp)
+                drawListJson = remember(snap) { session.chartJson("delta_e_heatmap", 600f, 108f) },
+                modifier = Modifier.fillMaxWidth().height(104.dp)
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("history_trend", 600f, 120f) },
-                modifier = Modifier.fillMaxWidth().height(116.dp)
+                drawListJson = remember(snap) { session.chartJson("history_trend", 600f, 130f) },
+                modifier = Modifier.fillMaxWidth().height(126.dp)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { send("record_calibration_snapshot") }) {
                     Text(snap.str("display-action-record-history", "Record"))
                 }
@@ -376,6 +567,7 @@ private fun DisplayScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PrinterScreen(
     session: AchromaSession,
@@ -385,6 +577,9 @@ private fun PrinterScreen(
     onImportColProj: () -> Unit,
     onExportColProj: () -> Unit
 ) {
+    val latestSnap by rememberUpdatedState(snap)
+    val latestSendObj by rememberUpdatedState(sendObj)
+
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("printer-section-workbench", "Printer Strip Workbench"), style = MaterialTheme.typography.titleMedium)
@@ -392,11 +587,22 @@ private fun PrinterScreen(
                 "${snap.optString("printer_project_name")} · ${snap.optString("printer_paper_size")} · Row ${snap.optString("printer_active_row_label")} (${snap.optInt("printer_completed_rows")}/${snap.optInt("printer_rows_per_page")})",
                 style = MaterialTheme.typography.bodyMedium
             )
+            Text(snap.str("printer-rescan-row-hint", "Tap any row to rescan"), style = MaterialTheme.typography.labelSmall)
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("printer_strips", 640f, 200f) },
-                modifier = Modifier.fillMaxWidth().height(200.dp)
+                drawListJson = remember(snap) { session.chartJson("printer_strips", 640f, 210f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            val rows = latestSnap.optInt("printer_rows_per_page", 1).coerceAtLeast(1)
+                            val frac = ((offset.y / size.height).coerceIn(0f, 0.999f))
+                            val rowIdx = (frac * rows).toInt()
+                            latestSendObj(JSONObject().put("type", "printer_select_row_for_rescan").put("row", rowIdx))
+                        }
+                    }
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { send("printer_simulate_strip_pass") }) {
                     Text(snap.str("printer-action-scan-ok", "Pass"))
                 }
@@ -407,7 +613,7 @@ private fun PrinterScreen(
                     Text(snap.str("printer-action-white-tile", "Tile"))
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("rgb" to "RGB", "cmyk" to "CMYK", "gray" to "Gray").forEach { (sp, lbl) ->
                     FilterChip(
                         selected = snap.optString("printer_color_space").equals(sp, ignoreCase = true),
@@ -423,7 +629,7 @@ private fun PrinterScreen(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = onExportColProj) { Text(snap.str("printer-action-save-proj", "Save .colproj")) }
                 OutlinedButton(onClick = onImportColProj) { Text(snap.str("printer-action-open-proj", "Open .colproj")) }
             }
@@ -431,6 +637,7 @@ private fun PrinterScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScannerScreen(
     session: AchromaSession,
@@ -447,7 +654,7 @@ private fun ScannerScreen(
     val latestSend by rememberUpdatedState(send)
     var activeCorner by remember { mutableStateOf<Int?>(null) }
 
-    val bgBitmap = remember(snap.optString("scanner_image_label"), snap.optDouble("scanner_zoom")) {
+    val bgBitmap = remember(snap.optLong("snapshot_version")) {
         rgbaToImageBitmap(session.scannerRgba(stageW, stageH), stageW, stageH)
     }
     val loupeBitmap = remember(snap.optLong("snapshot_version")) {
@@ -465,11 +672,22 @@ private fun ScannerScreen(
                 "${snap.optString("scanner_image_label")} · ${snap.optInt("scanner_image_width")}×${snap.optInt("scanner_image_height")} ${snap.optInt("scanner_image_bpp")}-bit · ${snap.optString("scanner_target_cht")} · Zoom ${(snap.optDouble("scanner_zoom", 1.0) * 100).toInt()}%",
                 style = MaterialTheme.typography.bodySmall
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = onPickTiff) { Text(snap.str("scanner-action-import-tiff", "Import TIFF")) }
                 OutlinedButton(onClick = onPickRef) { Text(snap.str("scanner-action-import-ref", "Ref")) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val panMode = snap.optBoolean("scanner_pan_mode", false)
+                FilterChip(
+                    selected = !panMode,
+                    onClick = { sendObj(JSONObject().put("type", "scanner_set_pan_mode").put("pan_mode", false)) },
+                    label = { Text(snap.str("scanner-mode-corners", "Corners")) }
+                )
+                FilterChip(
+                    selected = panMode,
+                    onClick = { sendObj(JSONObject().put("type", "scanner_set_pan_mode").put("pan_mode", true)) },
+                    label = { Text(snap.str("scanner-mode-pan", "Pan")) }
+                )
                 OutlinedButton(onClick = { sendObj(JSONObject().put("type", "scanner_zoom_by").put("factor", 1.25)) }) {
                     Text(snap.str("scanner-zoom-in", "Zoom +"))
                 }
@@ -484,66 +702,83 @@ private fun ScannerScreen(
                 }
             }
 
-            // Use pointerInput(Unit) + rememberUpdatedState so gesture NEVER cancels on state updates
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(240.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
+            // Localized neutral surround ONLY for optical 16-bit target stage
+            Surface(color = Color(0xFF1C1C1C), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { startOffset ->
+                                    val s = latestSnap
+                                    if (s.optBoolean("scanner_pan_mode", false)) {
+                                        activeCorner = null
+                                        return@detectDragGestures
+                                    }
+                                    val zoom = s.optDouble("scanner_zoom", 1.0).toFloat().coerceAtLeast(1f)
+                                    val span = (1f / zoom).coerceIn(0.15f, 1f)
+                                    val u0 = 0.5f - span * 0.5f
+                                    val v0 = 0.5f - span * 0.5f
+                                    val u = (u0 + (startOffset.x / size.width) * span).coerceIn(0f, 1f)
+                                    val v = (v0 + (startOffset.y / size.height) * span).coerceIn(0f, 1f)
+                                    val corners = s.optJSONArray("scanner_corners_norm")
+                                    var best = 0
+                                    var bestD = Float.MAX_VALUE
+                                    if (corners != null) {
+                                        for (i in 0 until corners.length()) {
+                                            val pt = corners.getJSONArray(i)
+                                            val d = hypot(pt.getDouble(0).toFloat() - u, pt.getDouble(1).toFloat() - v)
+                                            if (d < bestD) { bestD = d; best = i }
+                                        }
+                                    }
+                                    activeCorner = best
+                                },
+                                onDragEnd = {
+                                    if (activeCorner != null) {
+                                        activeCorner = null
+                                        latestSend("scanner_end_drag")
+                                    }
+                                },
+                                onDragCancel = {
+                                    if (activeCorner != null) {
+                                        activeCorner = null
+                                        latestSend("scanner_end_drag")
+                                    }
+                                }
+                            ) { change, dragAmount ->
                                 val s = latestSnap
                                 val zoom = s.optDouble("scanner_zoom", 1.0).toFloat().coerceAtLeast(1f)
                                 val span = (1f / zoom).coerceIn(0.15f, 1f)
+                                if (s.optBoolean("scanner_pan_mode", false)) {
+                                    val du = -(dragAmount.x / size.width) * span
+                                    val dv = -(dragAmount.y / size.height) * span
+                                    latestSendObj(JSONObject().put("type", "scanner_pan_by").put("du", du).put("dv", dv))
+                                    return@detectDragGestures
+                                }
+                                val idx = activeCorner ?: return@detectDragGestures
                                 val u0 = 0.5f - span * 0.5f
                                 val v0 = 0.5f - span * 0.5f
-                                val u = (u0 + (startOffset.x / size.width) * span).coerceIn(0f, 1f)
-                                val v = (v0 + (startOffset.y / size.height) * span).coerceIn(0f, 1f)
-                                val corners = s.optJSONArray("scanner_corners_norm")
-                                var best = 0
-                                var bestD = Float.MAX_VALUE
-                                if (corners != null) {
-                                    for (i in 0 until corners.length()) {
-                                        val pt = corners.getJSONArray(i)
-                                        val d = hypot(pt.getDouble(0).toFloat() - u, pt.getDouble(1).toFloat() - v)
-                                        if (d < bestD) { bestD = d; best = i }
-                                    }
-                                }
-                                activeCorner = best
-                            },
-                            onDragEnd = {
-                                activeCorner = null
-                                latestSend("scanner_end_drag")
-                            },
-                            onDragCancel = {
-                                activeCorner = null
-                                latestSend("scanner_end_drag")
+                                val u = (u0 + (change.position.x / size.width) * span).coerceIn(0f, 1f)
+                                val v = (v0 + (change.position.y / size.height) * span).coerceIn(0f, 1f)
+                                latestSendObj(
+                                    JSONObject()
+                                        .put("type", "scanner_move_corner")
+                                        .put("index", idx)
+                                        .put("u", u)
+                                        .put("v", v)
+                                        .put("dragging", true)
+                                )
                             }
-                        ) { change, _ ->
-                            val idx = activeCorner ?: return@detectDragGestures
-                            val s = latestSnap
-                            val zoom = s.optDouble("scanner_zoom", 1.0).toFloat().coerceAtLeast(1f)
-                            val span = (1f / zoom).coerceIn(0.15f, 1f)
-                            val u0 = 0.5f - span * 0.5f
-                            val v0 = 0.5f - span * 0.5f
-                            val u = (u0 + (change.position.x / size.width) * span).coerceIn(0f, 1f)
-                            val v = (v0 + (change.position.y / size.height) * span).coerceIn(0f, 1f)
-                            latestSendObj(
-                                JSONObject()
-                                    .put("type", "scanner_move_corner")
-                                    .put("index", idx)
-                                    .put("u", u)
-                                    .put("v", v)
-                                    .put("dragging", true)
-                            )
                         }
+                ) {
+                    bgBitmap?.let {
+                        Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
                     }
-            ) {
-                bgBitmap?.let {
-                    Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                    DrawListCanvas(drawListJson = overlayJson, modifier = Modifier.fillMaxSize())
                 }
-                DrawListCanvas(drawListJson = overlayJson, modifier = Modifier.fillMaxSize())
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -565,14 +800,69 @@ private fun ScannerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfilesScreen(
     session: AchromaSession,
     snap: JSONObject,
     send: (String) -> Unit,
+    sendObj: (JSONObject) -> Unit,
     onPickProfile: () -> Unit,
-    onPickCompareProfile: () -> Unit
+    onPickCompareProfile: () -> Unit,
+    onExportCubeLut: () -> Unit
 ) {
+    val subtab = snap.optString("profiles_subtab", "inspector")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = subtab != "lut3d",
+            onClick = { sendObj(JSONObject().put("type", "set_profiles_subtab").put("tab", "inspector")) },
+            label = { Text(snap.str("profiles-subtab-inspector", "ICC Inspector")) }
+        )
+        FilterChip(
+            selected = subtab == "lut3d",
+            onClick = { sendObj(JSONObject().put("type", "set_profiles_subtab").put("tab", "lut3d")) },
+            label = { Text(snap.str("profiles-subtab-lut3d", "3D LUT (.cube)")) }
+        )
+    }
+
+    if (subtab == "lut3d") {
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(snap.str("profiles-section-lut3d", "3D LUT (.cube) Generator"), style = MaterialTheme.typography.titleMedium)
+                Text(snap.str("profiles-lut-note", ""), style = MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("rec709" to "Rec.709", "srgb" to "sRGB", "display_p3" to "P3", "rec2020" to "Rec.2020").forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = snap.optString("lut_source_space", "rec709") == id,
+                            onClick = { sendObj(JSONObject().put("type", "set_lut_source_space").put("space", id)) },
+                            label = { Text(lbl) }
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(17, 33, 65).forEach { sz ->
+                        FilterChip(
+                            selected = snap.optInt("lut_grid_size", 33) == sz,
+                            onClick = { sendObj(JSONObject().put("type", "set_lut_grid_size").put("size", sz)) },
+                            label = { Text("${sz}³") }
+                        )
+                    }
+                    listOf("perceptual" to "Perceptual", "relative" to "Relative", "absolute" to "Absolute").forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = snap.optString("lut_intent", "relative") == id,
+                            onClick = { sendObj(JSONObject().put("type", "set_lut_intent").put("intent", id)) },
+                            label = { Text(lbl) }
+                        )
+                    }
+                }
+                Button(onClick = onExportCubeLut) {
+                    Text(snap.str("profiles-lut-export", "Export .cube"))
+                }
+            }
+        }
+        return
+    }
+
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("profiles-section-inspector", "ICC Inspector"), style = MaterialTheme.typography.titleMedium)
@@ -580,11 +870,9 @@ private fun ProfilesScreen(
                 "${snap.optString("profile_selected_label")} · ${snap.optString("profile_class")}/${snap.optString("profile_color_space")} · ${snap.optInt("profile_size_bytes")} B",
                 style = MaterialTheme.typography.bodySmall
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = onPickProfile) { Text(snap.str("profiles-action-import", "Import ICC")) }
                 OutlinedButton(onClick = onPickCompareProfile) { Text(snap.str("profiles-action-import-compare", "2nd ICC")) }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = { send("set_compare_builtin_p3") }) { Text("P3") }
                 FilledTonalButton(onClick = { send("set_compare_builtin_srgb") }) { Text("sRGB") }
                 OutlinedButton(onClick = { send("clear_compare_profile") }) { Text(snap.str("profiles-action-clear-compare", "Clear")) }
@@ -613,7 +901,6 @@ private fun InstrumentsScreen(
         mutableStateOf(snap.optString("wireless_receiver_url", ""))
     }
 
-    // 1. Fullscreen Wireless Patch Receiver (Android as Device Under Test)
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("instruments-section-receiver", "Fullscreen Patch Receiver"), style = MaterialTheme.typography.titleMedium)
@@ -637,7 +924,6 @@ private fun InstrumentsScreen(
         }
     }
 
-    // 2. Wireless LAN Patch Server + Native Canvas QR Code
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("instruments-section-wireless", "Wireless Patch Server"), style = MaterialTheme.typography.titleMedium)
@@ -670,7 +956,6 @@ private fun InstrumentsScreen(
         }
     }
 
-    // 3. Connected USB OTG Instrument
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(snap.str("instruments-section-usb", "USB OTG"), style = MaterialTheme.typography.titleMedium)
@@ -686,21 +971,27 @@ private fun InstrumentsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsScreen(snap: JSONObject, send: (String) -> Unit) {
+private fun SettingsScreen(
+    snap: JSONObject,
+    send: (String) -> Unit,
+    sendObj: (JSONObject) -> Unit,
+    themeLabels: List<Pair<String, String>>
+) {
+    val activeTheme = snap.optString("theme_mode", "system")
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(snap.str("settings-section-general", "Settings"), style = MaterialTheme.typography.titleMedium)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(snap.str("mode-neutral-gray", "Lock Neutral Gray"))
-                Switch(
-                    checked = snap.optBoolean("neutral_gray_locked", false),
-                    onCheckedChange = { send("toggle_neutral_gray_lock") }
-                )
+            Text(snap.str("theme-label", "Appearance"), style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                themeLabels.forEach { (slug, label) ->
+                    FilterChip(
+                        selected = activeTheme == slug,
+                        onClick = { sendObj(JSONObject().put("type", "set_theme_mode").put("mode", slug)) },
+                        label = { Text(label) }
+                    )
+                }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -718,7 +1009,7 @@ private fun SettingsScreen(snap: JSONObject, send: (String) -> Unit) {
                     onCheckedChange = { send("toggle_oled_guard") }
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { send("toggle_locale") }) {
                     Text(snap.str("locale-switch", "中文 / EN"))
                 }
@@ -735,7 +1026,7 @@ private fun SettingsScreen(snap: JSONObject, send: (String) -> Unit) {
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(snap.str("app-version", "Achroma v1.0.0"), style = MaterialTheme.typography.titleMedium)
+            Text(snap.str("app-version", "Achroma v1.1.0"), style = MaterialTheme.typography.titleMedium)
             Text(snap.str("settings-about-body", ""), style = MaterialTheme.typography.bodySmall)
         }
     }

@@ -1,6 +1,6 @@
 //! True native Linux GNOME HIG / Libadwaita 1.5 + native Wayland desktop application.
-//! Uses authentic `AdwNavigationSplitView`, `AdwHeaderBar`, `AdwBanner`, `AdwToastOverlay`,
-//! `AdwPreferencesDialog`, preserved scroll positions, and zero-chroma neutral-gray measurement mode.
+//! Supports 4 explicit appearance modes (`System | Light | Dark | NeutralGray`) without
+//! ever flipping the window theme unexpectedly when switching tabs.
 
 mod canvas;
 mod views;
@@ -15,7 +15,7 @@ use views::{SharedCtrl, build_active_page_content};
 
 const APP_ID: &str = "dev.achroma.app";
 
-const NEUTRAL_CSS: &str = r#"
+const APP_CSS: &str = r#"
 window.achroma-neutral,
 window.achroma-neutral .navigation-sidebar,
 window.achroma-neutral headerbar {
@@ -26,6 +26,15 @@ window.achroma-neutral .boxed-list,
 window.achroma-neutral list.boxed-list > row {
     background-color: #262626;
     color: #E2E2E2;
+}
+.kpi-card {
+    padding: 10px 14px;
+    border-radius: 10px;
+}
+.neutral-stage {
+    background-color: #202020;
+    border-radius: 10px;
+    padding: 10px;
 }
 "#;
 
@@ -41,7 +50,7 @@ fn main() -> glib::ExitCode {
 
 fn build_ui(app: &adw::Application) {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(NEUTRAL_CSS);
+    provider.load_from_string(APP_CSS);
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -52,11 +61,17 @@ fn build_ui(app: &adw::Application) {
 
     let ctrl: SharedCtrl = Rc::new(RefCell::new(AchromaController::new()));
 
+    // Sync initial GNOME dark/light scheme into core so Light/Dark charts match immediately
+    let style_mgr_init = adw::StyleManager::default();
+    ctrl.borrow_mut().dispatch(UiCommand::SetSystemDarkMode {
+        dark: style_mgr_init.is_dark(),
+    });
+
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Achroma")
-        .default_width(1220)
-        .default_height(800)
+        .default_width(1240)
+        .default_height(820)
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
@@ -69,7 +84,6 @@ fn build_ui(app: &adw::Application) {
     let menu = gio::Menu::new();
     menu.append(Some("Preferences"), Some("win.preferences"));
     menu.append(Some("Tuning HUD"), Some("win.tuning-hud"));
-    menu.append(Some("Neutral Gray"), Some("win.toggle-neutral"));
     menu.append(Some("EN / 中文"), Some("win.toggle-locale"));
     menu.append(Some("Rescan"), Some("win.rescan"));
 
@@ -105,14 +119,15 @@ fn build_ui(app: &adw::Application) {
         .child(&sidebar_view)
         .build();
 
-    // Content HeaderBar + dismissible AdwBanner + persistent ScrolledWindow
+    // Content HeaderBar with explicit 4-mode Appearance dropdown (System/Light/Dark/NeutralGray)
     let content_header = adw::HeaderBar::new();
     let prefs_btn = gtk::Button::from_icon_name("preferences-system-symbolic");
-    let neutral_toggle = gtk::ToggleButton::with_label("Neutral Gray");
     let locale_btn = gtk::Button::with_label("中文 / EN");
+    let theme_dropdown = gtk::DropDown::from_strings(&["System", "Light", "Dark", "Neutral Gray"]);
+    theme_dropdown.set_valign(gtk::Align::Center);
     content_header.pack_end(&prefs_btn);
     content_header.pack_end(&locale_btn);
-    content_header.pack_end(&neutral_toggle);
+    content_header.pack_end(&theme_dropdown);
 
     let banner = adw::Banner::new("");
     let content_scroll = gtk::ScrolledWindow::builder()
@@ -139,6 +154,7 @@ fn build_ui(app: &adw::Application) {
     win.set_content(Some(&toast_overlay));
 
     let last_route: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let updating_theme_ui: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let refresh_slot: Rc<RefCell<Option<views::RefreshFn>>> = Rc::new(RefCell::new(None));
 
     let win_c = win.clone();
@@ -147,33 +163,58 @@ fn build_ui(app: &adw::Application) {
     let content_page_c = content_page.clone();
     let content_scroll_c = content_scroll.clone();
     let banner_c = banner.clone();
-    let neutral_toggle_c = neutral_toggle.clone();
+    let theme_dd_c = theme_dropdown.clone();
     let locale_btn_c = locale_btn.clone();
     let prefs_btn_c = prefs_btn.clone();
     let last_route_c = Rc::clone(&last_route);
+    let updating_theme_c = Rc::clone(&updating_theme_ui);
     let refresh_slot_c = Rc::clone(&refresh_slot);
 
     let refresh_fn: views::RefreshFn = Rc::new(move || {
         let snap = ctrl_c.borrow().snapshot();
 
-        // System-native theme while browsing; strict zero-chroma neutral gray while measuring.
+        // Apply explicit 4-mode theme (NEVER auto-flips when switching tabs)
         let style_mgr = adw::StyleManager::default();
-        if snap.effective_neutral_gray {
-            style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
-            win_c.add_css_class("achroma-neutral");
-        } else {
-            style_mgr.set_color_scheme(adw::ColorScheme::Default);
-            win_c.remove_css_class("achroma-neutral");
+        match snap.theme_mode.as_str() {
+            "light" => {
+                style_mgr.set_color_scheme(adw::ColorScheme::ForceLight);
+                win_c.remove_css_class("achroma-neutral");
+            }
+            "dark" => {
+                style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
+                win_c.remove_css_class("achroma-neutral");
+            }
+            "neutral_gray" => {
+                style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
+                win_c.add_css_class("achroma-neutral");
+            }
+            _ => {
+                style_mgr.set_color_scheme(adw::ColorScheme::Default);
+                win_c.remove_css_class("achroma-neutral");
+            }
         }
 
-        neutral_toggle_c.set_label(s(&snap, "mode-neutral-gray"));
+        // Sync localized theme dropdown model & selection without triggering callback recursion
+        *updating_theme_c.borrow_mut() = true;
+        let theme_model = gtk::StringList::new(&[
+            s(&snap, "theme-system"),
+            s(&snap, "theme-light"),
+            s(&snap, "theme-dark"),
+            s(&snap, "theme-neutral-gray"),
+        ]);
+        theme_dd_c.set_model(Some(&theme_model));
+        let theme_idx = match snap.theme_mode.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            "neutral_gray" => 3,
+            _ => 0,
+        };
+        theme_dd_c.set_selected(theme_idx);
+        *updating_theme_c.borrow_mut() = false;
+
         locale_btn_c.set_label(s(&snap, "locale-switch"));
         prefs_btn_c.set_tooltip_text(Some(s(&snap, "settings-title")));
-        if neutral_toggle_c.is_active() != snap.neutral_gray_locked {
-            neutral_toggle_c.set_active(snap.neutral_gray_locked);
-        }
 
-        // Rebuild sidebar rows with localized titles
         while let Some(child) = nav_list_c.first_child() {
             nav_list_c.remove(&child);
         }
@@ -208,7 +249,6 @@ fn build_ui(app: &adw::Application) {
             banner_c.set_revealed(false);
         }
 
-        // Preserve vertical scroll position unless route changed
         let route_changed = *last_route_c.borrow() != snap.route;
         let saved_v = if route_changed {
             *last_route_c.borrow_mut() = snap.route.clone();
@@ -231,7 +271,45 @@ fn build_ui(app: &adw::Application) {
 
     *refresh_slot.borrow_mut() = Some(Rc::clone(&refresh_fn));
 
-    // Dismissible banner button
+    // Listen to GNOME OS dark-mode switches when in System mode
+    {
+        let c = Rc::clone(&ctrl);
+        let rf = Rc::clone(&refresh_fn);
+        style_mgr_init.connect_dark_notify(move |mgr| {
+            let cur_mode = c.borrow().state().theme_mode;
+            if cur_mode == achroma_ffi::ThemeMode::System {
+                c.borrow_mut().dispatch(UiCommand::SetSystemDarkMode {
+                    dark: mgr.is_dark(),
+                });
+                rf();
+            }
+        });
+    }
+
+    // Appearance dropdown handler
+    {
+        let c = Rc::clone(&ctrl);
+        let rf = Rc::clone(&refresh_fn);
+        let guard = Rc::clone(&updating_theme_ui);
+        theme_dropdown.connect_selected_notify(move |dd| {
+            if *guard.borrow() {
+                return;
+            }
+            let mode = match dd.selected() {
+                1 => "light",
+                2 => "dark",
+                3 => "neutral_gray",
+                _ => "system",
+            };
+            if c.borrow().state().theme_mode.slug() != mode {
+                c.borrow_mut().dispatch(UiCommand::SetThemeMode {
+                    mode: mode.to_owned(),
+                });
+                rf();
+            }
+        });
+    }
+
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
@@ -241,7 +319,6 @@ fn build_ui(app: &adw::Application) {
         });
     }
 
-    // Sidebar navigation handler
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
@@ -254,18 +331,6 @@ fn build_ui(app: &adw::Application) {
         });
     }
 
-    // Header buttons
-    {
-        let c = Rc::clone(&ctrl);
-        let rf = Rc::clone(&refresh_fn);
-        neutral_toggle.connect_toggled(move |btn| {
-            let cur = c.borrow().state().neutral_gray_locked;
-            if btn.is_active() != cur {
-                c.borrow_mut().dispatch(UiCommand::ToggleNeutralGrayLock);
-                rf();
-            }
-        });
-    }
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
@@ -283,7 +348,7 @@ fn build_ui(app: &adw::Application) {
         });
     }
 
-    // Window actions (`Ctrl+,` Preferences, `Ctrl+H` Tuning HUD, `Ctrl+Shift+G` Neutral Gray, `Ctrl+R` Rescan)
+    // Window actions
     {
         let act_prefs = gio::SimpleAction::new("preferences", None);
         let win_p = win.clone();
@@ -305,17 +370,6 @@ fn build_ui(app: &adw::Application) {
         });
         win.add_action(&act_hud);
         app.set_accels_for_action("win.tuning-hud", &["<Primary>h"]);
-    }
-    {
-        let act_ng = gio::SimpleAction::new("toggle-neutral", None);
-        let c = Rc::clone(&ctrl);
-        let rf = Rc::clone(&refresh_fn);
-        act_ng.connect_activate(move |_, _| {
-            c.borrow_mut().dispatch(UiCommand::ToggleNeutralGrayLock);
-            rf();
-        });
-        win.add_action(&act_ng);
-        app.set_accels_for_action("win.toggle-neutral", &["<Primary><Shift>g"]);
     }
     {
         let act_loc = gio::SimpleAction::new("toggle-locale", None);
@@ -341,12 +395,20 @@ fn build_ui(app: &adw::Application) {
         app.set_accels_for_action("win.rescan", &["<Primary>r"]);
     }
 
-    // Poll live ArgyllCMS PTY stream & background archive installer at ~8 Hz
+    // Poll live ArgyllCMS PTY stream, background installer & optional continuous Spot polling
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
+        let tick = Rc::new(RefCell::new(0_u32));
         glib::timeout_add_local(Duration::from_millis(125), move || {
-            if c.borrow_mut().poll_live_job() {
+            let mut changed = c.borrow_mut().poll_live_job();
+            let mut t = tick.borrow_mut();
+            *t = t.wrapping_add(1);
+            if *t % 8 == 0 && c.borrow().state().spot.continuous_mode {
+                c.borrow_mut().dispatch(UiCommand::SpotSimulateReading);
+                changed = true;
+            }
+            if changed {
                 rf();
             }
             glib::ControlFlow::Continue
@@ -367,7 +429,6 @@ pub fn show_preferences_dialog(
         .title(s(&snap, "settings-title"))
         .build();
 
-    // Page 1: General & Look
     let general_page = adw::PreferencesPage::builder()
         .title(s(&snap, "settings-tab-general"))
         .icon_name("preferences-desktop-appearance-symbolic")
@@ -378,23 +439,42 @@ pub fn show_preferences_dialog(
         .description(&snap.config_data_dir)
         .build();
 
-    let ng_row = adw::SwitchRow::builder()
-        .title(s(&snap, "mode-neutral-gray"))
+    let theme_model = gtk::StringList::new(&[
+        s(&snap, "theme-system"),
+        s(&snap, "theme-light"),
+        s(&snap, "theme-dark"),
+        s(&snap, "theme-neutral-gray"),
+    ]);
+    let theme_row = adw::ComboRow::builder()
+        .title(s(&snap, "theme-label"))
         .subtitle(s(&snap, "settings-neutral-lock-sub"))
-        .active(snap.neutral_gray_locked)
+        .model(&theme_model)
+        .selected(match snap.theme_mode.as_str() {
+            "light" => 1,
+            "dark" => 2,
+            "neutral_gray" => 3,
+            _ => 0,
+        })
         .build();
     {
         let c = Rc::clone(ctrl);
         let rf = Rc::clone(refresh);
-        ng_row.connect_active_notify(move |sw| {
-            let live = c.borrow().state().neutral_gray_locked;
-            if sw.is_active() != live {
-                c.borrow_mut().dispatch(UiCommand::ToggleNeutralGrayLock);
+        theme_row.connect_selected_notify(move |row| {
+            let mode = match row.selected() {
+                1 => "light",
+                2 => "dark",
+                3 => "neutral_gray",
+                _ => "system",
+            };
+            if c.borrow().state().theme_mode.slug() != mode {
+                c.borrow_mut().dispatch(UiCommand::SetThemeMode {
+                    mode: mode.to_owned(),
+                });
                 rf();
             }
         });
     }
-    appearance.add(&ng_row);
+    appearance.add(&theme_row);
 
     let oled_row = adw::SwitchRow::builder()
         .title(if snap.oled_panel_guard {
@@ -455,7 +535,6 @@ pub fn show_preferences_dialog(
     general_page.add(&appearance);
     dialog.add(&general_page);
 
-    // Page 2: ArgyllCMS & Paths
     let runtime_page = adw::PreferencesPage::builder()
         .title(s(&snap, "settings-tab-runtime"))
         .icon_name("utilities-terminal-symbolic")
@@ -570,7 +649,6 @@ pub fn show_preferences_dialog(
     runtime_page.add(&paths_group);
     dialog.add(&runtime_page);
 
-    // Page 3: About
     let about_page = adw::PreferencesPage::builder()
         .title(s(&snap, "settings-tab-about"))
         .icon_name("help-about-symbolic")

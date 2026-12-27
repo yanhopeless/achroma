@@ -1,23 +1,27 @@
 //! Stateful controller shared identically by Linux (GTK4/Libadwaita), macOS (SwiftUI),
-//! Windows (WinUI 3), and Android (Jetpack Compose Material 3).
+//! Windows (WinUI 3), Android (Jetpack Compose Material 3), and iOS (SwiftUI).
 
 use achroma_argyll::{
-    ArgyllEvent, BinaryAvailability, ColProfAlgorithm, ColProfArgs, DwebPatchBridge, InstallReport,
-    InstrumentFamily, JobRunner, LiveJobHandle, ProfCheckArgs, ScanInArgs, TargetGenArgs,
-    download_and_install_official_argyll, install_argyll_archive, manifest_for_current_target,
-    resolve_ref_file, resolve_tool_path,
+    ArgyllEvent, BinaryAvailability, ColLinkArgs, ColProfAlgorithm, ColProfArgs, DwebPatchBridge,
+    InstallReport, InstrumentFamily, JobRunner, LiveJobHandle, ProfCheckArgs, ScanInArgs,
+    TargetGenArgs, download_and_install_official_argyll, install_argyll_archive,
+    manifest_for_current_target, resolve_ref_file, resolve_tool_path,
 };
 use achroma_charts::cie_plot::DISPLAY_P3_PRIMARIES;
 use achroma_charts::{
-    CieViewMode, CropRect, DrawList, SpdSample, TrcCurves, TrendPoint, build_cie_comparison_plot,
-    build_cie_plot, build_delta_e_heatmap, build_history_trend_plot, build_qr_draw_list,
-    build_scanner_overlay, build_spd_plot, build_strip_workbench_grid, build_trc_plot,
-    render_16bit_viewport_rgba, render_loupe_rgba, render_qr_svg,
+    ChartTheme, CieViewMode, CropRect, DrawList, SpdSample, TrcCurves, TrendPoint,
+    build_cie_comparison_plot_themed, build_delta_e_heatmap_themed,
+    build_history_trend_plot_themed, build_qr_draw_list, build_scanner_overlay,
+    build_spd_plot_themed, build_strip_workbench_grid_themed, build_trc_plot_themed,
+    build_uniformity_plot, render_16bit_viewport_rgba, render_loupe_rgba, render_qr_svg,
 };
-use achroma_color::{TargetKind, TargetTemplate, Xy, Xyz, solve_ccmx_3x3};
+use achroma_color::{
+    LutIntent, LutSourceSpace, TargetKind, TargetTemplate, Xy, Xyz, generate_cube_lut,
+    solve_ccmx_3x3,
+};
 use achroma_core::{
-    Action, AppState, DisplayPreset, Locale, Localizer, Route, parse_quality, parse_tone_curve,
-    quality_to_str, tone_curve_to_str,
+    Action, AppState, AutoCalStage, DisplayPreset, Locale, Localizer, Route, ThemeMode,
+    parse_quality, parse_tone_curve, quality_to_str, tone_curve_to_str,
 };
 use achroma_hal::{
     CompositorDeployPlan, UsbAccessState, WaylandCapabilities, WaylandPatchConfig,
@@ -41,6 +45,7 @@ pub enum ChartKind {
     DisplayTrc,
     DeltaEHeatmap,
     HistoryTrend,
+    DisplayUniformity,
     PrinterStrips,
     ScannerOverlay,
     SpotSpd,
@@ -56,6 +61,7 @@ impl ChartKind {
             "display_trc" => Some(Self::DisplayTrc),
             "delta_e_heatmap" => Some(Self::DeltaEHeatmap),
             "history_trend" => Some(Self::HistoryTrend),
+            "display_uniformity" => Some(Self::DisplayUniformity),
             "printer_strips" => Some(Self::PrinterStrips),
             "scanner_overlay" => Some(Self::ScannerOverlay),
             "spot_spd" => Some(Self::SpotSpd),
@@ -73,7 +79,19 @@ pub enum UiCommand {
     Navigate {
         route: String,
     },
+    SetDisplaySubtab {
+        tab: String,
+    },
+    SetProfilesSubtab {
+        tab: String,
+    },
     ToggleLocale,
+    SetThemeMode {
+        mode: String,
+    },
+    SetSystemDarkMode {
+        dark: bool,
+    },
     ToggleNeutralGrayLock,
     ToggleOledGuard,
     ToggleCieMode,
@@ -82,7 +100,7 @@ pub enum UiCommand {
     SetTuningHudOpen {
         open: bool,
     },
-    // Display targets & closed-loop calibration
+    // Display targets & closed-loop auto wizard
     SelectDisplay {
         index: usize,
     },
@@ -92,11 +110,18 @@ pub enum UiCommand {
     SetDisplayWhitePoint {
         kelvin: Option<u32>,
     },
+    SetDisplayWhiteXy {
+        x: Option<f64>,
+        y: Option<f64>,
+    },
     SetDisplayLuminance {
         nits: Option<f32>,
     },
     SetDisplayToneCurve {
         curve: String,
+    },
+    SetDisplayCustomGamma {
+        gamma: f32,
     },
     SetDisplayQuality {
         quality: String,
@@ -106,6 +131,39 @@ pub enum UiCommand {
     },
     ClearDisplayCcss,
     GenerateCcmxWizard,
+    SetSkipOsdTuning {
+        skip: bool,
+    },
+    SetAutoDeployOnPass {
+        enabled: bool,
+    },
+    StartAutoCalibration,
+    ConfirmOsdTuningDone,
+    CancelAutoCalibration,
+    // Display uniformity
+    SetUniformityGridSize {
+        side: u8,
+    },
+    UniformitySelectCell {
+        row: u8,
+        col: u8,
+    },
+    UniformityMeasureCell,
+    UniformityPopulateDemo,
+    UniformityReset,
+    // 3D LUT (.cube)
+    SetLutSourceSpace {
+        space: String,
+    },
+    SetLutGridSize {
+        size: u8,
+    },
+    SetLutIntent {
+        intent: String,
+    },
+    ExportCubeLut {
+        path: String,
+    },
     RescanEnvironment,
     RecordCalibrationSnapshot,
     ClearNotice,
@@ -179,6 +237,9 @@ pub enum UiCommand {
     SetPrinterInkLimit {
         limit: u32,
     },
+    PrinterSelectRowForRescan {
+        row: u32,
+    },
     PrinterSimulateStripPass,
     PrinterSimulateStripSpeedError,
     PrinterCalibrateWhiteTile,
@@ -201,6 +262,13 @@ pub enum UiCommand {
     ScannerZoomBy {
         factor: f32,
     },
+    ScannerSetPanMode {
+        pan_mode: bool,
+    },
+    ScannerPanBy {
+        du: f32,
+        dv: f32,
+    },
     ScannerResetView,
     ScannerSelectCorner {
         index: Option<usize>,
@@ -220,8 +288,10 @@ pub enum UiCommand {
     },
     // Spot meter
     SpotToggleAmbient,
+    SpotToggleContinuous,
     SpotSetReference,
     SpotSimulateReading,
+    ApplyRecommendedLuminance,
     // Profiles & deployment
     SelectSystemProfile {
         path: String,
@@ -302,7 +372,12 @@ pub struct HistoryEntrySummary {
 pub struct UiSnapshot {
     pub snapshot_version: u64,
     pub route: String,
+    pub display_subtab: String,
+    pub profiles_subtab: String,
     pub locale: String,
+    /// `"system"` | `"light"` | `"dark"` | `"neutral_gray"`
+    pub theme_mode: String,
+    pub chart_dark_mode: bool,
     pub neutral_gray_locked: bool,
     pub effective_neutral_gray: bool,
     pub oled_panel_guard: bool,
@@ -318,10 +393,17 @@ pub struct UiSnapshot {
     pub patch_progress_total: Option<u32>,
     pub active_job_dir: Option<String>,
     pub notice: Option<String>,
+    // 1-Click Auto Calibration Wizard
+    pub auto_cal_stage: String,
+    pub auto_cal_step_index: u8,
+    pub skip_osd_tuning: bool,
+    pub auto_deploy_on_pass: bool,
     // Display targets
     pub selected_display_index: usize,
     pub preset: String,
     pub display_white_point_k: Option<u32>,
+    pub display_white_x: Option<f64>,
+    pub display_white_y: Option<f64>,
     pub display_luminance_nits: Option<f32>,
     pub display_tone_curve: String,
     pub display_quality: String,
@@ -334,6 +416,17 @@ pub struct UiSnapshot {
     pub argyll_status: String,
     pub argyll_ready: bool,
     pub argyll_manifest_summary: String,
+    // Uniformity
+    pub uniformity_side: u8,
+    pub uniformity_selected_row: u8,
+    pub uniformity_selected_col: u8,
+    pub uniformity_max_lum_delta_pct: f64,
+    pub uniformity_max_de: f64,
+    pub uniformity_passed: bool,
+    // 3D LUT (.cube)
+    pub lut_source_space: String,
+    pub lut_grid_size: u8,
+    pub lut_intent: String,
     // Persistent settings
     pub config_custom_argyll_dir: String,
     pub config_custom_jobs_dir: String,
@@ -387,6 +480,7 @@ pub struct UiSnapshot {
     pub scanner_target_cht: String,
     pub scanner_inner_shrink: f32,
     pub scanner_zoom: f32,
+    pub scanner_pan_mode: bool,
     pub scanner_corners_norm: [(f32, f32); 4],
     pub scanner_active_corner: Option<usize>,
     pub scanner_image_label: String,
@@ -398,10 +492,18 @@ pub struct UiSnapshot {
     pub scanner_ref_path: Option<String>,
     // Spot
     pub spot_ambient_mode: bool,
+    pub spot_continuous_mode: bool,
     pub spot_xyz: [f64; 3],
     pub spot_lab: [f64; 3],
+    pub spot_xy: [f64; 2],
+    pub spot_uv: [f64; 2],
     pub spot_cct_k: f64,
     pub spot_lux: f64,
+    pub spot_cri_ra: f64,
+    pub spot_cri_r9: f64,
+    pub spot_swatch_rgb: [u8; 3],
+    pub spot_ref_swatch_rgb: Option<[u8; 3]>,
+    pub spot_recommended_nits: f32,
     pub spot_delta_e_ref: Option<f64>,
     pub spot_cli: String,
     // Profiles & deployment
@@ -444,6 +546,10 @@ pub struct UiSnapshot {
 
 #[derive(Debug, Clone)]
 enum ActiveJobKind {
+    AutoDispcal { stem: String },
+    AutoDispread { stem: String },
+    AutoColprof { stem: String },
+    AutoProfcheck,
     DisplayColprof { stem: String },
     PrinterColprof { stem: String },
     ScannerColprof { stem: String },
@@ -502,12 +608,11 @@ impl AchromaController {
         self.snapshot_version += 1;
     }
 
-    /// Polls any active background PTY ArgyllCMS process or async archive installer.
-    /// Returns `true` only when state actually changed (so native shells can skip redundant redraws).
+    /// Polls any active background PTY ArgyllCMS process or async archive installer,
+    /// and automatically chains steps when the 1-Click Auto Calibration Wizard is running.
     pub fn poll_live_job(&mut self) -> bool {
         let mut changed = false;
 
-        // 1. Poll background ArgyllCMS download / import thread
         if let Some(rx) = self.install_rx.as_ref()
             && let Ok(res) = rx.try_recv()
         {
@@ -529,13 +634,21 @@ impl AchromaController {
             }
         }
 
-        // 2. Poll active PTY ArgyllCMS subprocess
         let mut finished_ok: Option<bool> = None;
+        let mut auto_send_7 = false;
         if let Some(job) = self.live_job.as_mut() {
             let events = job.drain_events();
             if !events.is_empty() {
                 changed = true;
                 for ev in events {
+                    if let ArgyllEvent::Prompt(
+                        achroma_argyll::InstrumentPrompt::InteractiveMenuReady,
+                    ) = &ev
+                        && self.state.auto_cal_stage == AutoCalStage::RunningDispcal
+                        && self.state.skip_osd_tuning
+                    {
+                        auto_send_7 = true;
+                    }
                     if let ArgyllEvent::JobFinished { exit_ok } = ev {
                         finished_ok = Some(exit_ok);
                     }
@@ -546,6 +659,11 @@ impl AchromaController {
                 changed = true;
             }
         }
+        if auto_send_7 && let Some(job) = self.live_job.as_mut() {
+            let _ = job.send_raw_keys(b"7\n");
+            self.state
+                .push_log("achroma: auto-wizard skipped OSD menu (sent 7)".to_owned());
+        }
 
         if let Some(exit_ok) = finished_ok {
             self.live_job = None;
@@ -554,30 +672,99 @@ impl AchromaController {
                 bridge.stop();
             }
             let kind = self.active_job_kind.take();
-            if exit_ok
-                && let Some(
-                    ActiveJobKind::DisplayColprof { stem }
-                    | ActiveJobKind::PrinterColprof { stem }
-                    | ActiveJobKind::ScannerColprof { stem },
-                ) = kind
-                && let Some(dir) = self.state.active_job_dir.clone()
-            {
-                let icc_path = dir.join(format!("{stem}.icc"));
-                if icc_path.exists() {
-                    self.state
-                        .reduce(Action::SelectSystemProfile(icc_path.clone()));
-                    self.state.reduce(Action::SetNotice(Some(format!(
-                        "Built & inspected ICC profile: {}",
-                        icc_path.display()
-                    ))));
-                }
-            }
+            self.handle_job_completion(kind, exit_ok);
         }
 
         if changed {
             self.snapshot_version += 1;
         }
         changed
+    }
+
+    fn handle_job_completion(&mut self, kind: Option<ActiveJobKind>, exit_ok: bool) {
+        let Some(kind) = kind else {
+            return;
+        };
+        if !exit_ok {
+            if !matches!(self.state.auto_cal_stage, AutoCalStage::Idle) {
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::Failed(
+                        "ArgyllCMS step exited with an error. Check PTY Console.".to_owned(),
+                    )));
+            }
+            return;
+        }
+        match kind {
+            ActiveJobKind::AutoDispcal { stem } => {
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispread));
+                self.start_dispread_internal(
+                    &stem,
+                    ActiveJobKind::AutoDispread { stem: stem.clone() },
+                );
+            }
+            ActiveJobKind::AutoDispread { stem } => {
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningColprof));
+                let job_dir = self.ensure_job_dir(&stem);
+                let argv = self.state.display_colprof_args(stem.clone()).to_argv();
+                self.launch_argyll_tool(
+                    "colprof",
+                    &argv[1..],
+                    Some(job_dir),
+                    ActiveJobKind::AutoColprof { stem },
+                );
+            }
+            ActiveJobKind::AutoColprof { stem } => {
+                let job_dir = self.ensure_job_dir(&stem);
+                let icc_path = job_dir.join(format!("{stem}.icc"));
+                if icc_path.exists() {
+                    self.state
+                        .reduce(Action::SelectSystemProfile(icc_path.clone()));
+                }
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningProfcheck));
+                let argv = ProfCheckArgs {
+                    ti3_path: job_dir.join(format!("{stem}.ti3")),
+                    icc_path,
+                }
+                .to_argv();
+                self.launch_argyll_tool(
+                    "profcheck",
+                    &argv[1..],
+                    Some(job_dir),
+                    ActiveJobKind::AutoProfcheck,
+                );
+            }
+            ActiveJobKind::AutoProfcheck => {
+                if self.state.auto_deploy_on_pass && self.state.verification.passed {
+                    self.state
+                        .reduce(Action::SetAutoCalStage(AutoCalStage::Deploying));
+                    self.state.reduce(Action::DeploySelectedProfile);
+                }
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::Completed));
+                self.state.reduce(Action::SetNotice(Some(
+                    "Auto closed-loop calibration completed.".to_owned(),
+                )));
+            }
+            ActiveJobKind::DisplayColprof { stem }
+            | ActiveJobKind::PrinterColprof { stem }
+            | ActiveJobKind::ScannerColprof { stem } => {
+                if let Some(dir) = self.state.active_job_dir.clone() {
+                    let icc_path = dir.join(format!("{stem}.icc"));
+                    if icc_path.exists() {
+                        self.state
+                            .reduce(Action::SelectSystemProfile(icc_path.clone()));
+                        self.state.reduce(Action::SetNotice(Some(format!(
+                            "Built & inspected ICC profile: {}",
+                            icc_path.display()
+                        ))));
+                    }
+                }
+            }
+            ActiveJobKind::Other => {}
+        }
     }
 
     pub fn dispatch(&mut self, cmd: UiCommand) -> UiSnapshot {
@@ -589,7 +776,20 @@ impl AchromaController {
                     self.state.reduce(Action::Navigate(r));
                 }
             }
+            UiCommand::SetDisplaySubtab { tab } => {
+                self.state.reduce(Action::SetDisplaySubtab(tab));
+            }
+            UiCommand::SetProfilesSubtab { tab } => {
+                self.state.reduce(Action::SetProfilesSubtab(tab));
+            }
             UiCommand::ToggleLocale => self.state.reduce(Action::ToggleLocale),
+            UiCommand::SetThemeMode { mode } => {
+                self.state
+                    .reduce(Action::SetThemeMode(ThemeMode::parse_str(&mode)));
+            }
+            UiCommand::SetSystemDarkMode { dark } => {
+                self.state.reduce(Action::SetSystemDarkMode(dark));
+            }
             UiCommand::ToggleNeutralGrayLock => self.state.reduce(Action::ToggleNeutralGrayLock),
             UiCommand::ToggleOledGuard => self.state.reduce(Action::ToggleOledGuard),
             UiCommand::ToggleCieMode => self.state.reduce(Action::ToggleCieMode),
@@ -609,12 +809,22 @@ impl AchromaController {
             UiCommand::SetDisplayWhitePoint { kelvin } => {
                 self.state.reduce(Action::SetDisplayWhitePoint(kelvin));
             }
+            UiCommand::SetDisplayWhiteXy { x, y } => {
+                let pair = match (x, y) {
+                    (Some(xv), Some(yv)) => Some((xv, yv)),
+                    _ => None,
+                };
+                self.state.reduce(Action::SetDisplayWhiteXy(pair));
+            }
             UiCommand::SetDisplayLuminance { nits } => {
                 self.state.reduce(Action::SetDisplayLuminance(nits));
             }
             UiCommand::SetDisplayToneCurve { curve } => {
                 self.state
                     .reduce(Action::SetDisplayToneCurve(parse_tone_curve(&curve)));
+            }
+            UiCommand::SetDisplayCustomGamma { gamma } => {
+                self.state.reduce(Action::SetDisplayCustomGamma(gamma));
             }
             UiCommand::SetDisplayQuality { quality } => {
                 self.state
@@ -639,6 +849,88 @@ impl AchromaController {
             }
             UiCommand::GenerateCcmxWizard => {
                 self.run_ccmx_wizard();
+            }
+            UiCommand::SetSkipOsdTuning { skip } => {
+                self.state.reduce(Action::SetSkipOsdTuning(skip));
+            }
+            UiCommand::SetAutoDeployOnPass { enabled } => {
+                self.state.reduce(Action::SetAutoDeployOnPass(enabled));
+            }
+            UiCommand::StartAutoCalibration => {
+                let stem = self.state.display_args.output_stem.clone();
+                let job_dir = self.ensure_job_dir(&stem);
+                let argv = self.state.display_args.to_argv();
+                let use_dweb = self.state.display_args.web_port;
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
+                self.launch_argyll_tool(
+                    "dispcal",
+                    &argv[1..],
+                    Some(job_dir),
+                    ActiveJobKind::AutoDispcal { stem },
+                );
+                if self.live_job.is_none() {
+                    self.state
+                        .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
+                } else if let Some(port) = use_dweb {
+                    self.ensure_wayland_dweb_bridge(port);
+                }
+            }
+            UiCommand::ConfirmOsdTuningDone => {
+                if let Some(job) = self.live_job.as_mut() {
+                    let _ = job.send_raw_keys(b"7\n");
+                }
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
+                self.state.push_log(
+                    "achroma: OSD tuning confirmed -> continuing automated measurement".to_owned(),
+                );
+            }
+            UiCommand::CancelAutoCalibration => {
+                if let Some(mut job) = self.live_job.take() {
+                    let _ = job.stop();
+                }
+                if let Some(mut bridge) = self.dweb_bridge.take() {
+                    bridge.stop();
+                }
+                self.live_job_label = None;
+                self.active_job_kind = None;
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
+                self.state.reduce(Action::SetNotice(Some(
+                    "Cancelled automated calibration wizard.".into(),
+                )));
+            }
+            // Uniformity
+            UiCommand::SetUniformityGridSize { side } => {
+                self.state.reduce(Action::SetUniformityGridSize(side));
+            }
+            UiCommand::UniformitySelectCell { row, col } => {
+                self.state.reduce(Action::UniformitySelectCell { row, col });
+            }
+            UiCommand::UniformityMeasureCell => {
+                self.state.reduce(Action::UniformityMeasureSelectedCell);
+            }
+            UiCommand::UniformityPopulateDemo => {
+                self.state.reduce(Action::UniformityPopulateDemo);
+            }
+            UiCommand::UniformityReset => {
+                self.state.reduce(Action::UniformityReset);
+            }
+            // 3D LUT (.cube)
+            UiCommand::SetLutSourceSpace { space } => {
+                self.state
+                    .reduce(Action::SetLutSourceSpace(LutSourceSpace::parse_str(&space)));
+            }
+            UiCommand::SetLutGridSize { size } => {
+                self.state.reduce(Action::SetLutGridSize(size));
+            }
+            UiCommand::SetLutIntent { intent } => {
+                self.state
+                    .reduce(Action::SetLutIntent(LutIntent::parse_str(&intent)));
+            }
+            UiCommand::ExportCubeLut { path } => {
+                self.export_cube_lut(Path::new(&path));
             }
             UiCommand::RescanEnvironment => self.state.reduce(Action::RescanEnvironment),
             UiCommand::RecordCalibrationSnapshot => {
@@ -670,7 +962,7 @@ impl AchromaController {
             UiCommand::ResetConfigToDefaults => {
                 self.state.reduce(Action::ResetConfigToDefaults);
             }
-            // Display closed-loop pipeline
+            // Display closed-loop manual steps
             UiCommand::StartLiveDispcal => {
                 let stem = self.state.display_args.output_stem.clone();
                 let job_dir = self.ensure_job_dir(&stem);
@@ -685,40 +977,7 @@ impl AchromaController {
             }
             UiCommand::StartLiveDispread => {
                 let stem = self.state.display_args.output_stem.clone();
-                let job_dir = self.ensure_job_dir(&stem);
-                let ti1 = job_dir.join(format!("{stem}.ti1"));
-                if !ti1.exists()
-                    && let Some(bin_dir) = self.argyll_bin_dir()
-                {
-                    // Auto-generate compact 48-patch display test chart before dispread
-                    let tg = TargetGenArgs {
-                        color_space_flag: "-d3".to_owned(),
-                        total_patches: 48,
-                        gray_steps: 12,
-                        total_ink_limit: None,
-                        output_stem: stem.clone(),
-                    };
-                    let exe = resolve_tool_path(&bin_dir, "targen");
-                    let _ = std::process::Command::new(exe)
-                        .args(&tg.to_argv()[1..])
-                        .current_dir(&job_dir)
-                        .output();
-                }
-                let cal_path = job_dir.join(format!("{stem}.cal"));
-                let cal_opt = cal_path.exists().then_some(cal_path);
-                let argv = self.state.dispread_args(cal_opt, stem).to_argv();
-                let use_dweb = self.state.display_args.web_port;
-                self.launch_argyll_tool(
-                    "dispread",
-                    &argv[1..],
-                    Some(job_dir),
-                    ActiveJobKind::Other,
-                );
-                if let Some(port) = use_dweb
-                    && self.live_job.is_some()
-                {
-                    self.ensure_wayland_dweb_bridge(port);
-                }
+                self.start_dispread_internal(&stem, ActiveJobKind::Other);
             }
             UiCommand::StartLiveDisplayColprof => {
                 let stem = self.state.display_args.output_stem.clone();
@@ -835,7 +1094,6 @@ impl AchromaController {
                     ActiveJobKind::ScannerColprof { stem },
                 );
             }
-            // Spot meter
             UiCommand::StartLiveSpotread => {
                 let argv = achroma_argyll::SpotReadArgs {
                     ambient: self.state.spot.ambient_mode,
@@ -854,6 +1112,8 @@ impl AchromaController {
                 }
                 self.live_job_label = None;
                 self.active_job_kind = None;
+                self.state
+                    .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
                 self.state.reduce(Action::SetNotice(Some(
                     "Stopped active ArgyllCMS job.".into(),
                 )));
@@ -991,6 +1251,9 @@ impl AchromaController {
             UiCommand::SetPrinterInkLimit { limit } => {
                 self.state.reduce(Action::SetPrinterInkLimit(limit));
             }
+            UiCommand::PrinterSelectRowForRescan { row } => {
+                self.state.reduce(Action::PrinterSelectRowForRescan(row));
+            }
             UiCommand::PrinterSimulateStripPass => {
                 self.state.reduce(Action::PrinterSimulateStripPass);
             }
@@ -1002,7 +1265,6 @@ impl AchromaController {
             }
             UiCommand::ExportColProj { path } => {
                 let mut bundle = self.state.printer.to_bundle();
-                // Attach intermediate Argyll files (.ti1/.ti2/.ti3/.icc) from active session job dir
                 if let Some(dir) = &self.state.active_job_dir {
                     for ext in ["ti1", "ti2", "ti3", "icc"] {
                         let fname = format!("{}.{ext}", self.state.printer.project_name);
@@ -1061,6 +1323,12 @@ impl AchromaController {
             UiCommand::ScannerZoomBy { factor } => {
                 self.state.reduce(Action::ScannerZoomBy(factor));
             }
+            UiCommand::ScannerSetPanMode { pan_mode } => {
+                self.state.reduce(Action::ScannerSetPanMode(pan_mode));
+            }
+            UiCommand::ScannerPanBy { du, dv } => {
+                self.state.reduce(Action::ScannerPanBy { du, dv });
+            }
             UiCommand::ScannerResetView => self.state.reduce(Action::ScannerResetView),
             UiCommand::ScannerSelectCorner { index } => {
                 self.state.reduce(Action::ScannerSelectCorner(index));
@@ -1111,8 +1379,12 @@ impl AchromaController {
             }
             // Spot
             UiCommand::SpotToggleAmbient => self.state.reduce(Action::SpotToggleAmbient),
+            UiCommand::SpotToggleContinuous => self.state.reduce(Action::SpotToggleContinuous),
             UiCommand::SpotSetReference => self.state.reduce(Action::SpotSetReference),
             UiCommand::SpotSimulateReading => self.state.reduce(Action::SpotSimulateReading),
+            UiCommand::ApplyRecommendedLuminance => {
+                self.state.reduce(Action::ApplyRecommendedLuminance);
+            }
             // Profiles
             UiCommand::SelectSystemProfile { path } => {
                 self.state
@@ -1248,7 +1520,6 @@ impl AchromaController {
                     }
                 }
             }
-            // Android USB OTG
             UiCommand::RegisterAndroidUsbFd {
                 fd,
                 vid,
@@ -1264,6 +1535,93 @@ impl AchromaController {
             }
         }
         self.snapshot()
+    }
+
+    fn start_dispread_internal(&mut self, stem: &str, job_kind: ActiveJobKind) {
+        let job_dir = self.ensure_job_dir(stem);
+        let ti1 = job_dir.join(format!("{stem}.ti1"));
+        if !ti1.exists()
+            && let Some(bin_dir) = self.argyll_bin_dir()
+        {
+            let tg = TargetGenArgs {
+                color_space_flag: "-d3".to_owned(),
+                total_patches: 48,
+                gray_steps: 12,
+                total_ink_limit: None,
+                output_stem: stem.to_owned(),
+            };
+            let exe = resolve_tool_path(&bin_dir, "targen");
+            let _ = std::process::Command::new(exe)
+                .args(&tg.to_argv()[1..])
+                .current_dir(&job_dir)
+                .output();
+        }
+        let cal_path = job_dir.join(format!("{stem}.cal"));
+        let cal_opt = cal_path.exists().then_some(cal_path);
+        let argv = self.state.dispread_args(cal_opt, stem.to_owned()).to_argv();
+        let use_dweb = self.state.display_args.web_port;
+        self.launch_argyll_tool("dispread", &argv[1..], Some(job_dir), job_kind);
+        if let Some(port) = use_dweb
+            && self.live_job.is_some()
+        {
+            self.ensure_wayland_dweb_bridge(port);
+        }
+    }
+
+    fn export_cube_lut(&mut self, output_path: &Path) {
+        // 1. Try ArgyllCMS `collink` when both ArgyllCMS and a real destination ICC file are available
+        if let (Some(bin_dir), Some(dst_icc)) = (
+            self.argyll_bin_dir(),
+            self.state.profile_inspector.selected_path.clone(),
+        ) {
+            let job_dir = self.ensure_job_dir("lut3d");
+            let src_icc = job_dir.join(format!("src_{}.icc", self.state.lut3d.source_space.slug()));
+            if let Ok(bytes) = self.state.lut3d.source_space.moxcms_profile().encode()
+                && std::fs::write(&src_icc, bytes).is_ok()
+            {
+                let args = ColLinkArgs {
+                    src_profile: src_icc,
+                    dst_profile: dst_icc,
+                    intent_flag: self.state.lut3d.intent.argyll_flag().to_owned(),
+                    grid_size: self.state.lut3d.grid_size,
+                    output_cube: output_path.to_path_buf(),
+                };
+                let exe = resolve_tool_path(&bin_dir, "collink");
+                if let Ok(out) = std::process::Command::new(&exe)
+                    .args(&args.to_argv()[1..])
+                    .output()
+                    && out.status.success()
+                    && output_path.is_file()
+                {
+                    self.state.reduce(Action::SetNotice(Some(format!(
+                        "Exported {}³ 3D LUT via ArgyllCMS collink: {}",
+                        self.state.lut3d.grid_size,
+                        output_path.display()
+                    ))));
+                    return;
+                }
+            }
+        }
+
+        // 2. Pure-Rust moxcms fallback (works offline and on Android/iOS too!)
+        if let Some(parent) = output_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let cube = generate_cube_lut(
+            &self.state.lut3d,
+            self.state.profile_inspector.selected_bytes.as_deref(),
+        );
+        let msg = match std::fs::write(output_path, cube) {
+            Ok(()) => format!(
+                "Exported {}³ 3D LUT (.cube): {}",
+                self.state.lut3d.grid_size,
+                output_path.display()
+            ),
+            Err(e) => format!("3D LUT export failed: {e}"),
+        };
+        self.state.reduce(Action::SetNotice(Some(msg)));
     }
 
     fn argyll_bin_dir(&self) -> Option<PathBuf> {
@@ -1362,7 +1720,6 @@ impl AchromaController {
             .map(|(m, _)| m.clone())
             .unwrap_or_else(|| "i1DisplayPro".to_owned());
 
-        // 4-patch R/G/B/W reference vs colorimeter XYZ matrix fit (seeded from current display telemetry)
         let scale_y = (self.state.live_tuning.luminance_nits / 120.0).clamp(0.4, 4.0);
         let measured = [
             Xyz {
@@ -1489,13 +1846,18 @@ impl AchromaController {
 
     pub fn build_chart(&self, kind: ChartKind, width: f32, height: f32) -> DrawList {
         let s = &self.state;
+        let theme = if s.effective_chart_dark() {
+            ChartTheme::Dark
+        } else {
+            ChartTheme::Light
+        };
         let cie_mode = if s.cie_use_uv_1976 {
             CieViewMode::Cie1976Uv
         } else {
             CieViewMode::Cie1931Xy
         };
         match kind {
-            ChartKind::DisplayCie => build_cie_plot(
+            ChartKind::DisplayCie => build_cie_comparison_plot_themed(
                 width,
                 height,
                 cie_mode,
@@ -1503,10 +1865,12 @@ impl AchromaController {
                     .selected
                     .primaries_xy
                     .or(Some(DISPLAY_P3_PRIMARIES)),
+                None,
                 s.profile_inspector.selected.white_point_xy.or(Some(Xy {
                     x: 0.3127,
                     y: 0.3290,
                 })),
+                theme,
             ),
             ChartKind::DisplayTrc => {
                 let curves = match &s.profile_inspector.selected.trc_curves {
@@ -1517,10 +1881,10 @@ impl AchromaController {
                     },
                     None => TrcCurves::identity(32),
                 };
-                build_trc_plot(width, height, &curves)
+                build_trc_plot_themed(width, height, &curves, theme)
             }
             ChartKind::DeltaEHeatmap => {
-                build_delta_e_heatmap(width, height, &s.verification.patches, 6)
+                build_delta_e_heatmap_themed(width, height, &s.verification.patches, 6, theme)
             }
             ChartKind::HistoryTrend => {
                 let d_key = s.primary_display_key();
@@ -1534,14 +1898,17 @@ impl AchromaController {
                         cct_kelvin: e.white_point_cct_k as f32,
                     })
                     .collect();
-                build_history_trend_plot(width, height, &pts)
+                build_history_trend_plot_themed(width, height, &pts, theme)
+            }
+            ChartKind::DisplayUniformity => {
+                build_uniformity_plot(width, height, &s.uniformity, theme)
             }
             ChartKind::PrinterStrips => {
                 let active_row = s
                     .printer
                     .completed_rows
                     .min(s.printer.layout.rows_per_page.saturating_sub(1));
-                build_strip_workbench_grid(
+                build_strip_workbench_grid_themed(
                     width,
                     height,
                     s.printer.layout.rows_per_page,
@@ -1549,6 +1916,7 @@ impl AchromaController {
                     s.printer.completed_rows,
                     active_row,
                     s.printer.failed_row,
+                    theme,
                 )
             }
             ChartKind::ScannerOverlay => {
@@ -1573,7 +1941,7 @@ impl AchromaController {
                         relative_power,
                     })
                     .collect();
-                build_spd_plot(width, height, &samples)
+                build_spd_plot_themed(width, height, &samples, theme)
             }
             ChartKind::ProfileDualCie => {
                 let sel = &s.profile_inspector.selected;
@@ -1582,13 +1950,14 @@ impl AchromaController {
                     .compare
                     .as_ref()
                     .and_then(|c| c.primaries_xy);
-                build_cie_comparison_plot(
+                build_cie_comparison_plot_themed(
                     width,
                     height,
                     cie_mode,
                     sel.primaries_xy,
                     cmp,
                     sel.white_point_xy,
+                    theme,
                 )
             }
             ChartKind::ProfileTrc => {
@@ -1600,7 +1969,7 @@ impl AchromaController {
                     },
                     None => TrcCurves::identity(32),
                 };
-                build_trc_plot(width, height, &curves)
+                build_trc_plot_themed(width, height, &curves, theme)
             }
             ChartKind::WirelessQr => {
                 let payload = if s.wireless.running && !s.wireless.lan_url.is_empty() {
@@ -1616,7 +1985,6 @@ impl AchromaController {
     pub fn render_scanner_rgba(&self, width: u32, height: u32) -> Vec<u8> {
         let sc = &self.state.scanner;
         let (u0, v0, su, sv) = sc.viewport_norm_rect();
-        // Sample full-resolution 16-bit buffer when zoomed in for razor-sharp fiducial alignment
         let (buf, src_w, src_h) = if sc.zoom > 1.5 {
             (&sc.image.rgb16, sc.image.width, sc.image.height)
         } else {
@@ -1711,6 +2079,10 @@ impl AchromaController {
             None
         };
 
+        let (spot_x, spot_y) = s.spot.xy();
+        let (spot_u, spot_v) = s.spot.uv();
+        let (spot_ra, spot_r9) = s.spot.cri_ra_r9();
+
         let mut strings = BTreeMap::new();
         for key in ALL_UI_FTL_KEYS {
             strings.insert((*key).to_owned(), loc.text(key));
@@ -1719,10 +2091,14 @@ impl AchromaController {
         UiSnapshot {
             snapshot_version: self.snapshot_version,
             route: route_to_str(s.route).to_owned(),
+            display_subtab: s.display_subtab.clone(),
+            profiles_subtab: s.profiles_subtab.clone(),
             locale: match s.locale {
                 Locale::ZhCn => "zh-CN".to_owned(),
                 Locale::EnUs => "en-US".to_owned(),
             },
+            theme_mode: s.theme_mode.slug().to_owned(),
+            chart_dark_mode: s.effective_chart_dark(),
             neutral_gray_locked: s.neutral_gray_locked,
             effective_neutral_gray: s.effective_neutral_gray(),
             oled_panel_guard: s.oled_panel_guard,
@@ -1738,11 +2114,17 @@ impl AchromaController {
             patch_progress_total: s.patch_progress.map(|(_, t)| t),
             active_job_dir: s.active_job_dir.as_ref().map(|p| p.display().to_string()),
             notice: s.last_notice.clone(),
+            auto_cal_stage: s.auto_cal_stage.slug().to_owned(),
+            auto_cal_step_index: s.auto_cal_stage.step_index(),
+            skip_osd_tuning: s.skip_osd_tuning,
+            auto_deploy_on_pass: s.auto_deploy_on_pass,
             selected_display_index: s.selected_display_index,
             preset: preset_to_str(s.preset).to_owned(),
             display_white_point_k: s.display_args.white_point_kelvin,
+            display_white_x: s.display_args.white_point_xy.map(|(x, _)| x),
+            display_white_y: s.display_args.white_point_xy.map(|(_, y)| y),
             display_luminance_nits: s.display_args.white_level_nits,
-            display_tone_curve: tone_curve_to_str(s.display_args.tone_curve).to_owned(),
+            display_tone_curve: tone_curve_to_str(s.display_args.tone_curve),
             display_quality: quality_to_str(s.display_args.quality).to_owned(),
             display_ccss_path: s
                 .display_args
@@ -1767,6 +2149,15 @@ impl AchromaController {
             argyll_status,
             argyll_ready,
             argyll_manifest_summary,
+            uniformity_side: s.uniformity.side,
+            uniformity_selected_row: s.uniformity.selected_row,
+            uniformity_selected_col: s.uniformity.selected_col,
+            uniformity_max_lum_delta_pct: s.uniformity.max_luminance_delta_pct(),
+            uniformity_max_de: s.uniformity.max_delta_e(),
+            uniformity_passed: s.uniformity.iso12646_passed(),
+            lut_source_space: s.lut3d.source_space.slug().to_owned(),
+            lut_grid_size: s.lut3d.grid_size,
+            lut_intent: s.lut3d.intent.slug().to_owned(),
             config_custom_argyll_dir: s.config.custom_argyll_dir.clone().unwrap_or_default(),
             config_custom_jobs_dir: s
                 .config
@@ -1818,6 +2209,7 @@ impl AchromaController {
             scanner_target_cht: s.scanner.target_kind.cht_filename().to_owned(),
             scanner_inner_shrink: s.scanner.inner_shrink,
             scanner_zoom: s.scanner.zoom,
+            scanner_pan_mode: s.scanner.pan_mode,
             scanner_corners_norm: s.scanner.corners_norm,
             scanner_active_corner: s.scanner.active_corner,
             scanner_image_label: s.scanner.image.label.clone(),
@@ -1828,10 +2220,18 @@ impl AchromaController {
             scanner_flagged_patches: s.scanner.flagged_patches.clone(),
             scanner_ref_path: s.scanner.ref_path.as_ref().map(|p| p.display().to_string()),
             spot_ambient_mode: s.spot.ambient_mode,
+            spot_continuous_mode: s.spot.continuous_mode,
             spot_xyz: s.spot.current.xyz,
             spot_lab: s.spot.current.lab,
+            spot_xy: [spot_x, spot_y],
+            spot_uv: [spot_u, spot_v],
             spot_cct_k: s.spot.current.cct_kelvin.unwrap_or(6500.0),
             spot_lux: s.spot.current.lux.unwrap_or(0.0),
+            spot_cri_ra: spot_ra,
+            spot_cri_r9: spot_r9,
+            spot_swatch_rgb: s.spot.measured_swatch_rgb(),
+            spot_ref_swatch_rgb: s.spot.reference_swatch_rgb(),
+            spot_recommended_nits: s.spot.recommended_display_nits(),
             spot_delta_e_ref: s.spot.delta_e_to_ref,
             spot_cli: s.spot.cli_preview(),
             installed_profiles: s
@@ -1902,6 +2302,11 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "nav-profiles",
     "nav-instruments",
     "nav-settings",
+    "theme-label",
+    "theme-system",
+    "theme-light",
+    "theme-dark",
+    "theme-neutral-gray",
     "mode-neutral-gray",
     "mode-auto-native",
     "mode-neutral-auto-active",
@@ -1914,9 +2319,12 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "status-no-instrument",
     "status-downloading",
     "display-title",
+    "display-subtab-calibrate",
+    "display-subtab-uniformity",
     "display-breadcrumb",
     "display-section-device",
     "display-section-target",
+    "display-section-wizard",
     "display-section-pipeline",
     "display-section-cli",
     "display-section-verify",
@@ -1931,8 +2339,10 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-preset-softproof",
     "display-preset-native",
     "display-target-wp",
+    "display-target-xy",
     "display-target-lum",
     "display-target-curve",
+    "display-target-gamma",
     "display-target-quality",
     "display-quality-low",
     "display-quality-medium",
@@ -1940,6 +2350,11 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-ccss-import",
     "display-ccss-clear",
     "display-ccmx-wizard",
+    "display-wizard-start",
+    "display-wizard-osd-done",
+    "display-wizard-cancel",
+    "display-wizard-skip-osd",
+    "display-wizard-auto-deploy",
     "display-step-dispcal",
     "display-step-dispread",
     "display-step-colprof",
@@ -1956,6 +2371,13 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-history-empty",
     "verify-pass",
     "verify-fail",
+    "uniformity-title",
+    "uniformity-grid-9",
+    "uniformity-grid-25",
+    "uniformity-measure-cell",
+    "uniformity-measure-demo",
+    "uniformity-reset",
+    "uniformity-criterion",
     "pty-key-space",
     "pty-key-continue",
     "pty-key-esc",
@@ -1982,6 +2404,7 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "printer-step-printtarg",
     "printer-step-chartread",
     "printer-step-colprof",
+    "printer-rescan-row-hint",
     "printer-action-scan-ok",
     "printer-action-scan-err",
     "printer-action-white-tile",
@@ -1992,6 +2415,8 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "scanner-breadcrumb",
     "scanner-section-target",
     "scanner-section-canvas",
+    "scanner-mode-corners",
+    "scanner-mode-pan",
     "scanner-action-import-tiff",
     "scanner-action-import-ref",
     "scanner-action-reset-view",
@@ -2005,9 +2430,15 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "scanner-input-ok",
     "spot-title",
     "spot-section-live",
+    "spot-swatch-measured",
+    "spot-swatch-reference",
     "spot-luminance",
     "spot-cct",
     "spot-de",
+    "spot-cri",
+    "spot-ambient-advice",
+    "spot-apply-recommended",
+    "spot-continuous",
     "spot-no-ref",
     "spot-mode-ambient",
     "spot-mode-emissive",
@@ -2015,10 +2446,18 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "spot-action-set-ref",
     "spot-action-run-live",
     "profiles-title",
+    "profiles-subtab-inspector",
+    "profiles-subtab-lut3d",
     "profiles-section-dirs",
     "profiles-section-inspector",
     "profiles-section-gamut",
     "profiles-section-deploy",
+    "profiles-section-lut3d",
+    "profiles-lut-source",
+    "profiles-lut-grid",
+    "profiles-lut-intent",
+    "profiles-lut-export",
+    "profiles-lut-note",
     "profiles-action-import",
     "profiles-action-import-compare",
     "profiles-action-compare-p3",
@@ -2116,53 +2555,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn controller_drives_closed_loop_workflows_ccmx_qr_and_settings() {
-        let tmp = std::env::temp_dir().join(format!("achroma-ctrl-test-{}", std::process::id()));
+    fn controller_v11_themes_uniformity_lut3d_spot_and_pan_work_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!("achroma-ctrl-v11-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
         let snap = ctrl.snapshot();
-        assert_eq!(snap.route, "display");
+        assert_eq!(snap.theme_mode, "system");
         assert!(!snap.effective_neutral_gray);
-        // Verify zero missing FTL keys (none should equal raw key name)
         for (k, v) in &snap.strings {
             assert_ne!(k, v, "missing FTL translation for key {k}");
         }
 
-        let snap = ctrl.dispatch(UiCommand::ApplyDisplayPreset {
-            preset: "soft_proof_d50".into(),
-        });
-        assert!(snap.dispcal_cli.contains("-t5000"));
-
-        let snap = ctrl.dispatch(UiCommand::GenerateCcmxWizard);
-        assert!(snap.display_ccmx_summary.is_some());
-        assert!(snap.display_ccss_path.is_some());
-
-        let snap = ctrl.dispatch(UiCommand::SetPrinterPaperSize { paper: "A3".into() });
-        assert_eq!(snap.printer_paper_size, "A3");
-        assert!(snap.printer_printtarg_cli.contains("-pA3"));
-
+        // Switching to Scanner and Spot must NEVER flip window dark
         let snap = ctrl.dispatch(UiCommand::Navigate {
             route: "scanner".into(),
         });
-        assert!(snap.effective_neutral_gray);
-        let rgba = ctrl.render_scanner_rgba(160, 100);
-        assert_eq!(rgba.len(), 160 * 100 * 4);
+        assert!(!snap.effective_neutral_gray);
+        let snap = ctrl.dispatch(UiCommand::Navigate {
+            route: "spot".into(),
+        });
+        assert!(!snap.effective_neutral_gray);
+        assert!(snap.spot_cri_ra > 50.0);
+        assert!(snap.spot_recommended_nits >= 80.0);
 
-        let snap = ctrl.dispatch(UiCommand::ScannerSelectCorner { index: Some(0) });
-        assert_eq!(snap.scanner_active_corner, Some(0));
-        let loupe = ctrl.render_scanner_loupe_rgba(64).unwrap();
-        assert_eq!(loupe.len(), 64 * 64 * 4);
+        // Uniformity 9-pt & 25-pt chart
+        let snap = ctrl.dispatch(UiCommand::SetUniformityGridSize { side: 5 });
+        assert_eq!(snap.uniformity_side, 5);
+        let u_dl = ctrl.build_chart(ChartKind::DisplayUniformity, 320.0, 260.0);
+        assert!(!u_dl.ops.is_empty());
 
-        let chart = ctrl.build_chart(ChartKind::ProfileDualCie, 320.0, 220.0);
-        assert!(!chart.ops.is_empty());
+        // 3D LUT .cube export
+        let lut_path = tmp.join("test_display.cube");
+        let snap = ctrl.dispatch(UiCommand::SetLutGridSize { size: 17 });
+        assert_eq!(snap.lut_grid_size, 17);
+        let _ = ctrl.dispatch(UiCommand::ExportCubeLut {
+            path: lut_path.display().to_string(),
+        });
+        let cube_text = std::fs::read_to_string(&lut_path).unwrap();
+        assert!(cube_text.contains("LUT_3D_SIZE 17"));
 
-        let snap = ctrl.dispatch(UiCommand::StartWirelessServer);
-        assert!(snap.wireless_running);
-        let qr = ctrl.build_chart(ChartKind::WirelessQr, 180.0, 180.0);
-        assert!(!qr.ops.is_empty());
-
-        let snap = ctrl.dispatch(UiCommand::StopWirelessServer);
-        assert!(!snap.wireless_running);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

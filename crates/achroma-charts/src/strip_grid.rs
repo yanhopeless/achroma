@@ -1,6 +1,6 @@
-//! 2D Printer Strip Workbench layout calculator and split-diagonal target/measured DrawList.
+//! 2D Printer Strip Workbench layout calculator & Light/Dark adaptive strip grid with row labels.
 
-use crate::draw_list::{DrawList, DrawOp, Rgba8};
+use crate::draw_list::{ChartTheme, DrawList, DrawOp, Rgba8, TextAlign};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,7 +11,6 @@ pub struct SheetLayoutSpec {
     pub total_patches: u32,
 }
 
-/// Computes realistic page / row / column counts for common spectrophotometers on A4/A3/Letter.
 pub fn compute_sheet_layout(
     instrument_code: &str,
     paper_size: &str,
@@ -48,7 +47,6 @@ pub enum StripCellState {
     Pending,
 }
 
-/// Renders the physical sheet strip map with active row highlight and completed/failed states.
 pub fn build_strip_workbench_grid(
     width: f32,
     height: f32,
@@ -58,20 +56,39 @@ pub fn build_strip_workbench_grid(
     active_row: u32,
     failed_row: Option<u32>,
 ) -> DrawList {
+    build_strip_workbench_grid_themed(
+        width,
+        height,
+        rows,
+        cols,
+        completed_rows,
+        active_row,
+        failed_row,
+        ChartTheme::Dark,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_strip_workbench_grid_themed(
+    width: f32,
+    height: f32,
+    rows: u32,
+    cols: u32,
+    completed_rows: u32,
+    active_row: u32,
+    failed_row: Option<u32>,
+    theme: ChartTheme,
+) -> DrawList {
+    let pal = theme.palette();
     let mut dl = DrawList::new(width, height);
-    dl.push(DrawOp::FillRect {
-        x: 0.0,
-        y: 0.0,
-        w: width,
-        h: height,
-        color: Rgba8::NEUTRAL_BG,
-    });
+    dl.fill_background(pal);
 
     let rows = rows.clamp(1, 24);
     let cols = cols.clamp(1, 24);
+    let pad_l = 22.0_f32;
     let pad = 10.0_f32;
     let gap = 2.0_f32;
-    let cell_w = ((width - pad * 2.0 - gap * (cols - 1) as f32) / cols as f32).max(4.0);
+    let cell_w = ((width - pad_l - pad - gap * (cols - 1) as f32) / cols as f32).max(4.0);
     let cell_h = ((height - pad * 2.0 - gap * (rows - 1) as f32) / rows as f32).max(4.0);
 
     for r in 0..rows {
@@ -79,20 +96,38 @@ pub fn build_strip_workbench_grid(
         let is_active = r == active_row;
         let is_failed = failed_row == Some(r);
 
+        // Row letter label (A..X) on left gutter
+        let letter = ((b'A' + (r % 26) as u8) as char).to_string();
+        if rows <= 16 || r % 2 == 0 || is_active || is_failed {
+            dl.push(DrawOp::DrawText {
+                x: pad_l - 6.0,
+                y: y + cell_h * 0.5 + 3.0,
+                text: letter,
+                size: 8.5,
+                color: if is_failed {
+                    Rgba8::RED_CH
+                } else if is_active {
+                    pal.primary_stroke
+                } else {
+                    pal.text_muted
+                },
+                align: TextAlign::Right,
+            });
+        }
+
         for c in 0..cols {
-            let x = pad + c as f32 * (cell_w + gap);
+            let x = pad_l + c as f32 * (cell_w + gap);
             let fill = if is_failed {
                 Rgba8::new(0xB8, 0x3B, 0x3B, 0xFF)
             } else if r < completed_rows {
-                // Synthetic deterministic target swatch color per row/col
                 let cr = ((c * 220) / cols.max(1) + 25) as u8;
                 let cg = ((r * 210) / rows.max(1) + 25) as u8;
                 let cb = ((((rows - 1 - r) + c) * 180) / (rows + cols) + 35) as u8;
                 Rgba8::new(cr, cg, cb, 0xFF)
             } else if is_active {
-                Rgba8::new(0x4E, 0x4E, 0x4E, 0xFF)
+                pal.cell_active
             } else {
-                Rgba8::new(0x2B, 0x2B, 0x2B, 0xFF)
+                pal.cell_pending
             };
 
             dl.push(DrawOp::FillRect {
@@ -108,15 +143,15 @@ pub fn build_strip_workbench_grid(
             let border_color = if is_failed {
                 Rgba8::RED_CH
             } else {
-                Rgba8::NEUTRAL_TEXT
+                pal.primary_stroke
             };
             let row_w = cols as f32 * cell_w + (cols - 1) as f32 * gap;
             dl.push(DrawOp::StrokePolyline {
                 points: vec![
-                    (pad - 2.0, y - 1.5),
-                    (pad + row_w + 2.0, y - 1.5),
-                    (pad + row_w + 2.0, y + cell_h + 1.5),
-                    (pad - 2.0, y + cell_h + 1.5),
+                    (pad_l - 2.0, y - 1.5),
+                    (pad_l + row_w + 2.0, y - 1.5),
+                    (pad_l + row_w + 2.0, y + cell_h + 1.5),
+                    (pad_l - 2.0, y + cell_h + 1.5),
                 ],
                 closed: true,
                 width: 1.5,
@@ -142,7 +177,8 @@ mod tests {
 
     #[test]
     fn builds_strip_workbench_draw_list() {
-        let dl = build_strip_workbench_grid(420.0, 220.0, 10, 12, 4, 4, None);
+        let dl =
+            build_strip_workbench_grid_themed(420.0, 220.0, 10, 12, 4, 4, None, ChartTheme::Light);
         assert!(dl.ops.len() >= 120);
     }
 }

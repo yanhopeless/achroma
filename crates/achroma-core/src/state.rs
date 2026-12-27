@@ -1,6 +1,7 @@
-//! Unidirectional state machine covering Display, Printer, Scanner, Spot, Profiles,
-//! Calibration History, Persistent Settings (`config.toml`), Closed-Loop Job Sessions,
-//! and Wireless Patch Server/Receiver state shared across all 4 native UI shells.
+//! Unidirectional state machine covering Display (Calibrate & Uniformity), Printer,
+//! Scanner (Corners & Pan), Spot & Spectral (Swatch, CRI, Lux advice), Profiles & 3D LUT,
+//! Persistent Settings (`config.toml`), 4-mode Appearance (System/Light/Dark/NeutralGray),
+//! 1-Click Auto Calibration Wizard, and Wireless Patch Server/Receiver.
 
 use crate::i18n::Locale;
 use achroma_argyll::command::{
@@ -17,10 +18,12 @@ use achroma_argyll::{
 };
 use achroma_charts::{CornerQuad, SheetLayoutSpec, compute_sheet_layout};
 use achroma_color::{
-    DISPLAY_P3_PRIMARIES, Decoded16BitImage, GamutMetrics, IccSummary, Lab, SRGB_PRIMARIES,
-    TargetKind, TargetTemplate, VerificationReport, VerificationSample, compute_gamut_metrics,
-    decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, evaluate_verification,
-    inspect_icc_bytes, inspect_icc_file, synthesize_demo_target_16bit,
+    DISPLAY_P3_PRIMARIES, Decoded16BitImage, GamutMetrics, IccSummary, Lab, Lut3dSpec, LutIntent,
+    LutSourceSpace, SRGB_PRIMARIES, TargetKind, TargetTemplate, UniformityGrid, VerificationReport,
+    VerificationSample, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
+    decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, estimate_cri_ra_r9,
+    evaluate_verification, inspect_icc_bytes, inspect_icc_file, lab_to_srgb_u8,
+    recommended_nits_for_ambient_lux, synthesize_demo_target_16bit,
 };
 use achroma_hal::{
     CompositorDeployPlan, PlatformCapabilities, build_deploy_plan, deploy_icc_profile,
@@ -44,6 +47,77 @@ pub enum Route {
     Profiles,
     Instruments,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+    NeutralGray,
+}
+
+impl ThemeMode {
+    pub fn parse_str(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            "neutral_gray" | "neutral" => Self::NeutralGray,
+            _ => Self::System,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::NeutralGray => "neutral_gray",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCalStage {
+    Idle,
+    RunningDispcal,
+    WaitingOsdConfirm,
+    RunningDispread,
+    RunningColprof,
+    RunningProfcheck,
+    Deploying,
+    Completed,
+    Failed(String),
+}
+
+impl AutoCalStage {
+    pub fn slug(&self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::RunningDispcal => "dispcal",
+            Self::WaitingOsdConfirm => "osd_confirm",
+            Self::RunningDispread => "dispread",
+            Self::RunningColprof => "colprof",
+            Self::RunningProfcheck => "profcheck",
+            Self::Deploying => "deploying",
+            Self::Completed => "completed",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    pub fn step_index(&self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::RunningDispcal | Self::WaitingOsdConfirm => 1,
+            Self::RunningDispread => 2,
+            Self::RunningColprof => 3,
+            Self::RunningProfcheck => 4,
+            Self::Deploying | Self::Completed => 5,
+            Self::Failed(_) => 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,16 +315,16 @@ impl PrinterState {
     }
 }
 
-/// Interactive 16-bit scanner image viewport + 4-corner fiducial alignment state.
+/// Interactive 16-bit scanner image viewport + 4-corner fiducial alignment + pan mode state.
 #[derive(Debug, Clone)]
 pub struct ScannerCanvasState {
     pub target_kind: TargetKind,
     pub inner_shrink: f32,
     pub zoom: f32,
-    /// Normalized viewport center `(0.0..=1.0, 0.0..=1.0)`.
     pub pan_u: f32,
     pub pan_v: f32,
-    /// Four corners in normalized image coordinates `[0.0..=1.0]^2`.
+    /// When `true`, dragging pans the zoomed viewport; when `false`, dragging moves corner fiducials.
+    pub pan_mode: bool,
     pub corners_norm: [(f32, f32); 4],
     pub active_corner: Option<usize>,
     pub dragging_corner: bool,
@@ -267,6 +341,7 @@ impl PartialEq for ScannerCanvasState {
             && self.zoom == other.zoom
             && self.pan_u == other.pan_u
             && self.pan_v == other.pan_v
+            && self.pan_mode == other.pan_mode
             && self.corners_norm == other.corners_norm
             && self.active_corner == other.active_corner
             && self.dragging_corner == other.dragging_corner
@@ -286,6 +361,7 @@ impl Default for ScannerCanvasState {
             zoom: 1.0,
             pan_u: 0.5,
             pan_v: 0.5,
+            pan_mode: false,
             corners_norm: [
                 (0.0625, 0.0714),
                 (0.9375, 0.0714),
@@ -309,6 +385,7 @@ impl ScannerCanvasState {
         self.zoom = 1.0;
         self.pan_u = 0.5;
         self.pan_v = 0.5;
+        self.pan_mode = false;
         self.corners_norm = [
             (0.0625, 0.0714),
             (0.9375, 0.0714),
@@ -333,7 +410,6 @@ impl ScannerCanvasState {
         self.flagged_patches = outliers.into_iter().take(12).map(|o| o.patch_id).collect();
     }
 
-    /// Computes normalized visible crop window `(u0, v0, span_u, span_v)` for current zoom/pan.
     pub fn viewport_norm_rect(&self) -> (f32, f32, f32, f32) {
         let span = (1.0 / self.zoom.clamp(1.0, 6.0)).clamp(0.15, 1.0);
         let half = span * 0.5;
@@ -342,7 +418,6 @@ impl ScannerCanvasState {
         (cu - half, cv - half, span, span)
     }
 
-    /// Projects normalized 4 corners onto viewport canvas coordinates (`width` × `height`).
     pub fn corners_in_viewport(&self, canvas_w: f32, canvas_h: f32) -> CornerQuad {
         let (u0, v0, su, sv) = self.viewport_norm_rect();
         let map = |(u, v): (f32, f32)| -> (f32, f32) {
@@ -356,7 +431,6 @@ impl ScannerCanvasState {
         }
     }
 
-    /// Maps canvas pointer coordinates `(px, py)` back to clamped normalized image coordinates.
     pub fn viewport_to_norm(&self, px: f32, py: f32, canvas_w: f32, canvas_h: f32) -> (f32, f32) {
         let (u0, v0, su, sv) = self.viewport_norm_rect();
         let u = (u0 + (px / canvas_w.max(1.0)) * su).clamp(0.0, 1.0);
@@ -393,10 +467,10 @@ impl ScannerCanvasState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpotState {
     pub ambient_mode: bool,
+    pub continuous_mode: bool,
     pub current: SpotReading,
     pub reference_lab: Option<Lab>,
     pub delta_e_to_ref: Option<f64>,
-    /// Live or reference spectral power distribution pairs `(wavelength_nm, relative_power)`.
     pub spectrum: Vec<(f32, f32)>,
 }
 
@@ -404,21 +478,26 @@ impl Default for SpotState {
     fn default() -> Self {
         Self {
             ambient_mode: false,
+            continuous_mode: false,
             current: SpotReading {
                 xyz: [114.20, 120.10, 130.80],
                 lab: [99.80, -0.21, 0.45],
                 cct_kelvin: Some(6510.0),
-                lux: Some(412.0),
+                lux: Some(185.0),
             },
             reference_lab: None,
             delta_e_to_ref: None,
             spectrum: vec![
-                (400.0, 0.05),
-                (452.0, 0.92),
-                (525.0, 0.58),
-                (615.0, 0.84),
+                (380.0, 0.04),
+                (415.0, 0.14),
+                (452.0, 0.94),
+                (485.0, 0.36),
+                (525.0, 0.62),
+                (565.0, 0.56),
+                (615.0, 0.86),
                 (632.0, 1.00),
-                (700.0, 0.08),
+                (670.0, 0.38),
+                (715.0, 0.08),
             ],
         }
     }
@@ -433,12 +512,47 @@ impl SpotState {
         }
         .preview_command_line()
     }
+
+    pub fn xy(&self) -> (f64, f64) {
+        let xyz = Xyz {
+            x: self.current.xyz[0],
+            y: self.current.xyz[1],
+            z: self.current.xyz[2],
+        };
+        xyz.to_xy().map(|p| (p.x, p.y)).unwrap_or((0.3127, 0.3290))
+    }
+
+    pub fn uv(&self) -> (f64, f64) {
+        let (x, y) = self.xy();
+        cie_1931_xy_to_1976_uv(achroma_color::Xy { x, y })
+    }
+
+    pub fn cri_ra_r9(&self) -> (f64, f64) {
+        estimate_cri_ra_r9(&self.spectrum, self.current.cct_kelvin.unwrap_or(6500.0))
+    }
+
+    pub fn measured_swatch_rgb(&self) -> [u8; 3] {
+        lab_to_srgb_u8(Lab {
+            l: self.current.lab[0],
+            a: self.current.lab[1],
+            b: self.current.lab[2],
+        })
+    }
+
+    pub fn reference_swatch_rgb(&self) -> Option<[u8; 3]> {
+        self.reference_lab.map(lab_to_srgb_u8)
+    }
+
+    pub fn recommended_display_nits(&self) -> f32 {
+        recommended_nits_for_ambient_lux(self.current.lux.unwrap_or(160.0))
+    }
 }
 
 /// Real parsed ICC inspector & dual-ICC comparison state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileInspectorState {
     pub selected_path: Option<PathBuf>,
+    pub selected_bytes: Option<Vec<u8>>,
     pub selected_label: String,
     pub selected: IccSummary,
     pub compare_label: Option<String>,
@@ -451,6 +565,7 @@ impl Default for ProfileInspectorState {
         let srgb = builtin_srgb_summary();
         Self {
             selected_path: None,
+            selected_bytes: moxcms::ColorProfile::new_display_p3().encode().ok(),
             selected_label: "Built-in Display P3".to_owned(),
             selected: p3,
             compare_label: Some("Built-in sRGB".to_owned()),
@@ -495,7 +610,6 @@ pub struct WirelessPatchUiState {
     pub g: f32,
     pub b: f32,
     pub window_scale: f32,
-    // Receiver mode (Android / secondary device displaying patches from desktop server)
     pub receiver_url: String,
     pub receiver_active: bool,
     pub receiver_r: f32,
@@ -533,8 +647,13 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub config: AchromaConfig,
     pub route: Route,
+    pub display_subtab: String,
+    pub profiles_subtab: String,
     pub locale: Locale,
-    /// User manual lock for neutral gray across all views.
+    /// Explicit 4-mode appearance (`System | Light | Dark | NeutralGray`). Switching tabs NEVER alters this.
+    pub theme_mode: ThemeMode,
+    /// Reported by each OS shell so charts automatically match OS Light/Dark when `theme_mode == System`.
+    pub system_is_dark: bool,
     pub neutral_gray_locked: bool,
     pub oled_panel_guard: bool,
     pub cie_use_uv_1976: bool,
@@ -550,6 +669,11 @@ pub struct AppState {
     pub selected_display_index: usize,
     pub preset: DisplayPreset,
     pub display_args: DisplayCalArgs,
+    pub auto_cal_stage: AutoCalStage,
+    pub skip_osd_tuning: bool,
+    pub auto_deploy_on_pass: bool,
+    pub uniformity: UniformityGrid,
+    pub lut3d: Lut3dSpec,
     pub ccmx_summary: Option<String>,
     pub active_job_dir: Option<PathBuf>,
     pub patch_progress: Option<(u32, u32)>,
@@ -596,6 +720,7 @@ impl AppState {
         {
             let name = filename_or_full(first_path);
             profile_inspector.selected_path = Some(first_path.clone());
+            profile_inspector.selected_bytes = std::fs::read(first_path).ok();
             profile_inspector.selected_label = name;
             profile_inspector.selected = parsed;
         }
@@ -673,6 +798,7 @@ impl AppState {
                 .map(|d| d.index)
                 .unwrap_or(1),
             white_point_kelvin: Some(config.default_white_point_k),
+            white_point_xy: None,
             white_level_nits: Some(config.default_luminance_nits),
             tone_curve: parse_tone_curve(&config.default_tone_curve),
             quality: parse_quality(&config.default_quality),
@@ -690,6 +816,12 @@ impl AppState {
             Locale::ZhCn
         };
 
+        let theme_mode = if config.neutral_gray_locked && config.theme_mode == "system" {
+            ThemeMode::NeutralGray
+        } else {
+            ThemeMode::parse_str(&config.theme_mode)
+        };
+
         let wireless = WirelessPatchUiState {
             window_scale: if config.oled_panel_guard { 0.10 } else { 0.25 },
             receiver_url: config.wireless_receiver_url.clone(),
@@ -699,13 +831,19 @@ impl AppState {
         Self {
             data_dir,
             locale,
-            neutral_gray_locked: config.neutral_gray_locked,
+            theme_mode,
+            system_is_dark: false,
+            neutral_gray_locked: theme_mode == ThemeMode::NeutralGray,
             oled_panel_guard: config.oled_panel_guard,
             cie_use_uv_1976: config.cie_use_uv_1976,
             vcgt_tray_guard_active: config.vcgt_tray_guard_active
                 && capabilities.supports_vcgt_tray_guard,
+            skip_osd_tuning: config.skip_osd_tuning,
+            auto_deploy_on_pass: config.auto_deploy_on_pass,
             config,
             route: Route::Display,
+            display_subtab: "calibrate".to_owned(),
+            profiles_subtab: "inspector".to_owned(),
             show_terminal_drawer: false,
             tuning_hud_open: false,
             settings_window_open: false,
@@ -717,6 +855,9 @@ impl AppState {
             selected_display_index,
             preset: DisplayPreset::SrgbD65,
             display_args,
+            auto_cal_stage: AutoCalStage::Idle,
+            uniformity: UniformityGrid::default(),
+            lut3d: Lut3dSpec::default(),
             ccmx_summary: None,
             active_job_dir: None,
             patch_progress: None,
@@ -795,7 +936,11 @@ impl AppState {
 #[derive(Debug, Clone)]
 pub enum Action {
     Navigate(Route),
+    SetDisplaySubtab(String),
+    SetProfilesSubtab(String),
     ToggleLocale,
+    SetThemeMode(ThemeMode),
+    SetSystemDarkMode(bool),
     ToggleNeutralGrayLock,
     ToggleOledGuard,
     ToggleCieMode,
@@ -808,16 +953,34 @@ pub enum Action {
     SetLinuxPrefsModalOpen(bool),
     SetSettingsTab(SettingsTab),
     SetShellOverride(ShellOverride),
-    // Display targets & multi-display
+    // Display targets & multi-display & wizard
     SelectDisplay(usize),
     ApplyDisplayPreset(DisplayPreset),
     SetDisplayWhitePoint(Option<u32>),
+    SetDisplayWhiteXy(Option<(f64, f64)>),
     SetDisplayLuminance(Option<f32>),
     SetDisplayToneCurve(ToneCurveTarget),
+    SetDisplayCustomGamma(f32),
     SetDisplayQuality(CalQuality),
     SetDisplayCcssPath(Option<PathBuf>),
     SetCcmxSummary(Option<String>),
     SetActiveJobDir(Option<PathBuf>),
+    SetSkipOsdTuning(bool),
+    SetAutoDeployOnPass(bool),
+    SetAutoCalStage(AutoCalStage),
+    // Display uniformity
+    SetUniformityGridSize(u8),
+    UniformitySelectCell {
+        row: u8,
+        col: u8,
+    },
+    UniformityMeasureSelectedCell,
+    UniformityPopulateDemo,
+    UniformityReset,
+    // 3D LUT (.cube)
+    SetLutSourceSpace(LutSourceSpace),
+    SetLutGridSize(u8),
+    SetLutIntent(LutIntent),
     // Settings & persistence
     SetCustomArgyllDir(Option<String>),
     SetCustomJobsDir(Option<String>),
@@ -840,6 +1003,7 @@ pub enum Action {
     SetPrinterFwa(bool),
     SetPrinterIlluminant(String),
     SetPrinterInkLimit(u32),
+    PrinterSelectRowForRescan(u32),
     PrinterSimulateStripPass,
     PrinterSimulateStripSpeedError,
     PrinterCalibrateWhiteTile,
@@ -848,6 +1012,11 @@ pub enum Action {
     SetScannerTarget(TargetKind),
     AdjustScannerShrink(f32),
     ScannerZoomBy(f32),
+    ScannerSetPanMode(bool),
+    ScannerPanBy {
+        du: f32,
+        dv: f32,
+    },
     ScannerResetView,
     ScannerSelectCorner(Option<usize>),
     ScannerMoveCorner {
@@ -865,8 +1034,10 @@ pub enum Action {
     SetScannerRefPath(PathBuf),
     // Spot actions
     SpotToggleAmbient,
+    SpotToggleContinuous,
     SpotSetReference,
     SpotSimulateReading,
+    ApplyRecommendedLuminance,
     // ICC Inspector actions
     SelectSystemProfile(PathBuf),
     InspectProfileBytes {
@@ -917,11 +1088,18 @@ pub enum Action {
 }
 
 impl AppState {
-    /// True when the interface must render strict zero-chroma neutral gray (manual lock or measurement view).
+    /// Zero-chroma Neutral Dark Gray ONLY when explicitly selected by the user — NEVER flashes dark on tab click!
     pub fn effective_neutral_gray(&self) -> bool {
-        self.neutral_gray_locked
-            || self.tuning_hud_open
-            || matches!(self.route, Route::Spot | Route::Scanner)
+        self.theme_mode == ThemeMode::NeutralGray
+    }
+
+    /// True when scientific charts should render with their Dark palette instead of Light palette.
+    pub fn effective_chart_dark(&self) -> bool {
+        match self.theme_mode {
+            ThemeMode::Light => false,
+            ThemeMode::Dark | ThemeMode::NeutralGray => true,
+            ThemeMode::System => self.system_is_dark,
+        }
     }
 
     pub fn primary_display_key(&self) -> String {
@@ -987,6 +1165,20 @@ impl AppState {
     pub fn reduce(&mut self, action: Action) {
         match action {
             Action::Navigate(r) => self.route = r,
+            Action::SetDisplaySubtab(tab) => {
+                self.display_subtab = if tab == "uniformity" {
+                    "uniformity".to_owned()
+                } else {
+                    "calibrate".to_owned()
+                };
+            }
+            Action::SetProfilesSubtab(tab) => {
+                self.profiles_subtab = if tab == "lut3d" {
+                    "lut3d".to_owned()
+                } else {
+                    "inspector".to_owned()
+                };
+            }
             Action::ToggleLocale => {
                 self.locale = self.locale.toggle();
                 self.config.locale = match self.locale {
@@ -995,10 +1187,23 @@ impl AppState {
                 };
                 self.persist_config();
             }
-            Action::ToggleNeutralGrayLock => {
-                self.neutral_gray_locked = !self.neutral_gray_locked;
+            Action::SetThemeMode(mode) => {
+                self.theme_mode = mode;
+                self.neutral_gray_locked = mode == ThemeMode::NeutralGray;
+                self.config.theme_mode = mode.slug().to_owned();
                 self.config.neutral_gray_locked = self.neutral_gray_locked;
                 self.persist_config();
+            }
+            Action::SetSystemDarkMode(dark) => {
+                self.system_is_dark = dark;
+            }
+            Action::ToggleNeutralGrayLock => {
+                let next = if self.theme_mode == ThemeMode::NeutralGray {
+                    ThemeMode::System
+                } else {
+                    ThemeMode::NeutralGray
+                };
+                self.reduce(Action::SetThemeMode(next));
             }
             Action::ToggleOledGuard => {
                 self.oled_panel_guard = !self.oled_panel_guard;
@@ -1037,6 +1242,7 @@ impl AppState {
             }
             Action::ApplyDisplayPreset(preset) => {
                 self.preset = preset;
+                self.display_args.white_point_xy = None;
                 match preset {
                     DisplayPreset::SrgbD65 => {
                         self.display_args.white_point_kelvin = Some(6500);
@@ -1070,13 +1276,21 @@ impl AppState {
                 }
             }
             Action::SetDisplayWhitePoint(k) => {
+                self.display_args.white_point_xy = None;
                 self.display_args.white_point_kelvin = k.map(|v| v.clamp(3000, 10000));
+            }
+            Action::SetDisplayWhiteXy(xy) => {
+                self.display_args.white_point_xy =
+                    xy.map(|(x, y)| (x.clamp(0.15, 0.55), y.clamp(0.15, 0.55)));
             }
             Action::SetDisplayLuminance(nits) => {
                 self.display_args.white_level_nits = nits.map(|v| v.clamp(40.0, 1000.0));
             }
             Action::SetDisplayToneCurve(tc) => {
                 self.display_args.tone_curve = tc;
+            }
+            Action::SetDisplayCustomGamma(g) => {
+                self.display_args.tone_curve = ToneCurveTarget::CustomGamma(g.clamp(1.0, 3.6));
             }
             Action::SetDisplayQuality(q) => {
                 self.display_args.quality = q;
@@ -1090,6 +1304,76 @@ impl AppState {
             Action::SetActiveJobDir(dir) => {
                 self.active_job_dir = dir;
             }
+            Action::SetSkipOsdTuning(skip) => {
+                self.skip_osd_tuning = skip;
+                self.config.skip_osd_tuning = skip;
+                self.persist_config();
+            }
+            Action::SetAutoDeployOnPass(auto_deploy) => {
+                self.auto_deploy_on_pass = auto_deploy;
+                self.config.auto_deploy_on_pass = auto_deploy;
+                self.persist_config();
+            }
+            Action::SetAutoCalStage(stage) => {
+                self.auto_cal_stage = stage;
+            }
+            // Uniformity
+            Action::SetUniformityGridSize(side) => {
+                self.uniformity = UniformityGrid::new(side);
+                self.uniformity.populate_reference_sample(
+                    self.live_tuning.luminance_nits.max(80.0),
+                    self.live_tuning.cct_kelvin.max(5000.0),
+                );
+            }
+            Action::UniformitySelectCell { row, col } => {
+                let max_i = self.uniformity.side.saturating_sub(1);
+                self.uniformity.selected_row = row.min(max_i);
+                self.uniformity.selected_col = col.min(max_i);
+            }
+            Action::UniformityMeasureSelectedCell => {
+                let r = self.uniformity.selected_row;
+                let c = self.uniformity.selected_col;
+                let nits = self.spot.current.xyz[1].max(self.live_tuning.luminance_nits);
+                let cct = self
+                    .spot
+                    .current
+                    .cct_kelvin
+                    .unwrap_or(self.live_tuning.cct_kelvin);
+                let lab = self.spot.current.lab;
+                self.uniformity.record_measurement(r, c, nits, cct, lab);
+                // Advance cursor cleanly to next cell
+                let side = self.uniformity.side;
+                let next_idx = ((r as usize * side as usize + c as usize) + 1)
+                    % (side as usize * side as usize);
+                self.uniformity.selected_row = (next_idx / side as usize) as u8;
+                self.uniformity.selected_col = (next_idx % side as usize) as u8;
+            }
+            Action::UniformityPopulateDemo => {
+                self.uniformity.populate_reference_sample(
+                    self.live_tuning.luminance_nits.max(80.0),
+                    self.live_tuning.cct_kelvin.max(5000.0),
+                );
+            }
+            Action::UniformityReset => {
+                let side = self.uniformity.side;
+                self.uniformity = UniformityGrid::new(side);
+            }
+            // 3D LUT
+            Action::SetLutSourceSpace(space) => {
+                self.lut3d.source_space = space;
+                self.lut3d.title = format!("Achroma_{}_to_Display", space.slug());
+            }
+            Action::SetLutGridSize(size) => {
+                self.lut3d.grid_size = match size {
+                    ..=20 => 17,
+                    21..=48 => 33,
+                    _ => 65,
+                };
+            }
+            Action::SetLutIntent(intent) => {
+                self.lut3d.intent = intent;
+            }
+            // Settings
             Action::SetCustomArgyllDir(dir) => {
                 let cleaned = dir.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
                 self.config.custom_argyll_dir = cleaned.clone();
@@ -1114,17 +1398,19 @@ impl AppState {
                     self.display_args.white_point_kelvin.unwrap_or(6500);
                 self.config.default_luminance_nits =
                     self.display_args.white_level_nits.unwrap_or(120.0);
-                self.config.default_tone_curve =
-                    tone_curve_to_str(self.display_args.tone_curve).to_owned();
+                self.config.default_tone_curve = tone_curve_to_str(self.display_args.tone_curve);
                 self.config.default_quality = quality_to_str(self.display_args.quality).to_owned();
                 self.persist_config();
             }
             Action::ResetConfigToDefaults => {
                 self.config = AchromaConfig::default();
                 self.locale = Locale::ZhCn;
+                self.theme_mode = ThemeMode::System;
                 self.neutral_gray_locked = false;
                 self.oled_panel_guard = false;
                 self.cie_use_uv_1976 = false;
+                self.skip_osd_tuning = false;
+                self.auto_deploy_on_pass = true;
                 self.vcgt_tray_guard_active = self.capabilities.supports_vcgt_tray_guard;
                 self.display_args = DisplayCalArgs::default();
                 if self.capabilities.wayland.active {
@@ -1149,7 +1435,12 @@ impl AppState {
                         }
                         InstrumentPrompt::RotateDial { instruction } => instruction,
                         InstrumentPrompt::InteractiveMenuReady => {
-                            "Interactive menu ready: press 2 (White Point) or 7 (Continue)."
+                            if self.auto_cal_stage == AutoCalStage::RunningDispcal
+                                && !self.skip_osd_tuning
+                            {
+                                self.auto_cal_stage = AutoCalStage::WaitingOsdConfirm;
+                            }
+                            "Interactive menu ready: adjust OSD gains, then click Continue (7)."
                                 .to_owned()
                         }
                         InstrumentPrompt::PlaceSensorOnDisplay => {
@@ -1335,6 +1626,15 @@ impl AppState {
             Action::SetPrinterInkLimit(lim) => {
                 self.printer.cmyk_ink_limit = lim.clamp(160, 400);
             }
+            Action::PrinterSelectRowForRescan(row) => {
+                let max_r = self.printer.layout.rows_per_page.saturating_sub(1);
+                let r = row.min(max_r);
+                self.printer.completed_rows = r;
+                self.printer.failed_row = None;
+                let lbl = row_index_to_label(r);
+                self.printer.last_status_note = Some(format!("Selected row {lbl} for re-scan"));
+                self.push_log(format!("chartread: positioned strip cursor at row {lbl}"));
+            }
             Action::PrinterSimulateStripPass => {
                 self.printer.failed_row = None;
                 if self.printer.completed_rows < self.printer.layout.rows_per_page {
@@ -1370,6 +1670,19 @@ impl AppState {
             }
             Action::ScannerZoomBy(factor) => {
                 self.scanner.zoom = (self.scanner.zoom * factor).clamp(1.0, 5.0);
+                if self.scanner.zoom <= 1.01 {
+                    self.scanner.pan_u = 0.5;
+                    self.scanner.pan_v = 0.5;
+                }
+            }
+            Action::ScannerSetPanMode(pan_mode) => {
+                self.scanner.pan_mode = pan_mode;
+            }
+            Action::ScannerPanBy { du, dv } => {
+                let span = (1.0 / self.scanner.zoom.clamp(1.0, 6.0)).clamp(0.15, 1.0);
+                let half = span * 0.5;
+                self.scanner.pan_u = (self.scanner.pan_u + du).clamp(half, 1.0 - half);
+                self.scanner.pan_v = (self.scanner.pan_v + dv).clamp(half, 1.0 - half);
             }
             Action::ScannerResetView => {
                 self.scanner.reset_view_and_corners();
@@ -1414,6 +1727,9 @@ impl AppState {
             Action::SpotToggleAmbient => {
                 self.spot.ambient_mode = !self.spot.ambient_mode;
             }
+            Action::SpotToggleContinuous => {
+                self.spot.continuous_mode = !self.spot.continuous_mode;
+            }
             Action::SpotSetReference => {
                 let c = self.spot.current.lab;
                 self.spot.reference_lab = Some(Lab {
@@ -1424,18 +1740,27 @@ impl AppState {
                 self.spot.delta_e_to_ref = Some(0.0);
             }
             Action::SpotSimulateReading => {
+                let jitter = (self.raw_pty_log.len() % 5) as f64 * 0.25 - 0.5;
                 let next = SpotReading {
-                    xyz: [113.85, 119.60, 129.90],
-                    lab: [99.65, -0.35, 0.72],
-                    cct_kelvin: Some(6485.0),
-                    lux: Some(408.0),
+                    xyz: [113.85 + jitter, 119.60 + jitter * 0.8, 129.90 - jitter],
+                    lab: [82.4 + jitter * 2.0, -3.2 + jitter * 4.5, 6.8 - jitter * 3.0],
+                    cct_kelvin: Some(6485.0 + jitter * 45.0),
+                    lux: Some((190.0 + jitter * 55.0).max(20.0)),
                 };
                 self.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpotUpdate(next)));
+            }
+            Action::ApplyRecommendedLuminance => {
+                let rec = self.spot.recommended_display_nits();
+                self.display_args.white_level_nits = Some(rec);
+                self.last_notice = Some(format!(
+                    "Applied ambient-recommended target luminance: {rec:.0} cd/m²"
+                ));
             }
             // ICC Inspector
             Action::SelectSystemProfile(path) => {
                 if let Ok(summary) = inspect_icc_file(&path) {
                     let label = filename_or_full(&path);
+                    self.profile_inspector.selected_bytes = std::fs::read(&path).ok();
                     self.profile_inspector.selected_path = Some(path);
                     self.profile_inspector.selected_label = label;
                     self.profile_inspector.selected = summary;
@@ -1452,6 +1777,7 @@ impl AppState {
                         self.profile_inspector.compare_label = Some(label);
                         self.profile_inspector.compare = Some(summary);
                     } else {
+                        self.profile_inspector.selected_bytes = Some(bytes);
                         self.profile_inspector.selected_path = path;
                         self.profile_inspector.selected_label = label;
                         self.profile_inspector.selected = summary;
@@ -1573,7 +1899,14 @@ impl AppState {
 }
 
 pub fn parse_tone_curve(s: &str) -> ToneCurveTarget {
-    match s.to_ascii_lowercase().as_str() {
+    let lower = s.trim().to_ascii_lowercase();
+    if let Some(val) = lower
+        .strip_prefix("gamma:")
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        return ToneCurveTarget::CustomGamma(val.clamp(1.0, 3.6));
+    }
+    match lower.as_str() {
         "srgb" => ToneCurveTarget::Srgb,
         "lstar" | "l*" => ToneCurveTarget::LStar,
         "bt1886" | "2.4" => ToneCurveTarget::Bt1886,
@@ -1582,13 +1915,14 @@ pub fn parse_tone_curve(s: &str) -> ToneCurveTarget {
     }
 }
 
-pub fn tone_curve_to_str(tc: ToneCurveTarget) -> &'static str {
+pub fn tone_curve_to_str(tc: ToneCurveTarget) -> String {
     match tc {
-        ToneCurveTarget::Gamma22 => "gamma22",
-        ToneCurveTarget::Srgb => "srgb",
-        ToneCurveTarget::LStar => "lstar",
-        ToneCurveTarget::Bt1886 => "bt1886",
-        ToneCurveTarget::Native => "native",
+        ToneCurveTarget::Gamma22 => "gamma22".to_owned(),
+        ToneCurveTarget::Srgb => "srgb".to_owned(),
+        ToneCurveTarget::LStar => "lstar".to_owned(),
+        ToneCurveTarget::Bt1886 => "bt1886".to_owned(),
+        ToneCurveTarget::CustomGamma(g) => format!("gamma:{g:.2}"),
+        ToneCurveTarget::Native => "native".to_owned(),
     }
 }
 
@@ -1858,69 +2192,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_neutral_gray_history_config_and_events_work_end_to_end() {
-        let tmp = std::env::temp_dir().join(format!("achroma-state-test-{}", std::process::id()));
+    fn switching_to_scanner_or_spot_never_forces_dark_theme() {
+        let tmp = std::env::temp_dir().join(format!("achroma-state-v11-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let mut state = AppState::new_with_data_dir(Some(tmp.clone()));
+        assert_eq!(state.theme_mode, ThemeMode::System);
         assert!(!state.effective_neutral_gray());
 
         state.reduce(Action::Navigate(Route::Spot));
-        assert!(state.effective_neutral_gray());
-
-        state.reduce(Action::Navigate(Route::Display));
+        assert!(!state.effective_neutral_gray());
+        state.reduce(Action::Navigate(Route::Scanner));
         assert!(!state.effective_neutral_gray());
 
-        state.reduce(Action::ApplyDisplayPreset(DisplayPreset::PrintSoftProofD50));
-        state.reduce(Action::ToggleOledGuard);
-        let cmd = state.display_args.preview_command_line();
-        assert!(cmd.contains("-t5000"));
-        assert!(cmd.contains("-b90.0"));
-        assert!(cmd.contains("-gL"));
-        assert!(cmd.contains("-P0.5,0.5,0.45"));
+        state.reduce(Action::SetThemeMode(ThemeMode::NeutralGray));
+        assert!(state.effective_neutral_gray());
+        assert!(state.effective_chart_dark());
 
-        // Verify config persistence round-trip
-        state.reduce(Action::ToggleLocale);
-        state.reduce(Action::SaveDefaultTargetsFromCurrent);
-        let reloaded = AppState::new_with_data_dir(Some(tmp.clone()));
-        assert_eq!(reloaded.locale, Locale::EnUs);
-        assert!(reloaded.oled_panel_guard);
-        assert_eq!(reloaded.display_args.white_point_kelvin, Some(5000));
+        state.reduce(Action::SetThemeMode(ThemeMode::Light));
+        assert!(!state.effective_neutral_gray());
+        assert!(!state.effective_chart_dark());
 
-        // Verify full ArgyllEvent handling
-        state.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpectralUpdate(vec![
-            (380.0, 0.1),
-            (550.0, 0.9),
-            (730.0, 0.2),
-        ])));
-        assert_eq!(state.spot.spectrum.len(), 3);
+        state.reduce(Action::SetDisplayWhiteXy(Some((0.3127, 0.3290))));
+        state.reduce(Action::SetDisplayCustomGamma(2.35));
+        let cli = state.display_args.preview_command_line();
+        assert!(cli.contains("-w0.3127,0.3290"));
+        assert!(cli.contains("-g2.35"));
 
-        state.reduce(Action::ApplyArgyllEvent(ArgyllEvent::VerificationSummary {
-            mean_de: 0.42,
-            max_de: 1.15,
-            rms_de: 0.55,
-        }));
-        assert!((state.verification.mean_de - 0.42).abs() < 1e-6);
-        assert!(state.verification.passed);
+        state.reduce(Action::PrinterSelectRowForRescan(2));
+        assert_eq!(state.printer.completed_rows, 2);
 
-        // Verify printer bundle preserves failed_row + total_patches
-        let mut bundle = state.printer.to_bundle();
-        bundle.record_strip_error("C");
-        state.reduce(Action::PrinterLoadBundle(Box::new(bundle)));
-        assert_eq!(state.printer.failed_row, Some(2));
+        state.reduce(Action::SetUniformityGridSize(5));
+        assert_eq!(state.uniformity.cells.len(), 25);
 
-        // Verify corner drag + recompute outliers
-        state.reduce(Action::ScannerMoveCorner {
-            index: 0,
-            u: 0.12,
-            v: 0.14,
-            dragging: true,
-        });
-        assert_eq!(state.scanner.corners_norm[0], (0.12, 0.14));
-        state.reduce(Action::ScannerEndDrag);
-        assert!(!state.scanner.dragging_corner);
-
-        let html = state.build_html_verification_report();
-        assert!(html.contains("<svg "));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

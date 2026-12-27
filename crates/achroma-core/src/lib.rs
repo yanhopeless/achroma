@@ -5,7 +5,7 @@ pub mod state;
 
 pub use i18n::{Locale, Localizer};
 pub use state::{
-    Action, AppState, DisplayPreset, ProfileInspectorState, Route, ScannerCanvasState, SettingsTab,
-    ShellOverride, WaylandPatchUiState, WirelessPatchUiState, parse_quality, parse_tone_curve,
-    quality_to_str, tone_curve_to_str,
+    Action, AppState, AutoCalStage, DisplayPreset, ProfileInspectorState, Route,
+    ScannerCanvasState, SettingsTab, ShellOverride, ThemeMode, WaylandPatchUiState,
+    WirelessPatchUiState, parse_quality, parse_tone_curve, quality_to_str, tone_curve_to_str,
 };

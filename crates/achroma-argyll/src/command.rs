@@ -3,12 +3,13 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ToneCurveTarget {
     Gamma22,
     Srgb,
     LStar,
     Bt1886,
+    CustomGamma(f32),
     Native,
 }
 
@@ -25,6 +26,8 @@ pub struct DisplayCalArgs {
     pub mode_flag: Option<char>,
     pub ccss_path: Option<PathBuf>,
     pub white_point_kelvin: Option<u32>,
+    /// Optional explicit CIE 1931 (x, y) white point (`-w x,y`), overrides Kelvin when set.
+    pub white_point_xy: Option<(f64, f64)>,
     pub white_level_nits: Option<f32>,
     pub tone_curve: ToneCurveTarget,
     pub quality: CalQuality,
@@ -41,6 +44,7 @@ impl Default for DisplayCalArgs {
             mode_flag: Some('l'),
             ccss_path: None,
             white_point_kelvin: Some(6500),
+            white_point_xy: None,
             white_level_nits: Some(120.0),
             tone_curve: ToneCurveTarget::Gamma22,
             quality: CalQuality::Medium,
@@ -67,7 +71,9 @@ impl DisplayCalArgs {
             args.push("-X".to_owned());
             args.push(ccss.display().to_string());
         }
-        if let Some(k) = self.white_point_kelvin {
+        if let Some((wx, wy)) = self.white_point_xy {
+            args.push(format!("-w{wx:.4},{wy:.4}"));
+        } else if let Some(k) = self.white_point_kelvin {
             args.push(format!("-t{k}"));
         }
         if let Some(nits) = self.white_level_nits {
@@ -78,6 +84,7 @@ impl DisplayCalArgs {
             ToneCurveTarget::Srgb => args.push("-gs".to_owned()),
             ToneCurveTarget::LStar => args.push("-gL".to_owned()),
             ToneCurveTarget::Bt1886 => args.push("-G2.4".to_owned()),
+            ToneCurveTarget::CustomGamma(g) => args.push(format!("-g{:.2}", g.clamp(1.0, 3.6))),
             ToneCurveTarget::Native => {}
         }
         args.push(match self.quality {
@@ -346,6 +353,35 @@ impl ScanInArgs {
         args.push(self.ref_path.display().to_string());
         args.push(self.output_ti3.display().to_string());
         args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColLinkArgs {
+    pub src_profile: PathBuf,
+    pub dst_profile: PathBuf,
+    pub intent_flag: String,
+    pub grid_size: u8,
+    pub output_cube: PathBuf,
+}
+
+impl ColLinkArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        vec![
+            "collink".to_owned(),
+            "-v".to_owned(),
+            "-3".to_owned(),
+            "c".to_owned(),
+            format!("-r{}", self.grid_size.clamp(17, 65)),
+            self.intent_flag.clone(),
+            self.src_profile.display().to_string(),
+            self.dst_profile.display().to_string(),
+            self.output_cube.display().to_string(),
+        ]
     }
 
     pub fn preview_command_line(&self) -> String {
