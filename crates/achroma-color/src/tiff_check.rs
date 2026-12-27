@@ -1,4 +1,4 @@
-//! Pre-flight image quality checks for 16-bit scanner / camera target captures.
+//! Pre-flight image quality checks & 16-bit RGB decoding with mipmap pyramid for scanner targets.
 
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -39,13 +39,74 @@ impl ScannerImageAudit {
     }
 }
 
-/// Inspects a TIFF scan for bit depth, unexpected embedded ICC tag (34675), and clipping.
-pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditError> {
+/// Decoded 16-bit RGB image with a precomputed 1/4-resolution mip level for instant interactive zoom/pan.
+#[derive(Debug, Clone)]
+pub struct Decoded16BitImage {
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgb16: Vec<u16>,
+    pub mip_width: u32,
+    pub mip_height: u32,
+    pub mip_rgb16: Vec<u16>,
+    pub audit: ScannerImageAudit,
+}
+
+impl Decoded16BitImage {
+    pub fn from_rgb16(
+        label: String,
+        width: u32,
+        height: u32,
+        rgb16: Vec<u16>,
+        audit: ScannerImageAudit,
+    ) -> Self {
+        let (mip_w, mip_h, mip_rgb16) = build_quarter_mip(&rgb16, width, height);
+        Self {
+            label,
+            width,
+            height,
+            rgb16,
+            mip_width: mip_w,
+            mip_height: mip_h,
+            mip_rgb16,
+            audit,
+        }
+    }
+}
+
+fn build_quarter_mip(src: &[u16], w: u32, h: u32) -> (u32, u32, Vec<u16>) {
+    if w <= 640 && h <= 640 {
+        return (w, h, src.to_vec());
+    }
+    let mw = (w / 4).max(1);
+    let mh = (h / 4).max(1);
+    let mut out = vec![0_u16; (mw as usize) * (mh as usize) * 3];
+    for my in 0..mh {
+        let sy = (my * 4).min(h - 1);
+        for mx in 0..mw {
+            let sx = (mx * 4).min(w - 1);
+            let s_idx = ((sy as usize) * (w as usize) + (sx as usize)) * 3;
+            let d_idx = ((my as usize) * (mw as usize) + (mx as usize)) * 3;
+            if s_idx + 2 < src.len() {
+                out[d_idx] = src[s_idx];
+                out[d_idx + 1] = src[s_idx + 1];
+                out[d_idx + 2] = src[s_idx + 2];
+            }
+        }
+    }
+    (mw, mh, out)
+}
+
+/// Decodes a 16-bit or 8-bit RGB TIFF into normalized 16-bit RGB plus pre-flight audit.
+pub fn decode_16bit_tiff_bytes(
+    label: impl Into<String>,
+    bytes: &[u8],
+) -> Result<Decoded16BitImage, TiffAuditError> {
     let mut decoder = Decoder::new(Cursor::new(bytes))?;
     let (width, height) = decoder.dimensions()?;
     let has_embedded_icc = decoder.find_tag(Tag::Unknown(34675))?.is_some();
 
-    let (bits_per_sample, clipped, crushed) = match decoder.read_image()? {
+    let (bits_per_sample, rgb16, clipped, crushed) = match decoder.read_image()? {
         DecodingResult::U16(buf) => {
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
@@ -57,11 +118,12 @@ pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditErro
                     crushed += 1;
                 }
             }
-            (16, clipped, crushed)
+            (16_u8, buf, clipped, crushed)
         }
         DecodingResult::U8(buf) => {
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
+            let mut up = Vec::with_capacity(buf.len());
             for px in buf.as_chunks::<3>().0 {
                 if px[0] >= 254 && px[1] >= 254 && px[2] >= 254 {
                     clipped += 1;
@@ -69,13 +131,16 @@ pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditErro
                 if px[0] <= 1 && px[1] <= 1 && px[2] <= 1 {
                     crushed += 1;
                 }
+                up.push(u16::from(px[0]) * 257);
+                up.push(u16::from(px[1]) * 257);
+                up.push(u16::from(px[2]) * 257);
             }
-            (8, clipped, crushed)
+            (8_u8, up, clipped, crushed)
         }
         _ => return Err(TiffAuditError::UnsupportedLayout),
     };
 
-    Ok(ScannerImageAudit {
+    let audit = ScannerImageAudit {
         width,
         height,
         bits_per_sample,
@@ -83,7 +148,96 @@ pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditErro
         clipped_highlight_pixels: clipped,
         crushed_shadow_pixels: crushed,
         total_pixels: u64::from(width) * u64::from(height),
-    })
+    };
+    Ok(Decoded16BitImage::from_rgb16(
+        label.into(),
+        width,
+        height,
+        rgb16,
+        audit,
+    ))
+}
+
+/// Inspects a TIFF scan for bit depth, unexpected embedded ICC tag (34675), and clipping.
+pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditError> {
+    Ok(decode_16bit_tiff_bytes("scan.tif", bytes)?.audit)
+}
+
+/// Synthesizes a clean 16-bit IT8-like reference target in memory so the interactive
+/// viewport, 4-corner drag, and 2.5x loupe work immediately before a user opens a disk TIFF.
+pub fn synthesize_demo_target_16bit(width: u32, height: u32) -> Decoded16BitImage {
+    let w = width.max(240);
+    let h = height.max(160);
+    let mut rgb16 = vec![6200_u16; (w as usize) * (h as usize) * 3];
+
+    let cols = 12_u32;
+    let rows = 8_u32;
+    let margin_x = w / 16;
+    let margin_y = h / 14;
+    let inner_w = w - margin_x * 2;
+    let inner_h = h - margin_y * 2;
+    let cw = (inner_w / cols).max(4);
+    let ch = (inner_h / rows).max(4);
+
+    for r in 0..rows {
+        for c in 0..cols {
+            let (pr, pg, pb) = if r == rows - 1 {
+                // Bottom grayscale ramp (GS01..GS12)
+                let g = ((c * 58000) / cols.saturating_sub(1).max(1) + 4000) as u16;
+                (g, g, g)
+            } else {
+                let red = ((c * 52000) / cols.saturating_sub(1).max(1) + 7000) as u16;
+                let green = ((r * 48000) / rows.saturating_sub(1).max(1) + 8000) as u16;
+                let blue = ((((cols - 1 - c) + r) * 38000) / (cols + rows) + 9000) as u16;
+                (red, green, blue)
+            };
+
+            let x0 = margin_x + c * cw + 2;
+            let y0 = margin_y + r * ch + 2;
+            let x1 = (margin_x + (c + 1) * cw).saturating_sub(2).min(w);
+            let y1 = (margin_y + (r + 1) * ch).saturating_sub(2).min(h);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let idx = ((y as usize) * (w as usize) + (x as usize)) * 3;
+                    rgb16[idx] = pr;
+                    rgb16[idx + 1] = pg;
+                    rgb16[idx + 2] = pb;
+                }
+            }
+        }
+    }
+
+    // Draw high-contrast white fiducial crosshairs near the 4 target corners for loupe alignment
+    let corners = [
+        (margin_x, margin_y),
+        (w - margin_x, margin_y),
+        (w - margin_x, h - margin_y),
+        (margin_x, h - margin_y),
+    ];
+    for (cx, cy) in corners {
+        for d in -8_i32..=8 {
+            let x = (cx as i32 + d).clamp(0, w as i32 - 1) as u32;
+            let y = (cy as i32 + d).clamp(0, h as i32 - 1) as u32;
+            let idx_h = ((cy as usize) * (w as usize) + (x as usize)) * 3;
+            let idx_v = ((y as usize) * (w as usize) + (cx as usize)) * 3;
+            for idx in [idx_h, idx_v] {
+                rgb16[idx] = 61000;
+                rgb16[idx + 1] = 61000;
+                rgb16[idx + 2] = 61000;
+            }
+        }
+    }
+
+    let audit = ScannerImageAudit {
+        width: w,
+        height: h,
+        bits_per_sample: 16,
+        has_embedded_icc: false,
+        clipped_highlight_pixels: 0,
+        crushed_shadow_pixels: 0,
+        total_pixels: u64::from(w) * u64::from(h),
+    };
+    Decoded16BitImage::from_rgb16("Sample_IT8_16bit_Linear.tif".to_owned(), w, h, rgb16, audit)
 }
 
 #[cfg(test)]
@@ -93,7 +247,7 @@ mod tests {
     use tiff::encoder::colortype::RGB16;
 
     #[test]
-    fn audits_16bit_rgb_tiff_and_detects_clipping() {
+    fn audits_and_decodes_16bit_rgb_tiff_and_detects_clipping() {
         let mut raw = Vec::new();
         {
             let mut enc = TiffEncoder::new(Cursor::new(&mut raw)).unwrap();
@@ -106,12 +260,19 @@ mod tests {
             enc.write_image::<RGB16>(2, 2, &pixels).unwrap();
         }
 
-        let audit = audit_tiff_bytes(&raw).unwrap();
-        assert_eq!(audit.width, 2);
-        assert_eq!(audit.height, 2);
-        assert!(audit.is_16bit());
-        assert!(!audit.has_embedded_icc);
-        assert_eq!(audit.clipped_highlight_pixels, 1);
-        assert_eq!(audit.crushed_shadow_pixels, 1);
+        let decoded = decode_16bit_tiff_bytes("clip_test.tif", &raw).unwrap();
+        assert_eq!(decoded.width, 2);
+        assert_eq!(decoded.height, 2);
+        assert!(decoded.audit.is_16bit());
+        assert!(!decoded.audit.has_embedded_icc);
+        assert_eq!(decoded.audit.clipped_highlight_pixels, 1);
+        assert_eq!(decoded.audit.crushed_shadow_pixels, 1);
+    }
+
+    #[test]
+    fn synthesizes_demo_16bit_target() {
+        let img = synthesize_demo_target_16bit(720, 480);
+        assert_eq!(img.rgb16.len(), 720 * 480 * 3);
+        assert!(img.audit.is_16bit());
     }
 }

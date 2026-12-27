@@ -74,6 +74,25 @@ pub fn build_cie_plot(
     measured_primaries: Option<[Xy; 3]>,
     measured_white: Option<Xy>,
 ) -> DrawList {
+    build_cie_comparison_plot(
+        width,
+        height,
+        mode,
+        measured_primaries,
+        None,
+        measured_white,
+    )
+}
+
+/// Plots primary device gamut plus an optional second ICC profile overlay for side-by-side gamut diffing.
+pub fn build_cie_comparison_plot(
+    width: f32,
+    height: f32,
+    mode: CieViewMode,
+    primary_gamut: Option<[Xy; 3]>,
+    secondary_gamut: Option<[Xy; 3]>,
+    measured_white: Option<Xy>,
+) -> DrawList {
     let mut dl = DrawList::new(width, height);
     let pad = 16.0_f32;
     let plot_w = (width - pad * 2.0).max(1.0);
@@ -149,13 +168,23 @@ pub fn build_cie_plot(
         color: Rgba8::new(0x5E, 0x9E, 0xC9, 0xCC),
     });
 
-    // Measured device triangle
-    if let Some(primaries) = measured_primaries {
+    // Primary measured / selected ICC triangle
+    if let Some(primaries) = primary_gamut {
         dl.push(DrawOp::StrokePolyline {
             points: primaries.into_iter().map(map_xy).collect(),
             closed: true,
             width: 2.0,
             color: Rgba8::NEUTRAL_TEXT,
+        });
+    }
+
+    // Optional secondary comparison ICC triangle (amber highlight)
+    if let Some(compare) = secondary_gamut {
+        dl.push(DrawOp::StrokePolyline {
+            points: compare.into_iter().map(map_xy).collect(),
+            closed: true,
+            width: 1.8,
+            color: Rgba8::new(0xE0, 0xA8, 0x4E, 0xEE),
         });
     }
 

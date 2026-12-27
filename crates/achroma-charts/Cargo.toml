@@ -6,4 +6,5 @@ license.workspace = true
 
 [dependencies]
 achroma-color.workspace = true
+qrcode.workspace = true
 serde.workspace = true

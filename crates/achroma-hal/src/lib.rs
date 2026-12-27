@@ -1,5 +1,15 @@
-//! Platform hardware, EDID display enumeration, USB permission probes, ICC profile discovery,
+//! Platform hardware, EDID display enumeration, native Wayland `wp_color_manager_v1`
+//! color management & test patch window, USB permission probes, ICC profile discovery,
 //! and unmanaged printing bridges.
+
+pub mod wayland;
+
+pub use wayland::{
+    CompositorDeployOutcome, CompositorDeployPlan, WaylandCapabilities, WaylandCompositorKind,
+    WaylandOutputColorInfo, WaylandPatchConfig, WaylandPatchHandle, WaylandPatchStatus,
+    build_deploy_plan, deploy_icc_profile, detect_compositor_from_env, pack_xrgb8888,
+    pack_xrgb2101010, probe_wayland_capabilities,
+};
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -15,6 +25,7 @@ pub enum HostPlatform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayPipelineStatus {
     FullVcgtAndIcc,
+    WaylandColorManagementV1,
     WaylandCompositorIccOnly,
     MacOsXdrReferenceLocked,
     AndroidVerifyAndExportOnly,
@@ -53,7 +64,7 @@ pub struct PreFlightCheck {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlatformCapabilities {
     pub platform: HostPlatform,
     pub display_pipeline: DisplayPipelineStatus,
@@ -64,6 +75,7 @@ pub struct PlatformCapabilities {
     pub displays: Vec<DisplayDescriptor>,
     pub usb_instruments: Vec<DetectedUsbInstrument>,
     pub preflight_checks: Vec<PreFlightCheck>,
+    pub wayland: WaylandCapabilities,
 }
 
 /// Known USB vendor IDs for ArgyllCMS-supported colorimeters & spectrophotometers.
@@ -237,6 +249,7 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
                 detail: "WCS / ACM / Night Light probe ready; optional Tray VCGT guard enabled"
                     .into(),
             }],
+            wayland: WaylandCapabilities::default(),
         }
     }
 
@@ -265,6 +278,7 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
                 ok: true,
                 detail: "ColorSync native VCGT active; verify True Tone / Night Shift / XDR Reference Mode".into(),
             }],
+            wayland: WaylandCapabilities::default(),
         }
     }
 
@@ -290,15 +304,14 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
                 ok: true,
                 detail: "Android UsbManager OTG FD bridge via NshView host".into(),
             }],
+            wayland: WaylandCapabilities::default(),
         }
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
     {
-        let is_wayland = std::env::var("XDG_SESSION_TYPE")
-            .map(|v| v.eq_ignore_ascii_case("wayland"))
-            .unwrap_or(false)
-            || std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let wayland = probe_wayland_capabilities();
+        let is_wayland = wayland.active;
 
         let mut user_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
         user_dir.push(".local/share/icc");
@@ -309,12 +322,47 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
         ];
 
         let pipeline = if is_wayland {
-            DisplayPipelineStatus::WaylandCompositorIccOnly
+            if wayland.has_color_management_v1 {
+                DisplayPipelineStatus::WaylandColorManagementV1
+            } else {
+                DisplayPipelineStatus::WaylandCompositorIccOnly
+            }
         } else {
             DisplayPipelineStatus::FullVcgtAndIcc
         };
 
-        let mut displays = probe_linux_edid_displays();
+        let mut displays = if !wayland.outputs.is_empty() {
+            wayland
+                .outputs
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let model_name = if !o.description.is_empty() {
+                        o.description.clone()
+                    } else if !o.model.is_empty() {
+                        format!("{} {}", o.make, o.model).trim().to_owned()
+                    } else {
+                        o.connector.clone()
+                    };
+                    let active_icc = if o.has_icc_file {
+                        Some(format!(
+                            "Compositor ICC ({} B)",
+                            o.icc_size_bytes.unwrap_or(0)
+                        ))
+                    } else {
+                        o.primaries_named.clone()
+                    };
+                    DisplayDescriptor {
+                        index: (i + 1) as u8,
+                        connector: o.connector.clone(),
+                        model_name,
+                        active_icc,
+                    }
+                })
+                .collect()
+        } else {
+            probe_linux_edid_displays()
+        };
         if displays.is_empty() {
             displays.push(DisplayDescriptor {
                 index: 1,
@@ -324,6 +372,28 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
             });
         }
         let usb_instruments = probe_linux_usb_instruments();
+
+        let session_detail = if is_wayland {
+            if wayland.has_color_management_v1 {
+                format!(
+                    "Native Wayland ({}) · wp_color_manager_v1 v{} · {} · -dweb identity patch ready",
+                    wayland.compositor_label,
+                    wayland.color_management_version,
+                    if wayland.supports_10bit_shm {
+                        "10-bit XRGB2101010 SHM"
+                    } else {
+                        "8-bit XRGB8888 SHM"
+                    }
+                )
+            } else {
+                format!(
+                    "Native Wayland ({}) · compositor/colord ICC path · -dweb native patch window",
+                    wayland.compositor_label
+                )
+            }
+        } else {
+            "X11 / TTY session detected (full dispcal + dispwin VCGT path)".into()
+        };
 
         PlatformCapabilities {
             platform: HostPlatform::Linux,
@@ -336,13 +406,10 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
             usb_instruments,
             preflight_checks: vec![PreFlightCheck {
                 id: "linux-session".into(),
-                ok: !is_wayland,
-                detail: if is_wayland {
-                    "Wayland session detected (wp_color_management_v1 / colord ICC path)".into()
-                } else {
-                    "X11 / TTY session detected (full dispcal + dispwin VCGT path)".into()
-                },
+                ok: true,
+                detail: session_detail,
             }],
+            wayland,
         }
     }
 }

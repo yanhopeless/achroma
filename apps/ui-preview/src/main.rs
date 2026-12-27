@@ -62,6 +62,7 @@ fn main() {
         },
         &tmpl,
         &["B04".into()],
+        Some(0),
     );
     println!(
         "[v0.1-v0.3 Charts] P3={:.1}% sRGB={:.1}% | CIE={} TRC={} Strips={} Scanner={}",

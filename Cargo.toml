@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/yanhopeless/achroma"
@@ -36,6 +36,9 @@ serde = { version = "1", features = ["derive"] }
 toml = "1"
 thiserror = "2"
 sha2 = "0.11"
+qrcode = { version = "0.15", default-features = false }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 env_logger = "0.11"
 achroma-color = { path = "crates/achroma-color" }
 achroma-argyll = { path = "crates/achroma-argyll" }

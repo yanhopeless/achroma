@@ -13,54 +13,58 @@
     <img src="https://img.shields.io/github/v/release/yanhopeless/achroma?label=Release" alt="Release" />
   </a>
   <a href="https://github.com/yanhopeless/achroma/actions/workflows/ci.yml">
-    <img src="https://github.com/yanhopeless/achroma/actions/workflows/ci.yml/badge.svg" alt="CI" />
+    <img src="https://img.shields.io/github/actions/workflow/status/yanhopeless/achroma/ci.yml?branch=main&label=CI" alt="CI" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License: Apache-2.0" />
   </a>
 </p>
 
-面向 Windows、macOS、Linux 与 Android 的开源 **ArgyllCMS 3.0+** 图形客户端，基于 [longbridge/nsh](https://github.com/longbridge/nsh)（`--template rust`，无 QuickJS 运行时）以纯 Rust 实现，覆盖显示器、打印机、扫描仪校准与实时点测/光谱测量。
+面向 Windows、macOS、Linux（原生 Wayland / X11）与 Android 的开源 **ArgyllCMS 3.0+** 图形客户端。底层色彩科学、仪器驱动与原生 Wayland `wp_color_manager_v1` 协议栈全部以纯 Rust 实现，覆盖显示器、打印机、扫描仪校准与实时点测/光谱测量。
 
 ---
 
 ## 功能与平台能力矩阵
 
-| 功能模块 | Windows 10/11 | macOS 13+ | Linux (X11) | Linux (Wayland) | Android 10+ |
+| 功能模块 | Windows 10/11 | macOS 13+ | Linux (Wayland) | Linux (X11) | Android 10+ |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 显示器校准与验证（`dispcal`、`dispread`、`colprof`、`profcheck`） | 完整支持 | 完整支持（XDR 参考模式锁管线时仅验证） | 完整支持 | 支持验证与合成器 ICC 注册（`wp_color_management_v1` / `colord`）；底层 VCGT 校准需切换 X11 | 本机验证、LUT/ICC 导出、外接电视/监视器手持仪表、无线色块端 |
-| 配置安装与 VCGT 保持 | WCS + 可选单二进制托盘 VCGT 守护 | ColorSync 原生加载 | `colord` + `dispwin` | `colord` / 合成器 | SAF 导出 `.icc` / `.cube` |
+| 显示器校准与验证（`dispcal`、`dispread`、`colprof`、`profcheck`） | 完整支持 | 完整支持（XDR 参考模式锁管线时仅验证） | 原生 `wp_color_manager_v1` 协议探测、10-bit `XRGB2101010` / 8-bit 直通测试色块表面（`wp_color_management_surface_v1`）、Argyll `-dweb` 桥接 | 完整支持（`dispcal` + `dispwin`） | 本机验证、LUT/ICC 导出、外接电视/监视器手持仪表、无线色块端 |
+| 配置安装与 VCGT 保持 | WCS + 可选托盘 VCGT 守护 | ColorSync 原生加载 | 合成器原生部署：KWin（`kscreen-doctor`）、GNOME Mutter（`colormgr`）、Hyprland（`hyprctl`） | `colord` + `dispwin` | SAF 导出 `.icc` / `.cube` |
 | 打印机特性化（`targen`、`printtarg`、`chartread`、`colprof`） | 完整支持 | 完整支持 | 完整支持 | 完整支持 | 完整支持（USB OTG 直连分光光度计 + `.colproj` 互导） |
-| 扫描仪与翻拍特性化（`scanin`、`colprof`） | 完整支持 | 完整支持 | 完整支持 | 完整支持 | 完整支持（16-bit TIFF/DNG 导入 + 触控放大镜） |
+| 扫描仪与翻拍特性化（`scanin`、`colprof`） | 完整支持 | 完整支持 | 完整支持 | 完整支持 | 完整支持（16-bit TIFF 解码 + 四角标拖拽 + 2.5× 放大镜） |
 | 点测与光谱仪（`spotread`） | 完整支持 | 完整支持 | 完整支持 | 完整支持 | 完整支持（USB OTG 便携主机） |
 
 ## 界面与工程约定
 
-- **中性灰工作区**：进入测量、色卡对齐或硬件预调时强制切换无色偏中性灰界面（`#1C1C1C` / `#262626` / `#383838`），避免屏幕杂散光与视觉色适应干扰读数。
-- **等宽数字读数**：亮度（`cd/m²`）、色温（`K`）、`XYZ`、`Lab`、`ΔE2000` 与条带进度统一启用 `tabular-nums`，防止 5–20 Hz 刷新时数字左右跳动。
-- **四端原生外壳 + 单份共享视图**：窗口标题栏、导航层级、设置入口形态、对话框按钮左右序（Windows 确认在左，macOS/Linux/Android 取消在左）与 Design Tokens 按平台分叉；校准表单、图表与工作台维护一套响应式 Rust 代码。
-- **命令行透明与 PTY 直通兜底**：所有校准页实时展示对应 ArgyllCMS 命令行，并内置原始终端抽屉（支持直接发送 `Space`、`7`、`Esc` 等按键）应对仪器非预期提示。
+- **浏览态原生，测量态中性灰**：常规浏览跟随系统外观与原生材质；进入硬件预调 HUD、主动测量、扫描仪色卡对位或点测模式时自动切换严格无色偏中性暗灰（`#1C1C1C` / `#262626` / `#383838`），并支持随时手动锁定。
+- **等宽数字读数**：亮度（`cd/m²`）、色温（`K`）、`XYZ`、`Lab`、`ΔE2000` 与条带进度统一启用 `tabular-nums`，避免 5–20 Hz 实时刷新时数字跳动。
+- **原生 Wayland 色彩管线**：纯 Rust 直连 Wayland 协议套接字（零 XWayland 依赖），读取合成器各输出 `wp_color_management_output_v1` 实测色域与亮度，通过 `wp_color_management_surface_v1` 直通色块窗口输出 10-bit 校准信号，并对接 KWin / Mutter / Hyprland 写入 ICC。
+- **命令行透明与 PTY 直通兜底**：所有校准页实时展示对应 ArgyllCMS 命令行，并内置原始终端抽屉（直接发送 `Space`、`7`、`Esc` 等按键）应对仪器非预期提示。
 
 ## 工程结构
 
 ```text
 achroma/
 ├── crates/
-│   ├── achroma-color/     # CIEDE2000、多边形色域覆盖计算、3x3 CCMX 最小二乘求解、CGATS、moxcms ICC + vcgt/MHC2、16-bit TIFF 体检
-│   ├── achroma-argyll/    # Argyll 3.0+ 探测、3.5.x SHA-256 清单、全命令构建器、portable-pty 驱动、四类仪器 Mock PTY 夹具
-│   ├── achroma-session/   # .colproj 透明 ZIP/目录归档与无 ICC 16-bit 色表 TIFF 导出
-│   ├── achroma-charts/    # 与框架解耦的 CIE / TRC / SPD / 条带 / ΔE / IT8 DrawList 与 16-bit 离屏视口/放大镜
-│   ├── achroma-hal/       # EDID 显示器识别、sysfs USB 权限探针、WCS/ColorSync/Wayland/colord 与系统 ICC 扫描
-│   ├── achroma-net/       # 纯 Rust 局域网无线色块 HTTP/JSON 服务（支持 OLED 窗口比例）
+│   ├── achroma-color/     # CIEDE2000、多边形色域覆盖、3x3 CCMX 求解、CGATS、moxcms ICC + vcgt/MHC2、16-bit TIFF 解码与 Mip 金字塔
+│   ├── achroma-argyll/    # Argyll 3.0+ 探测、3.5.x SHA-256 清单、全命令构建器（含 Wayland -dweb）、portable-pty 驱动、Mock 夹具
+│   ├── achroma-session/   # .colproj ZIP 归档、无 ICC 16-bit 色表 TIFF、EDID 校准历史账本、CSV 与离线 HTML 验证报告
+│   ├── achroma-charts/    # 框架无关 CIE（含双 ICC 叠加）/ TRC / SPD / 条带 / ΔE / 历史趋势 / IT8 DrawList 与 QR SVG
+│   ├── achroma-hal/       # 纯 Rust Wayland wp_color_manager_v1 + 10-bit SHM 色块表面、合成器 ICC 部署、EDID 与 USB 权限探针
+│   ├── achroma-net/       # 纯 Rust 局域网无线色块 HTTP/JSON 服务（LAN IPv4 自动发现 + OLED 窗口比例）
 │   ├── achroma-core/      # 单向状态机与 Mozilla Fluent (.ftl) 中英双语引擎
-│   └── achroma-ui/        # 四平台原生外壳、ApplicationMenu、Tray VCGT 守护与单份共享视图
+│   └── achroma-ui/        # v0.2.0 四端 NSH 界面层（v0.3.0+ 起逐步切换为四端系统真原生外壳）
 ├── apps/
-│   ├── ui-preview/        # 无头 16-bit 视口/图表/PTY/无线色块压测入口
-│   └── android/           # 极薄 Android 宿主（NshView + UsbManager FD + SAF + 前台服务）
+│   ├── ui-preview/        # 无头 16-bit 视口/图表/PTY/无线色块性能压测入口
+│   └── android/           # 极薄 Android 宿主（UsbManager FD + SAF + 前台服务）
 ├── locales/               # zh-CN 与 en-US Fluent 文案包
-├── assets/rules/          # Linux 参考 udev 规则（55-Argyll.rules）
+├── assets/
+│   ├── icons/             # 主 Logo SVG、托盘单色模板、多尺寸 PNG 与 Android 自适应图标 XML
+│   ├── packaging/         # Linux .desktop（StartupWMClass=dev.achroma.app）与 macOS Info.plist
+│   └── rules/             # Linux 参考 udev 规则（55-Argyll.rules）
 └── docs/
     ├── design-spec.md           # 完整跨平台 UI/UX 与技术规格书
+    ├── roadmap-v0.2-v0.4.md     # 四端真原生系统外壳演进路线图（Libadwaita / SwiftUI / WinUI 3 / Compose M3）
     └── android-argyll-patch.md  # 独立 AGPL-3.0 Android ArgyllCMS usbio.c FD 隔离构建说明
 ```
 
@@ -78,15 +82,7 @@ cargo test --workspace
 cargo run --release -p achroma-ui-preview
 ```
 
-### 3. 运行无头 NSH UI 交互测试
-
-需已安装 [nsh](https://nsh.dev) CLI（`0.10.1`）：
-
-```sh
-nsh test
-```
-
-### 4. 构建并运行原生桌面程序
+### 3. 构建并运行原生桌面程序
 
 Ubuntu / Debian 需先安装 GTK4 开发头：
 
@@ -94,12 +90,10 @@ Ubuntu / Debian 需先安装 GTK4 开发头：
 sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
 ```
 
-在 Linux、macOS 或 Windows 上运行：
+在 Linux（原生 Wayland / X11）、macOS 或 Windows 上运行：
 
 ```sh
 cargo run --bin achroma --features desktop-host
-# 或使用 NSH CLI：
-nsh run
 ```
 
 ## 开源协议与 ArgyllCMS 隔离说明

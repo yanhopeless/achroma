@@ -1,11 +1,17 @@
-//! ICC v2/v4 inspection using `moxcms` plus raw binary tag extraction for `vcgt` and `MHC2`.
+//! ICC v2/v4 inspection using `moxcms` plus raw binary tag extraction for `vcgt` and `MHC2`,
+//! real RGB chromaticity primaries, white point CCT, gamut coverage, and sampled TRC curves.
 
-use moxcms::{ColorProfile, DataColorSpace, ProfileClass};
+use crate::cie::{Xy, Xyz, correlated_color_temp};
+use crate::gamut::{GamutMetrics, compute_gamut_metrics};
+use moxcms::{ColorProfile, DataColorSpace, ProfileClass, ToneReprCurve};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum IccError {
+    #[error("I/O error reading ICC file: {0}")]
+    Io(#[from] std::io::Error),
     #[error("ICC profile header truncated (need at least 132 bytes)")]
     Truncated,
     #[error("moxcms failed to parse ICC profile: {0}")]
@@ -28,16 +34,53 @@ pub enum VcgtCurve {
     },
 }
 
+impl VcgtCurve {
+    /// Samples the VCGT curve into 3 channels of `samples` points for 1D TRC plotting.
+    pub fn sample_channels(&self, samples: usize) -> [Vec<f32>; 3] {
+        let n = samples.max(2);
+        match self {
+            Self::Table { red, green, blue } => [
+                resample_vec(red, n),
+                resample_vec(green, n),
+                resample_vec(blue, n),
+            ],
+            Self::Formula { gamma, min, max } => {
+                let eval = |ch: usize| -> Vec<f32> {
+                    (0..n)
+                        .map(|i| {
+                            let x = i as f32 / (n - 1) as f32;
+                            (min[ch] + (max[ch] - min[ch]) * x.powf(gamma[ch].max(0.1)))
+                                .clamp(0.0, 1.0)
+                        })
+                        .collect()
+                };
+                [eval(0), eval(1), eval(2)]
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IccSummary {
     pub description: String,
     pub profile_class: String,
     pub color_space: String,
+    pub file_size_bytes: usize,
     pub has_vcgt: bool,
     pub has_mhc2: bool,
     pub has_embedded_target: bool,
+    pub primaries_xy: Option<[Xy; 3]>,
+    pub white_point_xy: Option<Xy>,
+    pub cct_kelvin: Option<f64>,
+    pub gamut: Option<GamutMetrics>,
+    pub trc_curves: Option<[Vec<f32>; 3]>,
     pub tag_signatures: Vec<String>,
     pub vcgt: Option<VcgtCurve>,
+}
+
+pub fn inspect_icc_file(path: &Path) -> Result<IccSummary, IccError> {
+    let bytes = std::fs::read(path)?;
+    inspect_icc_bytes(&bytes)
 }
 
 pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
@@ -59,22 +102,136 @@ pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
         .find(|t| t.signature == "vcgt")
         .and_then(|t| parse_vcgt_tag(bytes, t.offset, t.size));
 
-    let description = profile
-        .description
-        .as_ref()
-        .map(|d| format!("{d:?}"))
-        .unwrap_or_else(|| "Unnamed Profile".to_owned());
+    let description = extract_profile_description(&profile);
+
+    // Extract RGB primaries chromaticity when colorants are populated (non-zero matrix profiles)
+    let r_xy = Xyz {
+        x: profile.red_colorant.x,
+        y: profile.red_colorant.y,
+        z: profile.red_colorant.z,
+    }
+    .to_xy();
+    let g_xy = Xyz {
+        x: profile.green_colorant.x,
+        y: profile.green_colorant.y,
+        z: profile.green_colorant.z,
+    }
+    .to_xy();
+    let b_xy = Xyz {
+        x: profile.blue_colorant.x,
+        y: profile.blue_colorant.y,
+        z: profile.blue_colorant.z,
+    }
+    .to_xy();
+
+    let primaries_xy = match (r_xy, g_xy, b_xy) {
+        (Some(r), Some(g), Some(b))
+            if r.x > 0.01 && g.y > 0.01 && b.y > 0.001 && (r.x - b.x).abs() > 0.05 =>
+        {
+            Some([r, g, b])
+        }
+        _ => None,
+    };
+
+    let wp_src = profile.media_white_point.unwrap_or(profile.white_point);
+    let white_point_xy = Xyz {
+        x: wp_src.x,
+        y: wp_src.y,
+        z: wp_src.z,
+    }
+    .to_xy();
+    let cct_kelvin = white_point_xy.map(correlated_color_temp);
+    let gamut = primaries_xy.as_ref().map(|p| compute_gamut_metrics(p));
+
+    let trc_curves = if let Some(v) = &vcgt {
+        Some(v.sample_channels(64))
+    } else if let (Some(rt), Some(gt), Some(bt)) =
+        (&profile.red_trc, &profile.green_trc, &profile.blue_trc)
+    {
+        Some([sample_trc(rt, 64), sample_trc(gt, 64), sample_trc(bt, 64)])
+    } else {
+        None
+    };
 
     Ok(IccSummary {
         description,
         profile_class: format_profile_class(profile.profile_class),
         color_space: format_color_space(profile.color_space),
+        file_size_bytes: bytes.len(),
         has_vcgt: vcgt.is_some() || tags.iter().any(|t| t.signature == "vcgt"),
         has_mhc2,
         has_embedded_target,
+        primaries_xy,
+        white_point_xy,
+        cct_kelvin,
+        gamut,
+        trc_curves,
         tag_signatures,
         vcgt,
     })
+}
+
+fn extract_profile_description(profile: &ColorProfile) -> String {
+    match &profile.description {
+        Some(moxcms::ProfileText::PlainString(s)) => s.trim().to_owned(),
+        Some(moxcms::ProfileText::Localizable(items)) => items
+            .first()
+            .map(|l| l.value.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unnamed Profile".to_owned()),
+        Some(moxcms::ProfileText::Description(d)) => {
+            if !d.ascii_string.trim().is_empty() {
+                d.ascii_string.trim().to_owned()
+            } else {
+                d.unicode_string.trim().to_owned()
+            }
+        }
+        None => "Unnamed Profile".to_owned(),
+    }
+}
+
+fn sample_trc(trc: &ToneReprCurve, samples: usize) -> Vec<f32> {
+    let n = samples.max(2);
+    match trc {
+        ToneReprCurve::Lut(table) if table.len() >= 2 => {
+            let norm: Vec<f32> = table.iter().map(|&v| f32::from(v) / 65535.0).collect();
+            resample_vec(&norm, n)
+        }
+        ToneReprCurve::Lut(table) if table.len() == 1 => {
+            let gamma = f32::from(table[0]) / 256.0;
+            (0..n)
+                .map(|i| (i as f32 / (n - 1) as f32).powf(gamma.max(0.1)))
+                .collect()
+        }
+        ToneReprCurve::Parametric(params) if !params.is_empty() => {
+            let g = params[0].max(0.1);
+            (0..n)
+                .map(|i| (i as f32 / (n - 1) as f32).powf(g))
+                .collect()
+        }
+        _ => (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+    }
+}
+
+fn resample_vec(src: &[f32], target_len: usize) -> Vec<f32> {
+    if src.is_empty() {
+        return (0..target_len)
+            .map(|i| i as f32 / target_len.saturating_sub(1).max(1) as f32)
+            .collect();
+    }
+    if src.len() == 1 {
+        return vec![src[0]; target_len];
+    }
+    let max_idx = (src.len() - 1) as f32;
+    (0..target_len)
+        .map(|i| {
+            let pos = (i as f32 / target_len.saturating_sub(1).max(1) as f32) * max_idx;
+            let lo = (pos.floor() as usize).min(src.len() - 1);
+            let hi = (lo + 1).min(src.len() - 1);
+            let frac = pos - lo as f32;
+            src[lo] * (1.0 - frac) + src[hi] * frac
+        })
+        .collect()
 }
 
 struct RawTagEntry {
@@ -199,12 +356,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_moxcms_generated_srgb_and_vcgt_helper() {
+    fn parses_moxcms_generated_srgb_p3_and_vcgt_helper() {
         let srgb = ColorProfile::new_srgb();
         let encoded = srgb.encode().unwrap();
         let summary = inspect_icc_bytes(&encoded).unwrap();
         assert_eq!(summary.profile_class, "Display");
         assert_eq!(summary.color_space, "Rgb");
+        assert!(summary.primaries_xy.is_some());
+        assert!(summary.gamut.is_some());
+        assert!(summary.trc_curves.is_some());
         assert!(!summary.has_vcgt);
         assert!(!summary.tag_signatures.is_empty());
 
@@ -229,5 +389,7 @@ mod tests {
                 blue: vec![0.0, 1.0],
             }
         );
+        let sampled = parsed.sample_channels(16);
+        assert_eq!(sampled[0].len(), 16);
     }
 }

@@ -169,11 +169,11 @@ jobs:
           - **Checksums**: Verify archives with \`SHA256SUMS.txt\`.
 
           ### Included in ${TAG} / 本版包含内容
-          - **Display**: Calibration presets (sRGB / Display P3 / D50 Soft-Proof / Native), OLED ABL guard, live ArgyllCMS CLI preview, CIE 1931 xy & CIE 1976 u'v' gamut coverage, 1D VCGT/TRC curve, ΔE2000 verification heatmap, neutral-gray hardware tuning HUD, and raw PTY terminal drawer.
-          - **Printer**: Resumable \`.colproj\` transparent ZIP/directory archives, sheet layout calculator, untagged 16-bit RGB chart TIFF encoder, and \`chartread -r\` strip scan workbench.
-          - **Scanner & Camera**: 16-bit linear TIFF pre-flight audit, IT8.7/2, IT8.7/1 & ColorChecker 24/SG \`.cht\` sampling box overlay, and dust/variance outlier detection.
-          - **Spot & Spectral**: Live XYZ / Lab / CCT / SPD meter with ΔE2000 reference comparison.
-          - **Core & Integration**: Pure-Rust \`moxcms\` ICC + \`vcgt\`/\`MHC2\` parser, 3x3 CCMX solver, EDID & Linux sysfs USB permission probes, pure-Rust LAN wireless patch server, native \`ApplicationMenu\`, and \`Tray\` VCGT guard.
+          - **Native Wayland Color Management**: Pure-Rust \`wp_color_manager_v1\` live compositor & output colorimetry probe, native 10-bit \`XRGB2101010\` / 8-bit SHM identity-passthrough calibration patch window (\`wp_color_management_surface_v1\`), ArgyllCMS \`-dweb\` bridge, and native compositor ICC deployment for KDE KWin (\`kscreen-doctor\`), GNOME Mutter (\`colormgr\`), and Hyprland (\`hyprctl\`).
+          - **4-Platform Native Shells & Appearance**: Distinct Windows Fluent 2, macOS Apple HIG, Linux Libadwaita, and Android Material 3 layouts with OS-native backdrops, platform-matched SVG icon families, and automatic switch from system-native browsing to zero-chroma neutral gray during measurement.
+          - **Interactive 16-bit Scanner Workbench**: Full 16-bit TIFF decode with 1/4-res mip pyramid, draggable 4-corner fiducials, scroll zoom, and live 2.5× magnifier loupe.
+          - **Real ICC Inspector & Dual-ICC Comparator**: Live \`moxcms\` primaries, CCT, gamut coverage, VCGT/TRC curves, and dual-profile CIE overlay.
+          - **History Ledger, HTML/CSV Reports & Wireless QR Patch Server**: EDID-keyed calibration history trend chart, single-file offline HTML verification report, and live LAN wireless patch generator with pure-Rust QR pairing.
 
           > **Note / 注意**: Achroma is licensed under **Apache-2.0** and drives external official **ArgyllCMS 3.0+** binaries (not bundled). Install ArgyllCMS 3.5+ on \`PATH\` or place its \`bin/\` directory under Achroma's managed runtime folder.
           EOF

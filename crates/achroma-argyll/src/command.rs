@@ -105,16 +105,18 @@ pub struct DispReadArgs {
     pub display_index: u8,
     pub mode_flag: Option<char>,
     pub cal_file: Option<PathBuf>,
+    pub web_port: Option<u16>,
     pub ti1_stem: String,
 }
 
 impl DispReadArgs {
     pub fn to_argv(&self) -> Vec<String> {
-        let mut args = vec![
-            "dispread".to_owned(),
-            "-v".to_owned(),
-            format!("-d{}", self.display_index),
-        ];
+        let mut args = vec!["dispread".to_owned(), "-v".to_owned()];
+        if let Some(port) = self.web_port {
+            args.push(format!("-dweb:{port}"));
+        } else {
+            args.push(format!("-d{}", self.display_index));
+        }
         if let Some(m) = self.mode_flag {
             args.push(format!("-y{m}"));
         }

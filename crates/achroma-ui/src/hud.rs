@@ -1,10 +1,13 @@
-//! Multi-window root (`main`, floating/secondary-display `tuning-hud`, macOS `settings`),
-//! desktop native `ApplicationMenu` (`mod+,`), and `Tray` VCGT guard integration.
+//! Multi-window root (`main`, neutral-gray `tuning-hud`, standalone macOS `settings`),
+//! live `WirelessPatchServer` handle, native `ApplicationMenu`, and `Tray` VCGT guard.
 
-use crate::shells::render_platform_shell;
+use crate::shells::{RuntimeHandles, render_platform_shell};
 use crate::tokens::{PlatformKind, PlatformTokens};
-use crate::views::{action_button, render_settings_view};
+use crate::views::render_settings_view;
+use crate::widgets::action_button;
 use achroma_core::{Action, AppState, Localizer, Route};
+use achroma_hal::WaylandPatchHandle;
+use achroma_net::WirelessPatchServer;
 use fluent_bundle::FluentValue;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{
@@ -14,12 +17,16 @@ use nsh_core::prelude::*;
 
 pub fn render_achroma_root() -> impl IntoElement {
     let state = signal(AppState::default());
+    let handles = RuntimeHandles {
+        wireless: stored::<Option<WirelessPatchServer>>(None),
+        wayland_patch: stored::<Option<WaylandPatchHandle>>(None),
+    };
 
     // Register native desktop Application Menu & optional System Tray VCGT Guard.
     effect(move || {
         let s = state.get();
         let loc = Localizer::new(s.locale);
-        let macos_settings = PlatformKind::from_nsh_os(os()) == PlatformKind::MacOsHig;
+        let platform = PlatformKind::resolve(s.shell_override, os(), horizontal_size_class());
 
         set_application_menu(Some(vec![
             MenuItem::submenu(
@@ -27,10 +34,14 @@ pub fn render_achroma_root() -> impl IntoElement {
                 [
                     MenuItem::new(loc.text("settings-title"))
                         .shortcut("mod+,")
-                        .on_select(move || {
-                            if macos_settings {
+                        .on_select(move || match platform {
+                            PlatformKind::MacOsHig => {
                                 state.update(|st| st.reduce(Action::SetSettingsWindowOpen(true)));
-                            } else {
+                            }
+                            PlatformKind::LinuxLibadwaita => {
+                                state.update(|st| st.reduce(Action::SetLinuxPrefsModalOpen(true)));
+                            }
+                            _ => {
                                 state.update(|st| st.reduce(Action::Navigate(Route::Settings)));
                             }
                         }),
@@ -38,7 +49,7 @@ pub fn render_achroma_root() -> impl IntoElement {
                     MenuItem::new(loc.text("mode-neutral-gray"))
                         .shortcut("mod+shift+g")
                         .on_select(move || {
-                            state.update(|st| st.reduce(Action::ToggleNeutralGray));
+                            state.update(|st| st.reduce(Action::ToggleNeutralGrayLock));
                         }),
                 ],
             ),
@@ -54,6 +65,11 @@ pub fn render_achroma_root() -> impl IntoElement {
                         .shortcut("mod+`")
                         .on_select(move || {
                             state.update(|st| st.reduce(Action::ToggleTerminalDrawer));
+                        }),
+                    MenuItem::new(loc.text("shell-inspector-toggle"))
+                        .shortcut("alt+mod+i")
+                        .on_select(move || {
+                            state.update(|st| st.reduce(Action::ToggleMacOsInspector));
                         }),
                 ],
             ),
@@ -98,10 +114,11 @@ pub fn render_achroma_root() -> impl IntoElement {
         .attributes(attrs)
         .content(move || {
             view().flex_1().child(dynamic(move || {
-                let platform = PlatformKind::from_nsh_os(os());
                 let s = state.get();
-                let tokens = PlatformTokens::resolve(platform, dark(), s.neutral_gray_mode);
-                render_platform_shell(state, tokens)
+                let platform =
+                    PlatformKind::resolve(s.shell_override, os(), horizontal_size_class());
+                let tokens = PlatformTokens::resolve(platform, dark(), s.effective_neutral_gray());
+                render_platform_shell(state, handles, tokens)
             }))
         });
 
@@ -113,8 +130,10 @@ pub fn render_achroma_root() -> impl IntoElement {
             view().flex_1().child(dynamic(move || {
                 let s = state.get();
                 let loc = Localizer::new(s.locale);
-                // Tuning HUD strictly enforces neutral gray surfaces to avoid optical contamination.
-                let t = PlatformTokens::resolve(PlatformKind::from_nsh_os(os()), true, true);
+                let platform =
+                    PlatformKind::resolve(s.shell_override, os(), horizontal_size_class());
+                // Tuning HUD strictly enforces neutral gray surfaces to prevent optical contamination.
+                let t = PlatformTokens::resolve(platform, true, true);
                 let r = s.live_tuning;
                 let target_k = s.display_args.white_point_kelvin.unwrap_or(6500);
                 let hint = if r.delta_e <= 0.5 {
@@ -187,11 +206,9 @@ pub fn render_achroma_root() -> impl IntoElement {
             view().flex_1().child(dynamic(move || {
                 let s = state.get();
                 let loc = Localizer::new(s.locale);
-                let t = PlatformTokens::resolve(
-                    PlatformKind::from_nsh_os(os()),
-                    dark(),
-                    s.neutral_gray_mode,
-                );
+                let platform =
+                    PlatformKind::resolve(s.shell_override, os(), horizontal_size_class());
+                let t = PlatformTokens::resolve(platform, dark(), s.effective_neutral_gray());
                 view()
                     .flex_1()
                     .p_4()

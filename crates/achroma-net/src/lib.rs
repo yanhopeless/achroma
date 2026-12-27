@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -83,6 +83,16 @@ impl WirelessPatchServer {
         self.addr
     }
 
+    /// Best-effort LAN URL suitable for phone/TV QR scanning.
+    pub fn lan_url(&self) -> String {
+        let ip = if self.addr.ip().is_unspecified() {
+            detect_lan_ipv4().unwrap_or(self.addr.ip())
+        } else {
+            self.addr.ip()
+        };
+        format!("http://{ip}:{}/", self.addr.port())
+    }
+
     pub fn set_patch(&self, mut patch: PatchPayload) {
         if let Ok(mut guard) = self.current.lock() {
             patch.sequence = guard.sequence.saturating_add(1);
@@ -103,6 +113,14 @@ impl Drop for WirelessPatchServer {
             let _ = h.join();
         }
     }
+}
+
+/// Probes the host's primary non-loopback IPv4 address using an unconnected UDP route lookup.
+pub fn detect_lan_ipv4() -> Option<IpAddr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let ip = sock.local_addr().ok()?.ip();
+    if ip.is_loopback() { None } else { Some(ip) }
 }
 
 fn handle_client(mut stream: TcpStream, state: &Arc<Mutex<PatchPayload>>) -> std::io::Result<()> {

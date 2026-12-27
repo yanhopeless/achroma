@@ -1,5 +1,12 @@
-//! Resumable `.colproj` project bundles (transparent directory & single-file ZIP archive)
-//! plus untagged 16-bit RGB printer chart TIFF export (zero embedded ICC).
+//! Resumable `.colproj` project bundles (transparent directory & single-file ZIP archive),
+//! untagged 16-bit RGB printer chart TIFF export, local EDID calibration history,
+//! and self-contained HTML verification reports.
+
+pub mod history;
+pub mod report;
+
+pub use history::{CalibrationHistoryEntry, CalibrationHistoryLedger};
+pub use report::{HtmlReportInput, render_self_contained_html_report};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

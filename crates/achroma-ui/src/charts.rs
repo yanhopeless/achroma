@@ -1,6 +1,8 @@
-//! Bridges framework-independent `achroma-charts::DrawList` onto `nsh_core::Painter`.
+//! Bridges framework-independent `achroma-charts::DrawList` onto `nsh_core::Painter`
+//! and embeds pure-Rust QR SVGs.
 
-use achroma_charts::{DrawList, DrawOp, Rgba8};
+use achroma_charts::{DrawList, DrawOp, Rgba8, render_qr_svg};
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 fn to_nsh_rgba(c: Rgba8) -> Rgba {
@@ -56,7 +58,7 @@ pub fn draw_list_to_painter(list: &DrawList) -> Painter {
 }
 
 /// Renders a `DrawList` inside a fixed-size NSH `CanvasView`.
-pub fn chart_canvas(list: DrawList) -> impl IntoElement {
+pub fn chart_canvas(list: DrawList) -> CanvasView {
     let w = list.width;
     let h = list.height;
     let painter = draw_list_to_painter(&list);
@@ -65,4 +67,13 @@ pub fn chart_canvas(list: DrawList) -> impl IntoElement {
         .h(px(h))
         .rounded(px(6.0))
         .overflow_hidden()
+}
+
+/// Renders an inline pure-Rust QR code SVG suitable for scanning from phone/TV browsers.
+pub fn qr_code_view(url: &str, size_px: u32) -> impl IntoElement {
+    let markup = render_qr_svg(url, size_px, "#111111", "#FFFFFF");
+    svg(ImageSrc::svg_markup(&markup))
+        .w(px(size_px as f32))
+        .h(px(size_px as f32))
+        .rounded(px(6.0))
 }

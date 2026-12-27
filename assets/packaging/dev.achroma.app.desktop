@@ -9,4 +9,6 @@ Exec=achroma
 Icon=achroma
 Terminal=false
 Categories=Graphics;Photography;Utility;
+Keywords=Color;Calibration;ICC;ArgyllCMS;Wayland;Display;Printer;Scanner;
+StartupNotify=true
 StartupWMClass=dev.achroma.app

@@ -31,22 +31,17 @@ pub fn project_unit_to_quad(quad: CornerQuad, u: f32, v: f32) -> (f32, f32) {
     (top_x + (bot_x - top_x) * v, top_y + (bot_y - top_y) * v)
 }
 
-/// Builds the transparent top Canvas overlay drawing the 4 fiducial handles and `.cht` sampling boxes.
+/// Builds the transparent top Canvas overlay drawing the 4 fiducial handles and `.cht` sampling boxes
+/// directly over the 16-bit RGBA image surface (no opaque fill so pixels remain visible).
 pub fn build_scanner_overlay(
     width: f32,
     height: f32,
     quad: CornerQuad,
     template: &TargetTemplate,
     flagged_ids: &[String],
+    active_corner: Option<usize>,
 ) -> DrawList {
     let mut dl = DrawList::new(width, height);
-    dl.push(DrawOp::FillRect {
-        x: 0.0,
-        y: 0.0,
-        w: width,
-        h: height,
-        color: Rgba8::NEUTRAL_BG,
-    });
 
     // Outer target boundary
     dl.push(DrawOp::StrokePolyline {
@@ -57,7 +52,7 @@ pub fn build_scanner_overlay(
             quad.bottom_left,
         ],
         closed: true,
-        width: 1.5,
+        width: 1.6,
         color: Rgba8::NEUTRAL_TEXT,
     });
 
@@ -71,7 +66,7 @@ pub fn build_scanner_overlay(
         dl.push(DrawOp::StrokePolyline {
             points: vec![p0, p1, p2, p3],
             closed: true,
-            width: if flagged { 1.75 } else { 0.8 },
+            width: if flagged { 1.8 } else { 0.85 },
             color: if flagged {
                 Rgba8::RED_CH
             } else {
@@ -80,18 +75,30 @@ pub fn build_scanner_overlay(
         });
     }
 
-    // Four draggable corner fiducial handles
-    for (cx, cy) in [
+    // Four draggable corner fiducial handles (highlight active handle)
+    let handles = [
         quad.top_left,
         quad.top_right,
         quad.bottom_right,
         quad.bottom_left,
-    ] {
+    ];
+    for (idx, (cx, cy)) in handles.into_iter().enumerate() {
+        let is_active = active_corner == Some(idx);
         dl.push(DrawOp::FillCircle {
             cx,
             cy,
-            radius: 5.0,
-            color: Rgba8::BLUE_CH,
+            radius: if is_active { 8.0 } else { 6.0 },
+            color: if is_active {
+                Rgba8::new(0xE0, 0xA8, 0x4E, 0xFF)
+            } else {
+                Rgba8::BLUE_CH
+            },
+        });
+        dl.push(DrawOp::FillCircle {
+            cx,
+            cy,
+            radius: 2.2,
+            color: Rgba8::NEUTRAL_TEXT,
         });
     }
 
@@ -215,8 +222,8 @@ mod tests {
             bottom_left: (18.0, 216.0),
         };
         let tmpl = TargetTemplate::build(TargetKind::ColorChecker24, 0.8);
-        let dl = build_scanner_overlay(360.0, 240.0, q, &tmpl, &["A01".into()]);
-        // 1 bg + 1 outer border + 24 sampling boxes + 4 corner circles = 30 ops
-        assert_eq!(dl.ops.len(), 30);
+        let dl = build_scanner_overlay(360.0, 240.0, q, &tmpl, &["A01".into()], Some(0));
+        // 1 outer border + 24 sampling boxes + 8 corner circles (outer + center) = 33 ops
+        assert_eq!(dl.ops.len(), 33);
     }
 }

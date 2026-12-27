@@ -1,5 +1,5 @@
 //! Pure-Rust colorimetry, gamut coverage, CCMX solver, CGATS, ICC inspection,
-//! verification statistics, target `.cht` templates, and 16-bit TIFF auditing.
+//! verification statistics, target `.cht` templates, and 16-bit scanner TIFF decoding & pyramid.
 
 pub mod ccmx;
 pub mod cgats;
@@ -19,9 +19,12 @@ pub use gamut::{
     ADOBE_RGB_PRIMARIES, DISPLAY_P3_PRIMARIES, GamutMetrics, SRGB_PRIMARIES, compute_gamut_metrics,
     polygon_area,
 };
-pub use icc::{IccSummary, VcgtCurve, inspect_icc_bytes};
+pub use icc::{IccSummary, VcgtCurve, inspect_icc_bytes, inspect_icc_file};
 pub use target_cht::{PatchBox, TargetKind, TargetTemplate, detect_patch_outliers};
-pub use tiff_check::{ScannerImageAudit, audit_tiff_bytes};
+pub use tiff_check::{
+    Decoded16BitImage, ScannerImageAudit, audit_tiff_bytes, decode_16bit_tiff_bytes,
+    synthesize_demo_target_16bit,
+};
 pub use verify::{
     PatchVerification, VerificationReport, VerificationSample, evaluate_verification,
 };
