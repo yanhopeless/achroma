@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: Format & Clippy (Ubuntu)
+  rust-core:
+    name: Rust Core (Format, Clippy, Tests & Benchmark)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -26,25 +26,52 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy (workspace crates)
+      - name: Run Clippy across core workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-  build-and-test:
-    name: Build & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            artifact: achroma-linux-x86_64
-            bin_path: target/release/achroma
-          - os: windows-latest
-            artifact: achroma-windows-x86_64
-            bin_path: target/release/achroma.exe
-          - os: macos-latest
-            artifact: achroma-macos-arm64
-            bin_path: target/release/achroma
+      - name: Run all core & FFI unit tests
+        run: cargo test --workspace
+
+      - name: Run headless 16-bit viewport & chart benchmark
+        run: cargo run --release -p achroma-ui-preview
+
+  linux-adwaita:
+    name: Linux Native (GTK4 + Libadwaita + Wayland)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/linux-adwaita -> apps/linux-adwaita/target
+
+      - name: Install GTK4 & Libadwaita 1.5 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+
+      - name: Clippy & Release build (apps/linux-adwaita)
+        run: |
+          cargo clippy --manifest-path apps/linux-adwaita/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
+
+      - name: Upload Linux binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-linux-adwaita-x86_64
+          path: apps/linux-adwaita/target/release/achroma
+          retention-days: 14
+
+  macos-swiftui:
+    name: macOS Native (SwiftUI + AppKit)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -53,24 +80,109 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux GTK4 development headers
-        if: runner.os == 'Linux'
+      - name: Run core tests & build static libachroma_ffi.a
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+          cargo test --workspace
+          cargo build -p achroma-ffi --release
 
-      - name: Run workspace unit tests
-        run: cargo test --workspace
+      - name: Build SwiftUI native app
+        run: |
+          swift build --package-path apps/macos-swiftui -c release \
+            -Xlinker -L"${PWD}/target/release" \
+            -Xlinker -lachroma_ffi
 
-      - name: Run headless smoke benchmark
-        run: cargo run -p achroma-ui-preview
-
-      - name: Build native desktop binary (release)
-        run: cargo build --bin achroma --features desktop-host --release
-
-      - name: Upload native binary artifact
+      - name: Upload macOS binary
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.bin_path }}
+          name: achroma-macos-swiftui-arm64
+          path: apps/macos-swiftui/.build/release/Achroma
+          retention-days: 14
+
+  windows-winui3:
+    name: Windows Native (C# WinUI 3 + Mica)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run core tests & build achroma_ffi.dll
+        run: |
+          cargo test --workspace
+          cargo build -p achroma-ffi --release
+
+      - name: Publish WinUI 3 unpackaged self-contained app
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows-winui3/AchromaWinUI.csproj `
+            -c Release `
+            -f net8.0-windows10.0.19041.0 `
+            -r win-x64 `
+            --self-contained true `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -o dist/winui3
+          Copy-Item target\release\achroma_ffi.dll dist\winui3\achroma_ffi.dll -Force
+
+      - name: Upload Windows WinUI 3 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-windows-winui3-x86_64
+          path: dist/winui3
+          retention-days: 14
+
+  android-compose:
+    name: Android Native (Kotlin Compose Material 3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain + Android arm64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Cross-compile libachroma_ffi.so (arm64-v8a)
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          NDK_DIR="$(ls -d "${SDK_ROOT}/ndk/"* | sort -V | tail -n 1)"
+          TOOLCHAIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN}/aarch64-linux-android26-clang"
+          export CC_aarch64_linux_android="${TOOLCHAIN}/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="${TOOLCHAIN}/llvm-ar"
+          cargo build -p achroma-ffi --target aarch64-linux-android --release
+          mkdir -p apps/android-compose/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/libachroma_ffi.so \
+             apps/android-compose/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Build Android Compose Material 3 APK
+        run: gradle -p apps/android-compose assembleRelease
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-android-compose-arm64
+          path: apps/android-compose/app/build/outputs/apk/release/*.apk
           retention-days: 14

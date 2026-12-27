@@ -3,6 +3,7 @@
 
 pub mod command;
 pub mod discovery;
+pub mod installer;
 pub mod mock;
 pub mod parser;
 pub mod pty;
@@ -15,6 +16,9 @@ pub use command::{
     ToneCurveTarget,
 };
 pub use discovery::{default_managed_argyll_dir, discover_argyll, resolve_tool_path};
+pub use installer::{
+    InstallError, InstallReport, download_and_install_official_argyll, install_argyll_archive,
+};
 pub use parser::{
     ArgyllEvent, InstrumentFamily, InstrumentPrompt, PtyStreamParser, SpotReading, TuningReading,
 };

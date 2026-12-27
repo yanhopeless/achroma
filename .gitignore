@@ -1,4 +1,13 @@
 /target
+/apps/linux-adwaita/target
+/apps/macos-swiftui/.build
+/apps/windows-winui3/bin
+/apps/windows-winui3/obj
+/apps/android-compose/.gradle
+/apps/android-compose/build
+/apps/android-compose/app/build
+/apps/android-compose/app/src/main/jniLibs
+/dist
 /.nsh
 /Cargo.lock
 *.colproj

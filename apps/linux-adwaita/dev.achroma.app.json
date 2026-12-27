@@ -1,0 +1,43 @@
+{
+  "id": "dev.achroma.app",
+  "runtime": "org.gnome.Platform",
+  "runtime-version": "47",
+  "sdk": "org.gnome.Sdk",
+  "sdk-extensions": [
+    "org.freedesktop.Sdk.Extension.rust-stable"
+  ],
+  "command": "achroma",
+  "finish-args": [
+    "--socket=wayland",
+    "--socket=fallback-x11",
+    "--share=ipc",
+    "--share=network",
+    "--device=all",
+    "--filesystem=xdg-data/icc:create",
+    "--talk-name=org.freedesktop.ColorManager"
+  ],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {
+      "CARGO_HOME": "/run/build/achroma/cargo"
+    }
+  },
+  "modules": [
+    {
+      "name": "achroma",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release",
+        "install -Dm755 apps/linux-adwaita/target/release/achroma /app/bin/achroma",
+        "install -Dm644 assets/packaging/dev.achroma.app.desktop /app/share/applications/dev.achroma.app.desktop",
+        "install -Dm644 assets/icons/achroma.svg /app/share/icons/hicolor/scalable/apps/dev.achroma.app.svg"
+      ],
+      "sources": [
+        {
+          "type": "dir",
+          "path": "../.."
+        }
+      ]
+    }
+  ]
+}

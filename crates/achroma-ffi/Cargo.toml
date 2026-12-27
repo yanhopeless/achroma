@@ -1,0 +1,24 @@
+[package]
+name = "achroma-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "achroma_ffi"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+achroma-argyll.workspace = true
+achroma-charts.workspace = true
+achroma-color.workspace = true
+achroma-core.workspace = true
+achroma-hal.workspace = true
+achroma-net.workspace = true
+achroma-session.workspace = true
+fluent-bundle.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true

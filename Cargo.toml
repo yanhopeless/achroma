@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    ".",
     "crates/achroma-color",
     "crates/achroma-argyll",
     "crates/achroma-session",
@@ -9,37 +8,34 @@ members = [
     "crates/achroma-hal",
     "crates/achroma-net",
     "crates/achroma-core",
-    "crates/achroma-ui",
+    "crates/achroma-ffi",
     "apps/ui-preview",
 ]
+exclude = ["apps/linux-adwaita"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/yanhopeless/achroma"
-authors = ["Achroma Contributors"]
 
 [workspace.dependencies]
-nsh-core = "0.10.1"
-nsh-base = "0.10.1"
-nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg", "net"] }
-nsh-platform-macos = { version = "0.10.1", default-features = false, features = ["svg"] }
-nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["svg", "net"] }
 moxcms = "0.8"
 tiff = "0.11"
 portable-pty = "0.9"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 toml = "1"
 thiserror = "2"
 sha2 = "0.11"
+jni = "0.21"
 qrcode = { version = "0.15", default-features = false }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-env_logger = "0.11"
 achroma-color = { path = "crates/achroma-color" }
 achroma-argyll = { path = "crates/achroma-argyll" }
 achroma-session = { path = "crates/achroma-session" }
@@ -47,42 +43,3 @@ achroma-charts = { path = "crates/achroma-charts" }
 achroma-hal = { path = "crates/achroma-hal" }
 achroma-net = { path = "crates/achroma-net" }
 achroma-core = { path = "crates/achroma-core" }
-achroma-ui = { path = "crates/achroma-ui" }
-
-[package]
-name = "achroma"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-authors.workspace = true
-publish = false
-
-[features]
-default = []
-# Native desktop runner (requires libgtk-4-dev on Linux; always enabled on desktop CI builds).
-desktop-host = [
-    "dep:env_logger",
-    "dep:nsh-platform-linux",
-    "dep:nsh-platform-macos",
-    "dep:nsh-platform-windows",
-]
-
-[[bin]]
-name = "achroma"
-path = "src/main.rs"
-required-features = ["desktop-host"]
-
-[dependencies]
-nsh-core.workspace = true
-achroma-ui.workspace = true
-env_logger = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { workspace = true, optional = true }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { workspace = true, optional = true }

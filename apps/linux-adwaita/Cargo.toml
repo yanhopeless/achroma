@@ -1,0 +1,15 @@
+[package]
+name = "achroma-linux-adwaita"
+version = "0.3.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[[bin]]
+name = "achroma"
+path = "src/main.rs"
+
+[dependencies]
+achroma-charts = { path = "../../crates/achroma-charts" }
+achroma-ffi = { path = "../../crates/achroma-ffi" }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }

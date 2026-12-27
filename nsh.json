@@ -1,9 +1,0 @@
-{
-  "name": "Achroma",
-  "id": "dev.achroma.app",
-  "version": "0.2.0",
-  "build": 2,
-  "icon": "assets/icons/achroma.svg",
-  "rust": ".",
-  "root": "App"
-}

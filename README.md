@@ -20,84 +20,91 @@
   </a>
 </p>
 
-Cross-platform GUI for **ArgyllCMS 3.0+** with a pure-Rust color science, hardware, and native Wayland (`wp_color_manager_v1`) engine. Covers display, printer, scanner, and spot/spectral calibration across Windows, macOS, Linux (Wayland & X11), and Android.
+Cross-platform GUI for **ArgyllCMS 3.0+** combining a single **pure-Rust color science, hardware & Wayland (`wp_color_manager_v1`) core** with **four 100% OS-native UI shells** (Linux GTK4/Libadwaita, macOS SwiftUI, Windows WinUI 3, Android Jetpack Compose Material 3). Covers display, printer, scanner, and spot/spectral calibration.
 
 ---
 
-## Scope & Platform Matrix
+## Platform Shells & Capability Matrix
 
-| Module | Windows 10/11 | macOS 13+ | Linux (Wayland) | Linux (X11) | Android 10+ |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Display calibration & verification (`dispcal`, `dispread`, `colprof`, `profcheck`) | Full | Full (verification-only when XDR Reference Mode locks pipeline) | Native `wp_color_manager_v1` probe, 10-bit `XRGB2101010` / 8-bit identity-passthrough Wayland patch surface (`wp_color_management_surface_v1`), Argyll `-dweb` bridge | Full (`dispcal` + `dispwin`) | Verification, LUT/ICC export, external TV/monitor meter, wireless patch client |
-| Profile installation & VCGT persistence | WCS + optional Tray VCGT guard | ColorSync native VCGT | Native compositor deployment: KWin (`kscreen-doctor`), GNOME Mutter (`colormgr`), Hyprland (`hyprctl`) | `colord` + `dispwin` | SAF `.icc` / `.cube` export |
-| Printer profiling (`targen`, `printtarg`, `chartread`, `colprof`) | Full | Full | Full | Full | Full (USB OTG spectrophotometer + `.colproj` transfer) |
-| Scanner & camera profiling (`scanin`, `colprof`) | Full | Full | Full | Full | Full (16-bit TIFF decode + draggable 4-corner fiducials + 2.5× loupe) |
-| Spot & spectral meter (`spotread`) | Full | Full | Full | Full | Full (USB OTG host) |
+| Platform | Native UI Toolkit | Display Calibration & Profile Deployment | Printer / Scanner / Spot |
+| :--- | :--- | :--- | :--- |
+| **Linux (Wayland & X11)** | Pure Rust **GTK 4 + Libadwaita 1.5** (`AdwNavigationSplitView`, `AdwHeaderBar`, `AdwPreferencesDialog`) | Native `wp_color_manager_v1` output probe, 10-bit `XRGB2101010` / 8-bit identity patch window (`wp_color_management_surface_v1`), Argyll `-dweb` bridge, KWin (`kscreen-doctor`), GNOME (`colormgr`), Hyprland (`hyprctl`), X11 (`dispwin`) | Full (`targen`, `printtarg`, `chartread`, `scanin`, `spotread`, 16-bit scanner + 2.5× loupe) |
+| **macOS 14+** | **SwiftUI + AppKit** (`NavigationSplitView`, `.inspector`, `Settings`, `MenuBarExtra`) | Full `dispcal` / `dispread` / `colprof` / ColorSync profile install (verification-only when XDR Reference Mode locks pipeline) | Full + native `NSOpenPanel` / `NSSavePanel` + Metal SwiftUI `Canvas` |
+| **Windows 10/11** | **C# WinUI 3 / Windows App SDK** (`NavigationView`, `MicaBackdrop`, `BreadcrumbBar`, `InfoBar`) | Full `dispcal` / `dispread` / `colprof` / WCS + Tray VCGT guard (self-contained portable `.zip`) | Full + native Windows pickers + `WriteableBitmap` 16-bit scanner |
+| **Android 8–15** | **Kotlin + Jetpack Compose Material 3** (Android 12+ Monet Dynamic Color, adaptive Phone `NavigationBar` / Tablet `NavigationRail`) | Verification, LUT/ICC inspection, external TV/monitor meter, LAN wireless patch server | Full + `UsbManager` OTG FD bridge + SAF document import + touch 2.5× loupe |
 
 ## Design Conventions
 
-- **System-native while browsing, achromatic while measuring**: Browsing follows OS theme and native backdrop materials; entering display tuning HUD, active measurement, scanner alignment, or spot metering switches automatically to strict zero-chroma neutral gray (`#1C1C1C` / `#262626` / `#383838`), with a manual lock toggle.
-- **Tabular numerals**: All live sensor readouts (`cd/m²`, `K`, `XYZ`, `Lab`, `ΔE2000`, strip index) use fixed-width digits (`tabular-nums`) to prevent horizontal jitter at 5–20 Hz refresh rates.
-- **Native Wayland color management**: Connects directly over the pure-Rust Wayland socket (no XWayland fallback) to probe `wp_color_manager_v1` output colorimetry, launch a 10-bit `XRGB2101010` identity-passthrough test patch surface, and deploy ICC profiles via compositor-native tools.
-- **CLI transparency & PTY escape hatch**: Every workflow displays the exact ArgyllCMS command line and exposes a raw PTY terminal drawer (`Space`, `7`, `Esc`, etc.) when an instrument emits an unexpected prompt.
+- **100% OS-native while browsing, zero-chroma neutral gray while measuring**: Browsing inherits each platform's genuine widgets, physics, materials (`Mica`, macOS vibrancy, Libadwaita, Material You Monet). Entering measurement, hardware tuning, scanner fiducial alignment, or spot metering switches automatically to strict neutral dark gray (`#1C1C1C` / `#262626`), with a manual lock toggle.
+- **Zero duplicated color math**: All scientific plots (CIE 1931 xy / 1976 u'v', dual-ICC gamut overlay, 1D VCGT/TRC, ΔE2000 heatmap, calibration drift trend, printer strip grid, IT8/ColorChecker `.cht` overlay, SPD) are generated as portable `DrawList` vector commands in `achroma-charts` and rendered directly on each platform's native Canvas.
+- **Native Wayland color management**: Pure-Rust `wayland-client` socket client (`achroma-hal`) binds `wp_color_manager_v1` and `wl_shm` directly without XWayland, supporting 10-bit `XRGB2101010` calibration patches and compositor-native ICC deployment.
+- **CLI transparency & PTY escape hatch**: Every workflow displays the exact ArgyllCMS command line and exposes a raw PTY console (`Space`, `7`, `Esc`, etc.) plus SHA-256 verified official ArgyllCMS 3.5.x archive download/import.
 
 ## Architecture
 
 ```text
 achroma/
 ├── crates/
-│   ├── achroma-color/     # CIEDE2000, Sutherland-Hodgman gamut coverage, 3x3 CCMX solver, CGATS, moxcms ICC + vcgt/MHC2, 16-bit TIFF decode & mip pyramid
-│   ├── achroma-argyll/    # Argyll 3.0+ discovery, 3.5.x SHA-256 manifest, CLI builders (incl. Wayland -dweb), portable-pty runner, 4-instrument mock PTY
-│   ├── achroma-session/   # .colproj ZIP archive, untagged 16-bit chart TIFF encoder, EDID history ledger, CSV & self-contained HTML reports
-│   ├── achroma-charts/    # Framework-independent CIE (incl. dual-ICC overlay) / TRC / SPD / Strip / ΔE / Trend / IT8 DrawLists & QR SVG
-│   ├── achroma-hal/       # Pure-Rust Wayland wp_color_manager_v1 + 10-bit SHM patch surface, compositor ICC deploy, EDID & sysfs USB probes
-│   ├── achroma-net/       # Pure-Rust LAN wireless patch server (HTTP/JSON + LAN IPv4 discovery + OLED patch sizing)
-│   ├── achroma-core/      # Unidirectional state machine & Mozilla Fluent (.ftl) bilingual copy
-│   └── achroma-ui/        # Current v0.2.0 4-platform NSH UI layer (transitioning to true OS-native shells in v0.3.0+)
+│   ├── achroma-color/       # CIEDE2000, Sutherland-Hodgman gamut coverage, 3x3 CCMX solver, CGATS, moxcms ICC + vcgt/MHC2, 16-bit TIFF mip pyramid
+│   ├── achroma-argyll/      # Argyll 3.0+ discovery, 3.5.x SHA-256 archive installer, CLI builders (incl. Wayland -dweb), portable-pty runner, mock fixtures
+│   ├── achroma-session/     # .colproj ZIP archive, untagged 16-bit chart TIFF encoder, EDID history ledger, CSV & offline HTML verification reports
+│   ├── achroma-charts/      # Toolkit-agnostic CIE / Dual-ICC / TRC / SPD / Strip / ΔE / Trend / IT8 DrawLists & QR SVG
+│   ├── achroma-hal/         # Pure-Rust Wayland wp_color_manager_v1 + 10-bit SHM patch surface, KWin/Mutter/Hyprland ICC deploy, EDID & USB probes
+│   ├── achroma-net/         # Pure-Rust LAN wireless patch server (HTTP/JSON + LAN IPv4 discovery + OLED patch scale)
+│   ├── achroma-core/        # Unidirectional state machine & Mozilla Fluent (.ftl) bilingual copy
+│   └── achroma-ffi/         # Shared AchromaController + C-ABI (libachroma_ffi.a / achroma_ffi.dll) + Android JNI (libachroma_ffi.so)
 ├── apps/
-│   ├── ui-preview/        # Headless 16-bit viewport/chart/PTY/LAN benchmark & smoke runner
-│   └── android/           # Thin Android host (UsbManager FD + SAF + ForegroundService)
-├── locales/               # zh-CN & en-US Fluent bundles
-├── assets/
-│   ├── icons/             # Master SVG, tray template, supersampled PNGs, Android adaptive XML
-│   ├── packaging/         # Linux .desktop (StartupWMClass=dev.achroma.app) & macOS Info.plist
-│   └── rules/             # Reference Linux udev rules (55-Argyll.rules)
-└── docs/
-    ├── design-spec.md           # Cross-platform UI/UX & architecture specification
-    ├── roadmap-v0.2-v0.4.md     # True OS-native shell migration roadmap (Libadwaita / SwiftUI / WinUI 3 / Compose M3)
-    └── android-argyll-patch.md  # Isolated AGPL-3.0 Android ArgyllCMS usbio.c FD guide
+│   ├── linux-adwaita/       # True native Linux app (pure Rust gtk4-rs + libadwaita-rs + Flatpak manifest)
+│   ├── macos-swiftui/       # True native macOS app (SwiftUI + AppKit + static libachroma_ffi.a)
+│   ├── windows-winui3/      # True native Windows 11 app (C# WinUI 3 + Mica + achroma_ffi.dll)
+│   ├── android-compose/     # True native Android app (Kotlin Compose Material 3 + JNI libachroma_ffi.so + UsbManager OTG)
+│   └── ui-preview/          # Headless 16-bit viewport/chart/PTY/LAN benchmark & smoke runner
+├── locales/                 # zh-CN & en-US Fluent bundles
+├── assets/                  # Master SVG/PNG/adaptive icons, Linux .desktop, macOS Info.plist, udev 55-Argyll.rules
+└── docs/                    # Architecture spec, roadmap, and Android AGPL-3.0 Argyll patch guide
 ```
 
 ## Build & Test
 
-### 1. Core unit tests (no system GUI headers required)
+### 1. Rust Core & FFI Unit Tests (all OSes)
 
 ```sh
 cargo test --workspace
-```
-
-### 2. Headless viewport, chart, PTY, and LAN patch smoke runner
-
-```sh
 cargo run --release -p achroma-ui-preview
 ```
 
-### 3. Native desktop build
-
-On Ubuntu/Debian, install GTK4 development headers first:
+### 2. Linux Native App (GTK 4 + Libadwaita + Wayland)
 
 ```sh
-sudo apt-get install -y libgtk-4-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+cargo run --manifest-path apps/linux-adwaita/Cargo.toml --release
 ```
 
-Then run on Linux (native Wayland / X11), macOS, or Windows:
+### 3. macOS Native App (SwiftUI + AppKit)
 
 ```sh
-cargo run --bin achroma --features desktop-host
+cargo build -p achroma-ffi --release
+swift build --package-path apps/macos-swiftui -c release \
+  -Xlinker -L"$PWD/target/release" -Xlinker -lachroma_ffi
+```
+
+### 4. Windows Native App (C# WinUI 3 Portable)
+
+```powershell
+cargo build -p achroma-ffi --release
+dotnet publish apps/windows-winui3/AchromaWinUI.csproj -c Release -f net8.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o dist\winui3
+Copy-Item target\release\achroma_ffi.dll dist\winui3\achroma_ffi.dll -Force
+```
+
+### 5. Android Native App (Kotlin Compose Material 3 APK)
+
+```sh
+# Cross-compile libachroma_ffi.so (arm64-v8a) into apps/android-compose/app/src/main/jniLibs/arm64-v8a/
+gradle -p apps/android-compose assembleRelease
 ```
 
 ## License & ArgyllCMS Isolation
 
 - **Achroma** (this repository) is licensed under [Apache-2.0](LICENSE).
-- On desktop platforms, Achroma invokes external official **ArgyllCMS 3.0+** binaries via PTY without static linking. On first launch it checks `PATH` or installs official ArgyllCMS 3.5.x (SHA-256 verified) into the application data directory without modifying legacy distro packages.
-- On Android, cross-compiled ArgyllCMS binaries with the `usbio.c` `UsbManager` file-descriptor patch live in a separate **AGPL-3.0** repository (`argyll-android-core`; see [docs/android-argyll-patch.md](docs/android-argyll-patch.md)).
+- Desktop builds invoke external official **ArgyllCMS 3.0+** binaries via PTY without static linking (discovered on `PATH` or installed via SHA-256 verified archive into Achroma's isolated app data directory).
+- On Android, cross-compiled ArgyllCMS binaries with the `usbio.c` `UsbManager` FD patch live in a separate **AGPL-3.0** repository (`argyll-android-core`; see [docs/android-argyll-patch.md](docs/android-argyll-patch.md)).

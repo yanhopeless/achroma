@@ -1,0 +1,4 @@
+module CAchromaFFI {
+    header "achroma_ffi.h"
+    export *
+}
