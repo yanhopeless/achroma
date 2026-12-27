@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Achroma
+GenericName=Color Calibration Utility
+GenericName[zh_CN]=色彩校准工具
+Comment=Cross-platform GUI for ArgyllCMS 3.0+
+Comment[zh_CN]=面向 ArgyllCMS 3.0+ 的跨平台色彩校准工具
+Exec=achroma
+Icon=achroma
+Terminal=false
+Categories=Graphics;Photography;Utility;
+StartupWMClass=dev.achroma.app

@@ -14,7 +14,7 @@ jobs:
     name: Format & Clippy (Ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -46,7 +46,7 @@ jobs:
             artifact: achroma-macos-arm64
             bin_path: target/release/achroma
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -62,14 +62,14 @@ jobs:
       - name: Run workspace unit tests
         run: cargo test --workspace
 
-      - name: Run M0..v0.4 smoke benchmark
+      - name: Run headless smoke benchmark
         run: cargo run -p achroma-ui-preview
 
       - name: Build native desktop binary (release)
         run: cargo build --bin achroma --features desktop-host --release
 
       - name: Upload native binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin_path }}

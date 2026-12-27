@@ -9,6 +9,9 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/yanhopeless/achroma/releases">
+    <img src="https://img.shields.io/github/v/release/yanhopeless/achroma?label=Release" alt="Release" />
+  </a>
   <a href="https://github.com/yanhopeless/achroma/actions/workflows/ci.yml">
     <img src="https://github.com/yanhopeless/achroma/actions/workflows/ci.yml/badge.svg" alt="CI" />
   </a>
