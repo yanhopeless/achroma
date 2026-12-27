@@ -96,7 +96,14 @@ pub fn discover_argyll(user_override_dir: Option<&Path>) -> BinaryAvailability {
         if !dispcal.is_file() {
             continue;
         }
-        if let Some(version) = probe_binary_version(&dispcal) {
+        // Prefer `targen` / `colprof` for version banner probing because they never enumerate
+        // X11 displays or USB/serial ports (which can stall `dispcal -?` on headless/Wayland hosts).
+        let probe_bin = ["targen", "colprof"]
+            .iter()
+            .map(|t| resolve_tool_path(&dir, t))
+            .find(|p| p.is_file())
+            .unwrap_or(dispcal);
+        if let Some(version) = probe_binary_version(&probe_bin) {
             let status = check_version_floor(dir, version);
             match status {
                 BinaryAvailability::Ready { .. } => return status,
@@ -113,13 +120,42 @@ pub fn discover_argyll(user_override_dir: Option<&Path>) -> BinaryAvailability {
     legacy_fallback.unwrap_or(BinaryAvailability::Missing)
 }
 
-fn probe_binary_version(dispcal_path: &Path) -> Option<ArgyllVersion> {
-    let out = Command::new(dispcal_path).arg("-?").output().ok()?;
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+fn probe_binary_version(tool_path: &Path) -> Option<ArgyllVersion> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(tool_path)
+        .arg("-?")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    let mut combined = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut combined);
+    }
+    combined.push('\n');
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut combined);
+    }
     ArgyllVersion::parse_from_banner(&combined)
 }
 

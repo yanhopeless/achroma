@@ -85,7 +85,7 @@ jobs:
           ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
           Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
           EOF
-          "dist/${BUNDLED}/argyll/bin/dispcal" -? 2>&1 | head -n 3 || true
+          timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 | head -n 3 || true
           tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
@@ -158,7 +158,7 @@ jobs:
           ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
           Corresponding upstream source: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
           EOF
-          "dist/${BUNDLED}/argyll/bin/dispcal" -? 2>&1 | head -n 3 || true
+          timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 | head -n 3 || true
           tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
