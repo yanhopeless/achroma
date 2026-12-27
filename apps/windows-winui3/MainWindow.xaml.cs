@@ -298,7 +298,9 @@ public sealed partial class MainWindow : Window
             var bestD = float.MaxValue;
             for (var i = 0; i < s.ScannerCornersNorm.Length; i++)
             {
-                var d = MathF.Hypot(s.ScannerCornersNorm[i][0] - u, s.ScannerCornersNorm[i][1] - v);
+                var dx = s.ScannerCornersNorm[i][0] - u;
+                var dy = s.ScannerCornersNorm[i][1] - v;
+                var d = MathF.Sqrt(dx * dx + dy * dy);
                 if (d < bestD) { bestD = d; best = i; }
             }
             Dispatch(new { type = "scanner_move_corner", index = best, u, v, dragging = false });
