@@ -300,14 +300,15 @@ public sealed partial class MainWindow : Window
             presets.Children.Add(MakeButton(s.T(key), s.Preset == id, () => Dispatch(new { type = "apply_display_preset", preset = id })));
         }
         var customRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var (lbl, k) in new[] { ("5000K", (uint?)5000), ("5800K", 5800), ("6500K", 6500), ("Native", null) })
+        foreach (var (lbl, k) in new (string, uint?)[] { ("5000K", 5000u), ("5800K", 5800u), ("6500K", 6500u), ("Native", null) })
         {
             customRow.Children.Add(MakeButton(lbl, s.DisplayWhitePointK == k, () => Dispatch(new { type = "set_display_white_point", kelvin = k })));
         }
-        foreach (var (lbl, nits) in new[] { ("90", (float?)90f), ("120", 120f), ("160", 160f) })
+        foreach (var (lbl, nits) in new (string, float?)[] { ("90", 90f), ("120", 120f), ("160", 160f), ("Native", null) })
         {
-            var act = s.DisplayLuminanceNits.HasValue && MathF.Abs(s.DisplayLuminanceNits.Value - nits!.Value) < 1f;
-            customRow.Children.Add(MakeButton($"{lbl} nits", act, () => Dispatch(new { type = "set_display_luminance", nits })));
+            var act = (s.DisplayLuminanceNits.HasValue && nits.HasValue && MathF.Abs(s.DisplayLuminanceNits.Value - nits.Value) < 1f)
+                || (!s.DisplayLuminanceNits.HasValue && !nits.HasValue);
+            customRow.Children.Add(MakeButton(nits.HasValue ? $"{lbl} nits" : lbl, act, () => Dispatch(new { type = "set_display_luminance", nits })));
         }
         var curveRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         foreach (var (lbl, code) in new[] { ("2.2", "gamma22"), ("sRGB", "srgb"), ("L*", "lstar"), ("BT.1886", "bt1886"), ("Native", "native") })
