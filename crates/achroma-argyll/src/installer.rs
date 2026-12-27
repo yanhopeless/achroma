@@ -1,16 +1,20 @@
 //! Official ArgyllCMS 3.x offline archive importer (`.tgz` / `.tar.gz` / `.zip`) and
-//! SHA-256 verified HTTPS downloader installing into Achroma's isolated app-local bin dir.
+//! HTTPS downloader installing `bin/`, `ref/` (`.cht`/`.ccss`/`.cie`), `usb/`, and `License.txt`
+//! into Achroma's isolated app-local runtime directory with anti-zip-bomb & checksum guards.
 
 use crate::discovery::{default_managed_argyll_dir, discover_argyll};
-use crate::version::{BinaryAvailability, OfficialArchiveEntry, verify_sha256_hex};
+use crate::version::{BinaryAvailability, OfficialArchiveEntry, sha256_hex, verify_sha256_hex};
 use flate2::read::GzDecoder;
 use std::fs::{self, File};
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tar::Archive;
 use thiserror::Error;
 use zip::ZipArchive;
+
+/// Maximum uncompressed bytes allowed during archive extraction (anti zip-bomb protection).
+const MAX_EXTRACT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum InstallError {
@@ -20,6 +24,8 @@ pub enum InstallError {
     Zip(#[from] zip::result::ZipError),
     #[error("SHA-256 verification failed for downloaded/imported ArgyllCMS archive")]
     ChecksumMismatch,
+    #[error("Archive exceeds safety extraction cap (256 MB)")]
+    ArchiveTooLarge,
     #[error("Unsupported archive format (expected .zip, .tgz, or .tar.gz): {0}")]
     UnsupportedFormat(String),
     #[error("No ArgyllCMS executables found inside archive")]
@@ -32,57 +38,66 @@ pub enum InstallError {
 pub struct InstallReport {
     pub bin_dir: PathBuf,
     pub extracted_count: usize,
+    pub extracted_refs: usize,
+    pub archive_sha256: String,
     pub availability: BinaryAvailability,
 }
 
-/// Installs an offline ArgyllCMS archive (`.zip`, `.tgz`, or `.tar.gz`) into `target_bin_dir`.
-///
-/// If `expected_sha256` is `Some(hex)` and not a placeholder (`pending-...`), verifies the
-/// archive digest before extracting any file.
+/// Installs an offline ArgyllCMS archive (`.zip`, `.tgz`, or `.tar.gz`) into `target_bin_dir`
+/// (and sibling `ref/`, `usb/`, `License.txt` directories under `target_bin_dir.parent()`).
 pub fn install_argyll_archive(
     archive_path: &Path,
     target_bin_dir: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<InstallReport, InstallError> {
     let bytes = fs::read(archive_path)?;
+    let actual_sha = sha256_hex(&bytes);
     if let Some(hex) = expected_sha256
-        && !hex.is_empty()
-        && !hex.starts_with("pending-")
+        && !hex.trim().is_empty()
         && !verify_sha256_hex(&bytes, hex)
     {
         return Err(InstallError::ChecksumMismatch);
     }
 
+    let root_dir = target_bin_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| target_bin_dir.to_path_buf());
     fs::create_dir_all(target_bin_dir)?;
+    fs::create_dir_all(root_dir.join("ref"))?;
+    fs::create_dir_all(root_dir.join("usb"))?;
+
     let lower = archive_path
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
 
-    let extracted_count = if lower.ends_with(".zip") {
-        extract_zip_bins(&bytes, target_bin_dir)?
+    let (extracted_bins, extracted_refs) = if lower.ends_with(".zip") {
+        extract_zip_payload(&bytes, &root_dir, target_bin_dir)?
     } else if lower.ends_with(".tgz") || lower.ends_with(".tar.gz") {
-        extract_tgz_bins(&bytes, target_bin_dir)?
+        extract_tgz_payload(&bytes, &root_dir, target_bin_dir)?
     } else {
         return Err(InstallError::UnsupportedFormat(
             archive_path.display().to_string(),
         ));
     };
 
-    if extracted_count == 0 {
+    if extracted_bins == 0 {
         return Err(InstallError::NoBinariesFound);
     }
 
     let availability = discover_argyll(Some(target_bin_dir));
     Ok(InstallReport {
         bin_dir: target_bin_dir.to_path_buf(),
-        extracted_count,
+        extracted_count: extracted_bins,
+        extracted_refs,
+        archive_sha256: actual_sha,
         availability,
     })
 }
 
 /// Downloads the official ArgyllCMS archive for the current host via OS TLS (`curl`)
-/// and installs it into Achroma's isolated managed runtime directory.
+/// and installs `bin/`, `ref/`, `usb/`, and `License.txt` into Achroma's isolated managed dir.
 pub fn download_and_install_official_argyll(
     entry: &OfficialArchiveEntry,
     expected_sha256_override: Option<&str>,
@@ -118,26 +133,44 @@ pub fn download_and_install_official_argyll(
         ));
     }
 
-    let sha = expected_sha256_override.or(Some(entry.sha256));
+    let sha = expected_sha256_override.or((!entry.sha256.is_empty()).then_some(entry.sha256));
     let report = install_argyll_archive(&archive_path, &target_bin_dir, sha)?;
     let _ = fs::remove_file(&archive_path);
     Ok(report)
 }
 
-fn is_argyll_bin_entry(raw_name: &str) -> Option<String> {
+enum EntryTarget {
+    Bin(String),
+    Ref(String),
+    Usb(String),
+    License(String),
+}
+
+fn classify_entry(raw_name: &str) -> Option<EntryTarget> {
     let norm = raw_name.replace('\\', "/");
-    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.is_empty() {
+    let parts: Vec<&str> = norm
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    if parts.is_empty() || parts.contains(&"..") {
         return None;
     }
     let file_name = *parts.last()?;
     if file_name.is_empty() || file_name.starts_with('.') {
         return None;
     }
-    // Extract files located inside a `bin/` directory, or root-level Argyll executables.
-    let in_bin = parts.iter().any(|p| p.eq_ignore_ascii_case("bin"));
-    if in_bin || is_known_argyll_binary_name(file_name) {
-        Some(file_name.to_owned())
+    if parts.iter().any(|p| p.eq_ignore_ascii_case("bin")) || is_known_argyll_binary_name(file_name)
+    {
+        Some(EntryTarget::Bin(file_name.to_owned()))
+    } else if parts.iter().any(|p| p.eq_ignore_ascii_case("ref")) {
+        Some(EntryTarget::Ref(file_name.to_owned()))
+    } else if parts.iter().any(|p| p.eq_ignore_ascii_case("usb")) {
+        Some(EntryTarget::Usb(file_name.to_owned()))
+    } else if file_name.eq_ignore_ascii_case("License.txt")
+        || file_name.eq_ignore_ascii_case("License2.txt")
+        || file_name.eq_ignore_ascii_case("License3.txt")
+    {
+        Some(EntryTarget::License(file_name.to_owned()))
     } else {
         None
     }
@@ -165,47 +198,103 @@ fn is_known_argyll_binary_name(name: &str) -> bool {
     )
 }
 
-fn extract_zip_bins(bytes: &[u8], target_bin_dir: &Path) -> Result<usize, InstallError> {
+fn copy_capped(
+    reader: &mut impl Read,
+    writer: &mut File,
+    total_written: &mut u64,
+) -> Result<(), InstallError> {
+    let remaining = MAX_EXTRACT_BYTES.saturating_sub(*total_written);
+    if remaining == 0 {
+        return Err(InstallError::ArchiveTooLarge);
+    }
+    let mut limited = reader.take(remaining + 1);
+    let n = io::copy(&mut limited, writer)?;
+    *total_written = total_written.saturating_add(n);
+    if *total_written > MAX_EXTRACT_BYTES {
+        return Err(InstallError::ArchiveTooLarge);
+    }
+    Ok(())
+}
+
+fn extract_zip_payload(
+    bytes: &[u8],
+    root_dir: &Path,
+    target_bin_dir: &Path,
+) -> Result<(usize, usize), InstallError> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))?;
-    let mut count = 0_usize;
+    let mut bins = 0_usize;
+    let mut refs = 0_usize;
+    let mut total_written = 0_u64;
+
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name()?.into_owned();
-        let Some(file_name) = is_argyll_bin_entry(&name) else {
+        let Some(target) = classify_entry(&name) else {
             continue;
         };
-        let out_path = target_bin_dir.join(file_name);
+        let (out_path, is_bin) = match target {
+            EntryTarget::Bin(f) => {
+                bins += 1;
+                (target_bin_dir.join(f), true)
+            }
+            EntryTarget::Ref(f) => {
+                refs += 1;
+                (root_dir.join("ref").join(f), false)
+            }
+            EntryTarget::Usb(f) => (root_dir.join("usb").join(f), false),
+            EntryTarget::License(f) => (root_dir.join(f), false),
+        };
         let mut out_file = File::create(&out_path)?;
-        io::copy(&mut entry, &mut out_file)?;
-        set_executable_if_unix(&out_path)?;
-        count += 1;
+        copy_capped(&mut entry, &mut out_file, &mut total_written)?;
+        if is_bin {
+            set_executable_if_unix(&out_path)?;
+        }
     }
-    Ok(count)
+    Ok((bins, refs))
 }
 
-fn extract_tgz_bins(bytes: &[u8], target_bin_dir: &Path) -> Result<usize, InstallError> {
+fn extract_tgz_payload(
+    bytes: &[u8],
+    root_dir: &Path,
+    target_bin_dir: &Path,
+) -> Result<(usize, usize), InstallError> {
     let gz = GzDecoder::new(Cursor::new(bytes));
     let mut archive = Archive::new(gz);
-    let mut count = 0_usize;
+    let mut bins = 0_usize;
+    let mut refs = 0_usize;
+    let mut total_written = 0_u64;
+
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
         let path_str = entry.path()?.to_string_lossy().into_owned();
-        let Some(file_name) = is_argyll_bin_entry(&path_str) else {
+        let Some(target) = classify_entry(&path_str) else {
             continue;
         };
-        let out_path = target_bin_dir.join(file_name);
+        let (out_path, is_bin) = match target {
+            EntryTarget::Bin(f) => {
+                bins += 1;
+                (target_bin_dir.join(f), true)
+            }
+            EntryTarget::Ref(f) => {
+                refs += 1;
+                (root_dir.join("ref").join(f), false)
+            }
+            EntryTarget::Usb(f) => (root_dir.join("usb").join(f), false),
+            EntryTarget::License(f) => (root_dir.join(f), false),
+        };
         let mut out_file = File::create(&out_path)?;
-        io::copy(&mut entry, &mut out_file)?;
-        set_executable_if_unix(&out_path)?;
-        count += 1;
+        copy_capped(&mut entry, &mut out_file, &mut total_written)?;
+        if is_bin {
+            set_executable_if_unix(&out_path)?;
+        }
     }
-    Ok(count)
+    Ok((bins, refs))
 }
 
 #[cfg(unix)]
@@ -230,13 +319,12 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     #[test]
-    fn extracts_tgz_and_zip_archives_and_rejects_bad_sha256() {
+    fn extracts_tgz_and_zip_bins_refs_and_rejects_bad_sha256() {
         let tmp =
             std::env::temp_dir().join(format!("achroma-argyll-inst-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
-        // Build synthetic .tgz archive
         let tgz_path = tmp.join("Argyll_V3.5.0_test.tgz");
         {
             let file = File::create(&tgz_path).unwrap();
@@ -249,11 +337,18 @@ mod tests {
             hdr.set_cksum();
             tar.append_data(&mut hdr, "Argyll_V3.5.0/bin/dispcal", &data[..])
                 .unwrap();
+
+            let cht = b"BOXES 24\n";
+            let mut hdr2 = tar::Header::new_gnu();
+            hdr2.set_size(cht.len() as u64);
+            hdr2.set_mode(0o644);
+            hdr2.set_cksum();
+            tar.append_data(&mut hdr2, "Argyll_V3.5.0/ref/ColorChecker.cht", &cht[..])
+                .unwrap();
             tar.finish().unwrap();
         }
 
-        let target_bin = tmp.join("managed_bin_tgz");
-        // Tampered hash must be rejected
+        let target_bin = tmp.join("managed_tgz/bin");
         assert!(matches!(
             install_argyll_archive(&tgz_path, &target_bin, Some("deadbeef")),
             Err(InstallError::ChecksumMismatch)
@@ -261,9 +356,10 @@ mod tests {
 
         let rep = install_argyll_archive(&tgz_path, &target_bin, None).unwrap();
         assert_eq!(rep.extracted_count, 1);
+        assert_eq!(rep.extracted_refs, 1);
         assert!(target_bin.join("dispcal").is_file());
+        assert!(tmp.join("managed_tgz/ref/ColorChecker.cht").is_file());
 
-        // Build synthetic .zip archive
         let zip_path = tmp.join("Argyll_V3.5.0_win.zip");
         {
             let file = File::create(&zip_path).unwrap();
@@ -274,12 +370,17 @@ mod tests {
             )
             .unwrap();
             zw.write_all(b"MZ_FAKE_DISPCAL").unwrap();
+            zw.start_file("Argyll_V3.5.0/ref/it8.cht", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(b"IT8").unwrap();
             zw.finish().unwrap();
         }
-        let target_zip = tmp.join("managed_bin_zip");
+        let target_zip = tmp.join("managed_zip/bin");
         let rep_zip = install_argyll_archive(&zip_path, &target_zip, None).unwrap();
         assert_eq!(rep_zip.extracted_count, 1);
+        assert_eq!(rep_zip.extracted_refs, 1);
         assert!(target_zip.join("dispcal.exe").is_file());
+        assert!(tmp.join("managed_zip/ref/it8.cht").is_file());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -19,52 +20,96 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 import java.nio.ByteBuffer
 
-@Composable
-fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.clip(RoundedCornerShape(12.dp))) {
-        val root = runCatching { JSONObject(drawListJson) }.getOrNull() ?: return@Canvas
-        val ops = root.optJSONArray("ops") ?: return@Canvas
-        val srcW = root.optDouble("width", size.width.toDouble()).toFloat().coerceAtLeast(1f)
-        val srcH = root.optDouble("height", size.height.toDouble()).toFloat().coerceAtLeast(1f)
-        val sx = size.width / srcW
-        val sy = size.height / srcH
+private sealed interface ParsedOp {
+    data class FillRect(val x: Float, val y: Float, val w: Float, val h: Float, val color: Color) : ParsedOp
+    data class Polyline(val pts: List<Pair<Float, Float>>, val closed: Boolean, val width: Float, val color: Color) : ParsedOp
+    data class Circle(val cx: Float, val cy: Float, val radius: Float, val color: Color) : ParsedOp
+}
 
-        for (i in 0 until ops.length()) {
-            val op = ops.optJSONObject(i) ?: continue
-            op.optJSONObject("FillRect")?.let { r ->
-                drawRect(
-                    color = readColor(r.getJSONObject("color")),
-                    topLeft = Offset(r.getDouble("x").toFloat() * sx, r.getDouble("y").toFloat() * sy),
-                    size = Size(r.getDouble("w").toFloat() * sx, r.getDouble("h").toFloat() * sy)
+private data class ParsedDrawList(val width: Float, val height: Float, val ops: List<ParsedOp>)
+
+private fun parseDrawList(json: String): ParsedDrawList {
+    val root = runCatching { JSONObject(json) }.getOrNull() ?: return ParsedDrawList(1f, 1f, emptyList())
+    val srcW = root.optDouble("width", 1.0).toFloat().coerceAtLeast(1f)
+    val srcH = root.optDouble("height", 1.0).toFloat().coerceAtLeast(1f)
+    val arr = root.optJSONArray("ops") ?: return ParsedDrawList(srcW, srcH, emptyList())
+    val out = ArrayList<ParsedOp>(arr.length())
+    for (i in 0 until arr.length()) {
+        val op = arr.optJSONObject(i) ?: continue
+        op.optJSONObject("FillRect")?.let { r ->
+            out.add(
+                ParsedOp.FillRect(
+                    r.getDouble("x").toFloat(),
+                    r.getDouble("y").toFloat(),
+                    r.getDouble("w").toFloat(),
+                    r.getDouble("h").toFloat(),
+                    readColor(r.getJSONObject("color"))
+                )
+            )
+        }
+        op.optJSONObject("StrokePolyline")?.let { p ->
+            val ptsArr = p.getJSONArray("points")
+            if (ptsArr.length() >= 2) {
+                val pts = ArrayList<Pair<Float, Float>>(ptsArr.length())
+                for (j in 0 until ptsArr.length()) {
+                    val pt = ptsArr.getJSONArray(j)
+                    pts.add(pt.getDouble(0).toFloat() to pt.getDouble(1).toFloat())
+                }
+                out.add(
+                    ParsedOp.Polyline(
+                        pts,
+                        p.optBoolean("closed"),
+                        p.getDouble("width").toFloat(),
+                        readColor(p.getJSONObject("color"))
+                    )
                 )
             }
-            op.optJSONObject("StrokePolyline")?.let { p ->
-                val pts = p.getJSONArray("points")
-                if (pts.length() >= 2) {
+        }
+        op.optJSONObject("FillCircle")?.let { c ->
+            out.add(
+                ParsedOp.Circle(
+                    c.getDouble("cx").toFloat(),
+                    c.getDouble("cy").toFloat(),
+                    c.getDouble("radius").toFloat(),
+                    readColor(c.getJSONObject("color"))
+                )
+            )
+        }
+    }
+    return ParsedDrawList(srcW, srcH, out)
+}
+
+@Composable
+fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
+    val parsed = remember(drawListJson) { parseDrawList(drawListJson) }
+    Canvas(modifier = modifier.clip(RoundedCornerShape(12.dp))) {
+        val sx = size.width / parsed.width
+        val sy = size.height / parsed.height
+
+        for (op in parsed.ops) {
+            when (op) {
+                is ParsedOp.FillRect -> drawRect(
+                    color = op.color,
+                    topLeft = Offset(op.x * sx, op.y * sy),
+                    size = Size(op.w * sx, op.h * sy)
+                )
+                is ParsedOp.Polyline -> {
                     val path = Path()
-                    val p0 = pts.getJSONArray(0)
-                    path.moveTo(p0.getDouble(0).toFloat() * sx, p0.getDouble(1).toFloat() * sy)
-                    for (j in 1 until pts.length()) {
-                        val pt = pts.getJSONArray(j)
-                        path.lineTo(pt.getDouble(0).toFloat() * sx, pt.getDouble(1).toFloat() * sy)
+                    path.moveTo(op.pts[0].first * sx, op.pts[0].second * sy)
+                    for (j in 1 until op.pts.size) {
+                        path.lineTo(op.pts[j].first * sx, op.pts[j].second * sy)
                     }
-                    if (p.optBoolean("closed")) path.close()
+                    if (op.closed) path.close()
                     drawPath(
                         path = path,
-                        color = readColor(p.getJSONObject("color")),
-                        style = Stroke(
-                            width = p.getDouble("width").toFloat(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
+                        color = op.color,
+                        style = Stroke(width = op.width, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
-            }
-            op.optJSONObject("FillCircle")?.let { c ->
-                drawCircle(
-                    color = readColor(c.getJSONObject("color")),
-                    radius = c.getDouble("radius").toFloat(),
-                    center = Offset(c.getDouble("cx").toFloat() * sx, c.getDouble("cy").toFloat() * sy)
+                is ParsedOp.Circle -> drawCircle(
+                    color = op.color,
+                    radius = op.radius,
+                    center = Offset(op.cx * sx, op.cy * sy)
                 )
             }
         }

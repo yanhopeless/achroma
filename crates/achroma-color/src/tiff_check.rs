@@ -97,45 +97,69 @@ fn build_quarter_mip(src: &[u16], w: u32, h: u32) -> (u32, u32, Vec<u16>) {
     (mw, mh, out)
 }
 
-/// Decodes a 16-bit or 8-bit RGB TIFF into normalized 16-bit RGB plus pre-flight audit.
+/// Decodes a 16-bit or 8-bit RGB/RGBA/Gray TIFF into normalized 16-bit RGB plus pre-flight audit.
 pub fn decode_16bit_tiff_bytes(
     label: impl Into<String>,
     bytes: &[u8],
 ) -> Result<Decoded16BitImage, TiffAuditError> {
+    use tiff::ColorType;
     let mut decoder = Decoder::new(Cursor::new(bytes))?;
     let (width, height) = decoder.dimensions()?;
+    let color_type = decoder.colortype()?;
     let has_embedded_icc = decoder.find_tag(Tag::Unknown(34675))?.is_some();
+    let channels: usize = match color_type {
+        ColorType::RGB(_) => 3,
+        ColorType::RGBA(_) => 4,
+        ColorType::Gray(_) => 1,
+        ColorType::GrayA(_) => 2,
+        _ => return Err(TiffAuditError::UnsupportedLayout),
+    };
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(TiffAuditError::UnsupportedLayout)?;
 
     let (bits_per_sample, rgb16, clipped, crushed) = match decoder.read_image()? {
         DecodingResult::U16(buf) => {
+            let mut out = Vec::with_capacity(pixel_count * 3);
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
-            for px in buf.as_chunks::<3>().0 {
-                if px[0] >= 65500 && px[1] >= 65500 && px[2] >= 65500 {
+            for px in buf.chunks_exact(channels).take(pixel_count) {
+                let (r, g, b) = match channels {
+                    1 | 2 => (px[0], px[0], px[0]),
+                    _ => (px[0], px[1], px[2]),
+                };
+                if r >= 65500 && g >= 65500 && b >= 65500 {
                     clipped += 1;
                 }
-                if px[0] <= 16 && px[1] <= 16 && px[2] <= 16 {
+                if r <= 16 && g <= 16 && b <= 16 {
                     crushed += 1;
                 }
+                out.push(r);
+                out.push(g);
+                out.push(b);
             }
-            (16_u8, buf, clipped, crushed)
+            (16_u8, out, clipped, crushed)
         }
         DecodingResult::U8(buf) => {
+            let mut out = Vec::with_capacity(pixel_count * 3);
             let mut clipped = 0_u64;
             let mut crushed = 0_u64;
-            let mut up = Vec::with_capacity(buf.len());
-            for px in buf.as_chunks::<3>().0 {
-                if px[0] >= 254 && px[1] >= 254 && px[2] >= 254 {
+            for px in buf.chunks_exact(channels).take(pixel_count) {
+                let (r8, g8, b8) = match channels {
+                    1 | 2 => (px[0], px[0], px[0]),
+                    _ => (px[0], px[1], px[2]),
+                };
+                if r8 >= 254 && g8 >= 254 && b8 >= 254 {
                     clipped += 1;
                 }
-                if px[0] <= 1 && px[1] <= 1 && px[2] <= 1 {
+                if r8 <= 1 && g8 <= 1 && b8 <= 1 {
                     crushed += 1;
                 }
-                up.push(u16::from(px[0]) * 257);
-                up.push(u16::from(px[1]) * 257);
-                up.push(u16::from(px[2]) * 257);
+                out.push(u16::from(r8) * 257);
+                out.push(u16::from(g8) * 257);
+                out.push(u16::from(b8) * 257);
             }
-            (8_u8, up, clipped, crushed)
+            (8_u8, out, clipped, crushed)
         }
         _ => return Err(TiffAuditError::UnsupportedLayout),
     };

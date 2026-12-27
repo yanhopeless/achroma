@@ -1,4 +1,5 @@
-//! Automatic discovery of external ArgyllCMS 3.0+ binaries without touching system packages.
+//! Automatic discovery of bundled Sidecar ArgyllCMS 3.5+ binaries, user-managed runtimes,
+//! custom override paths, and system `PATH` without modifying distro packages.
 
 use crate::version::{ArgyllVersion, BinaryAvailability, check_version_floor};
 use std::path::{Path, PathBuf};
@@ -6,6 +7,11 @@ use std::process::Command;
 
 /// App-local directory where Achroma installs standalone official ArgyllCMS 3.5.x archives.
 pub fn default_managed_argyll_dir() -> PathBuf {
+    if let Ok(data_dir) = std::env::var("ACHROMA_DATA_DIR")
+        && !data_dir.is_empty()
+    {
+        return PathBuf::from(data_dir).join("argyll").join("bin");
+    }
     #[cfg(target_os = "windows")]
     {
         let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
@@ -26,6 +32,27 @@ pub fn default_managed_argyll_dir() -> PathBuf {
     }
 }
 
+/// Candidate sidecar directories bundled inside Standard (non-Lite) Achroma releases.
+pub fn bundled_sidecar_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        // Linux & Windows portable bundles: <app_dir>/argyll/bin
+        dirs.push(exe_dir.join("argyll").join("bin"));
+        // macOS .app bundle: Achroma.app/Contents/MacOS/../Resources/argyll/<arch>/bin & Resources/argyll/bin
+        if let Some(contents_dir) = exe_dir.parent() {
+            let res_argyll = contents_dir.join("Resources").join("argyll");
+            #[cfg(target_arch = "aarch64")]
+            dirs.push(res_argyll.join("arm64").join("bin"));
+            #[cfg(target_arch = "x86_64")]
+            dirs.push(res_argyll.join("x86_64").join("bin"));
+            dirs.push(res_argyll.join("bin"));
+        }
+    }
+    dirs
+}
+
 pub fn resolve_tool_path(bin_dir: &Path, tool_name: &str) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -37,12 +64,27 @@ pub fn resolve_tool_path(bin_dir: &Path, tool_name: &str) -> PathBuf {
     }
 }
 
-/// Probes managed dir, optional user override dir, and system `PATH` for ArgyllCMS.
+/// Resolves an ArgyllCMS reference file (`.cht`, `.ccss`, `.cie`) from `<bin_dir>/../ref/`.
+pub fn resolve_ref_file(bin_dir: &Path, filename: &str) -> Option<PathBuf> {
+    let candidate = bin_dir.parent()?.join("ref").join(filename);
+    if candidate.is_file() {
+        return Some(candidate);
+    }
+    let system_ref = Path::new("/usr/share/color/argyll/ref").join(filename);
+    if system_ref.is_file() {
+        return Some(system_ref);
+    }
+    None
+}
+
+/// Probes user override dir, bundled sidecar dirs, managed dir, and system `PATH` for ArgyllCMS 3.0+.
 pub fn discover_argyll(user_override_dir: Option<&Path>) -> BinaryAvailability {
     let mut candidates = Vec::new();
     if let Some(dir) = user_override_dir {
         candidates.push(dir.to_path_buf());
+        candidates.push(dir.join("bin"));
     }
+    candidates.extend(bundled_sidecar_dirs());
     candidates.push(default_managed_argyll_dir());
     if let Some(path_var) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path_var));

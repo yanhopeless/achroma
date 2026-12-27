@@ -7,30 +7,33 @@ struct AchromaMacApp: App {
     var body: some Scene {
         WindowGroup("Achroma") {
             MainSplitShell(store: store)
-                .frame(minWidth: 1020, minHeight: 680)
+                .frame(minWidth: 1040, minHeight: 700)
         }
         .commands {
             CommandGroup(after: .sidebar) {
-                Button("Toggle Inspector") { store.showInspector.toggle() }
+                Button(store.snapshot.t("display-action-hud")) { store.showTuningHud.toggle() }
+                    .keyboardShortcut("h", modifiers: [.command])
+                Button("Inspector") { store.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.option, .command])
-                Button("Lock Neutral Gray") { store.send("toggle_neutral_gray_lock") }
+                Button(store.snapshot.t("mode-neutral-gray")) { store.send("toggle_neutral_gray_lock") }
                     .keyboardShortcut("g", modifiers: [.shift, .command])
-                Button("Rescan Hardware") { store.send("rescan_environment") }
+                Button(store.snapshot.t("action-rescan")) { store.send("rescan_environment") }
                     .keyboardShortcut("r", modifiers: [.command])
             }
         }
 
         Settings {
             MacSettingsView(store: store)
-                .frame(width: 520, height: 340)
+                .frame(width: 580, height: 420)
         }
 
         MenuBarExtra("Achroma", systemImage: "eyedropper.halffull") {
             Text(store.snapshot.primary_display)
             Text(String(format: "ΔE %.2f · %.0f K", store.snapshot.verify_mean_de, store.snapshot.tuning_cct_k))
             Divider()
-            Button("Toggle Neutral Gray") { store.send("toggle_neutral_gray_lock") }
-            Button("Rescan Hardware") { store.send("rescan_environment") }
+            Button(store.snapshot.t("display-action-hud")) { store.showTuningHud.toggle() }
+            Button(store.snapshot.t("mode-neutral-gray")) { store.send("toggle_neutral_gray_lock") }
+            Button(store.snapshot.t("action-rescan")) { store.send("rescan_environment") }
             Divider()
             Button("Quit Achroma") { NSApplication.shared.terminate(nil) }
         }
@@ -53,21 +56,21 @@ struct MainSplitShell: View {
 
         NavigationSplitView {
             List(selection: selection) {
-                Section("Calibration") {
+                Section(s.t("group-calibration")) {
                     Label(s.t("nav-display"), systemImage: "display").tag("display")
                     Label(s.t("nav-printer"), systemImage: "printer").tag("printer")
                     Label(s.t("nav-scanner"), systemImage: "scanner").tag("scanner")
                 }
-                Section("Tools") {
+                Section(s.t("group-tools")) {
                     Label(s.t("nav-spot"), systemImage: "eyedropper.halffull").tag("spot")
                     Label(s.t("nav-profiles"), systemImage: "paintpalette").tag("profiles")
                 }
-                Section("Instruments") {
+                Section(s.t("nav-instruments")) {
                     Label(s.t("nav-instruments"), systemImage: "cable.connector").tag("instruments")
                 }
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 260)
+            .navigationSplitViewColumnWidth(min: 204, ideal: 228, max: 264)
         } detail: {
             VStack(spacing: 0) {
                 if let notice = s.notice {
@@ -75,7 +78,7 @@ struct MainSplitShell: View {
                         Image(systemName: "info.circle")
                         Text(notice).font(.caption)
                         Spacer()
-                        Button("Dismiss") { store.send("clear_notice") }.buttonStyle(.borderless)
+                        Button(s.t("action-dismiss")) { store.send("clear_notice") }.buttonStyle(.borderless)
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -96,8 +99,11 @@ struct MainSplitShell: View {
             .background(s.effective_neutral_gray ? Color(red: 0.11, green: 0.11, blue: 0.11) : Color.clear)
             .inspector(isPresented: $store.showInspector) {
                 InspectorPane(store: store)
-                    .inspectorColumnWidth(min: 240, ideal: 272, max: 320)
+                    .inspectorColumnWidth(min: 248, ideal: 280, max: 330)
             }
+        }
+        .sheet(isPresented: $store.showTuningHud) {
+            TuningHudSheet(store: store)
         }
         .preferredColorScheme(s.effective_neutral_gray ? .dark : nil)
         .toolbar {
@@ -119,25 +125,88 @@ struct MainSplitShell: View {
     }
 }
 
+struct TuningHudSheet: View {
+    @ObservedObject var store: AchromaStore
+
+    var body: some View {
+        let s = store.snapshot
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(s.t("hud-title")).font(.headline)
+                Spacer()
+                Button(s.t("action-close")) { store.showTuningHud = false }
+            }
+            HStack(spacing: 20) {
+                LabeledContent(s.t("hud-luminance")) {
+                    Text(String(format: "%.1f cd/m²", s.tuning_luminance_nits)).font(.title3.monospacedDigit())
+                }
+                LabeledContent(s.t("hud-cct")) {
+                    Text(String(format: "%.0f K", s.tuning_cct_k)).font(.title3.monospacedDigit())
+                }
+                LabeledContent(s.t("hud-de")) {
+                    Text(String(format: "%.2f", s.tuning_delta_e)).font(.title3.monospacedDigit())
+                }
+            }
+            GroupBox(s.t("hud-rgb-gain")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    gainRow("R", s.tuning_r_pct, .red)
+                    gainRow("G", s.tuning_g_pct, .green)
+                    gainRow("B", s.tuning_b_pct, .blue)
+                }
+                .padding(6)
+            }
+            HStack(spacing: 8) {
+                Button(s.t("pty-key-space")) { store.send(["type": "send_pty_key", "key": "Space"]) }
+                    .buttonStyle(.borderedProminent)
+                Button(s.t("pty-key-continue")) { store.send(["type": "send_pty_key", "key": "7"]) }
+                Button(s.t("pty-key-esc")) { store.send(["type": "send_pty_key", "key": "Esc"]) }
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .preferredColorScheme(.dark)
+    }
+
+    private func gainRow(_ ch: String, _ pct: Double, _ tint: Color) -> some View {
+        HStack {
+            Text(String(format: "%@ %+.1f%%", ch, pct))
+                .font(.caption.monospacedDigit())
+                .frame(width: 72, alignment: .leading)
+            ProgressView(value: min(max((pct + 5.0) / 10.0, 0), 1))
+                .tint(tint)
+        }
+    }
+}
+
 struct InspectorPane: View {
     @ObservedObject var store: AchromaStore
 
     var body: some View {
         let s = store.snapshot
         Form {
-            Section("Active Display") {
-                LabeledContent("Display", value: s.primary_display)
-                LabeledContent("Luminance", value: String(format: "%.1f cd/m²", s.tuning_luminance_nits))
-                LabeledContent("CCT", value: String(format: "%.0f K", s.tuning_cct_k))
-                LabeledContent("Mean ΔE", value: String(format: "%.2f", s.verify_mean_de))
+            Section(s.t("display-section-device")) {
+                LabeledContent(s.t("display-select-monitor"), value: s.primary_display)
+                LabeledContent(s.t("hud-luminance"), value: String(format: "%.1f cd/m²", s.tuning_luminance_nits))
+                LabeledContent(s.t("hud-cct"), value: String(format: "%.0f K", s.tuning_cct_k))
+                LabeledContent("ΔE2000", value: String(format: "%.2f", s.verify_mean_de))
+                if let p = s.active_prompt {
+                    Text(p).font(.caption).foregroundStyle(.orange)
+                }
+                if let cur = s.patch_progress_current, let tot = s.patch_progress_total {
+                    ProgressView(value: Double(cur), total: Double(max(tot, 1)))
+                    Text("Patch \(cur) / \(tot)").font(.caption2.monospacedDigit())
+                }
             }
-            Section("Gamut Coverage") {
+            Section(s.t("profiles-section-gamut")) {
                 LabeledContent("sRGB", value: String(format: "%.1f%%", s.srgb_coverage_pct))
                 LabeledContent("Display P3", value: String(format: "%.1f%%", s.p3_coverage_pct))
                 LabeledContent("Adobe RGB", value: String(format: "%.1f%%", s.adobe_rgb_coverage_pct))
             }
-            Section("ArgyllCMS") {
+            Section(s.t("instruments-section-runtime")) {
                 Text(s.argyll_status).font(.caption)
+                if let jobDir = s.active_job_dir {
+                    Text(jobDir).font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                }
                 Text(s.dispcal_cli).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary)
             }
         }
@@ -147,32 +216,86 @@ struct InspectorPane: View {
 
 struct MacSettingsView: View {
     @ObservedObject var store: AchromaStore
+    @State private var customArgyll: String = ""
+    @State private var customJobs: String = ""
 
     var body: some View {
         let s = store.snapshot
         TabView {
             Form {
-                Toggle("Lock Zero-Chroma Neutral Gray", isOn: Binding(
+                Toggle(s.t("mode-neutral-gray"), isOn: Binding(
                     get: { s.neutral_gray_locked },
                     set: { _ in store.send("toggle_neutral_gray_lock") }
                 ))
-                Toggle("OLED ABL Guard (10% APL Window)", isOn: Binding(
+                Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
                     get: { s.oled_panel_guard },
                     set: { _ in store.send("toggle_oled_guard") }
                 ))
+                Toggle(s.t("settings-vcgt-guard"), isOn: Binding(
+                    get: { s.vcgt_tray_guard_active },
+                    set: { _ in store.send("toggle_vcgt_guard") }
+                ))
                 Button(s.t("locale-switch")) { store.send("toggle_locale") }
+                Text(s.config_data_dir).font(.caption2).foregroundStyle(.secondary)
             }
             .padding()
-            .tabItem { Label("General", systemImage: "gearshape") }
+            .tabItem { Label(s.t("settings-tab-general"), systemImage: "gearshape") }
+
+            Form {
+                LabeledContent(s.t("display-target-wp"), value: s.display_white_point_k.map { "\($0) K" } ?? "Native")
+                LabeledContent(s.t("display-target-lum"), value: s.display_luminance_nits.map { String(format: "%.0f cd/m²", $0) } ?? "Native")
+                LabeledContent(s.t("display-target-curve"), value: s.display_tone_curve)
+                LabeledContent(s.t("display-target-quality"), value: s.display_quality)
+                HStack {
+                    Button(s.t("settings-tab-targets")) { store.send("save_default_targets") }
+                        .buttonStyle(.borderedProminent)
+                    Button(s.t("action-reset-defaults"), role: .destructive) {
+                        store.send("reset_config_to_defaults")
+                    }
+                }
+            }
+            .padding()
+            .tabItem { Label(s.t("settings-tab-targets"), systemImage: "slider.horizontal.3") }
 
             Form {
                 Text(s.argyll_status).font(.headline)
                 Text(s.argyll_manifest_summary).font(.caption).foregroundStyle(.secondary)
-                Button("Download Official 3.5.0") { store.send("download_official_argyll") }
-                Button(s.t("action-rescan")) { store.send("rescan_environment") }
+                HStack {
+                    TextField(s.t("settings-argyll-path"), text: $customArgyll)
+                    Button(s.t("action-browse")) {
+                        if let dir = openDirectoryPanel(title: s.t("settings-argyll-path")) {
+                            customArgyll = dir
+                            store.send(["type": "set_custom_argyll_dir", "path": dir])
+                        }
+                    }
+                }
+                HStack {
+                    TextField(s.t("settings-jobs-path"), text: $customJobs)
+                    Button(s.t("action-browse")) {
+                        if let dir = openDirectoryPanel(title: s.t("settings-jobs-path")) {
+                            customJobs = dir
+                            store.send(["type": "set_custom_jobs_dir", "path": dir])
+                        }
+                    }
+                }
+                HStack {
+                    Button(s.t("instruments-action-download")) { store.send("download_official_argyll") }
+                    Button(s.t("action-rescan")) { store.send("rescan_environment") }
+                }
             }
             .padding()
-            .tabItem { Label("ArgyllCMS", systemImage: "terminal") }
+            .onAppear {
+                customArgyll = s.config_custom_argyll_dir
+                customJobs = s.config_custom_jobs_dir
+            }
+            .tabItem { Label(s.t("settings-tab-runtime"), systemImage: "terminal") }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text(s.t("app-version")).font(.headline)
+                Text(s.t("settings-about-body")).font(.callout).foregroundStyle(.secondary)
+            }
+            .padding()
+            .tabItem { Label(s.t("settings-tab-about"), systemImage: "info.circle") }
         }
     }
 }

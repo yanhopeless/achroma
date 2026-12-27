@@ -2,9 +2,13 @@
 //! untagged 16-bit RGB printer chart TIFF export, local EDID calibration history,
 //! and self-contained HTML verification reports.
 
+pub mod config;
 pub mod history;
 pub mod report;
 
+pub use config::{
+    AchromaConfig, create_session_job_dir, default_app_data_dir, utc_compact_stamp, utc_now_iso8601,
+};
 pub use history::{CalibrationHistoryEntry, CalibrationHistoryLedger};
 pub use report::{HtmlReportInput, render_self_contained_html_report};
 
@@ -78,13 +82,17 @@ impl StripProgress {
     }
 }
 
-pub fn row_index_to_label(idx: u32) -> String {
-    let ch = (b'A' + (idx % 26) as u8) as char;
-    if idx < 26 {
-        ch.to_string()
-    } else {
-        format!("{}{ch}", (b'A' + ((idx / 26) - 1) as u8) as char)
+/// Base-26 bijective spreadsheet column/row label (`0 -> A`, `25 -> Z`, `26 -> AA`, `702 -> AAA`).
+pub fn row_index_to_label(mut idx: u32) -> String {
+    let mut chars = Vec::new();
+    loop {
+        chars.push((b'A' + (idx % 26) as u8) as char);
+        if idx < 26 {
+            break;
+        }
+        idx = idx / 26 - 1;
     }
+    chars.into_iter().rev().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,6 +188,9 @@ impl ColProjBundle {
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             let name = entry.name()?.into_owned();
+            if !is_safe_rel_path(&name) {
+                continue;
+            }
             let mut buf = Vec::new();
             entry.read_to_end(&mut buf)?;
             if name == "manifest.toml" {
@@ -201,6 +212,9 @@ impl ColProjBundle {
         let manifest_toml = toml::to_string_pretty(&self.manifest)?;
         fs::write(dir.join("manifest.toml"), manifest_toml)?;
         for (rel, data) in &self.files {
+            if !is_safe_rel_path(rel) {
+                continue;
+            }
             let full = dir.join(rel);
             if let Some(parent) = full.parent() {
                 fs::create_dir_all(parent)?;
@@ -209,6 +223,15 @@ impl ColProjBundle {
         }
         Ok(())
     }
+}
+
+fn is_safe_rel_path(rel: &str) -> bool {
+    let p = Path::new(rel);
+    if p.is_absolute() || rel.is_empty() {
+        return false;
+    }
+    p.components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
 /// Encodes an untagged 16-bit RGB patch sheet TIFF (strictly no ICC tag 34675) for unmanaged printing.

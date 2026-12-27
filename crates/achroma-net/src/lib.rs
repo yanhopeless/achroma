@@ -1,15 +1,17 @@
 //! Pure-Rust LAN wireless patch generator protocol (std::net TCP/HTTP JSON)
 //! enabling desktop ArgyllCMS to drive Android phones/tablets or external TVs/browsers
-//! as calibrated full-screen test pattern displays (including OLED patch sizing).
+//! as calibrated full-screen test pattern displays (including OLED patch sizing),
+//! plus a pure-Rust HTTP patch receiver client for Android fullscreen patch mode.
 
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PatchPayload {
@@ -64,7 +66,7 @@ impl WirelessPatchServer {
                         let _ = handle_client(stream, &c_ref);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(std::time::Duration::from_millis(10));
+                        thread::sleep(Duration::from_millis(12));
                     }
                     Err(_) => break,
                 }
@@ -86,7 +88,7 @@ impl WirelessPatchServer {
     /// Best-effort LAN URL suitable for phone/TV QR scanning.
     pub fn lan_url(&self) -> String {
         let ip = if self.addr.ip().is_unspecified() {
-            detect_lan_ipv4().unwrap_or(self.addr.ip())
+            detect_lan_ipv4().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
         } else {
             self.addr.ip()
         };
@@ -108,7 +110,9 @@ impl WirelessPatchServer {
 impl Drop for WirelessPatchServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(self.addr);
+        // Connect via loopback on the bound port (never 0.0.0.0, which fails with WSAEADDRNOTAVAIL on Windows).
+        let wake_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.addr.port());
+        let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(80));
         if let Some(h) = self.worker.take() {
             let _ = h.join();
         }
@@ -123,18 +127,65 @@ pub fn detect_lan_ipv4() -> Option<IpAddr> {
     if ip.is_loopback() { None } else { Some(ip) }
 }
 
+/// Pure-Rust HTTP client polling `GET /patch` from a desktop Achroma `WirelessPatchServer`
+/// (used by Android fullscreen wireless patch receiver mode).
+pub fn fetch_remote_patch(base_url: &str) -> Result<PatchPayload, String> {
+    let stripped = base_url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| base_url.trim().strip_prefix("https://"))
+        .unwrap_or(base_url.trim());
+    let host_port = stripped.split('/').next().unwrap_or("").trim();
+    if host_port.is_empty() {
+        return Err("Empty wireless host URL".to_owned());
+    }
+    let addr = host_port
+        .to_socket_addrs()
+        .map_err(|e| format!("Invalid host {host_port}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("Cannot resolve {host_port}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800))
+        .map_err(|e| format!("Connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    write!(
+        stream,
+        "GET /patch HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| format!("Write failed: {e}"))?;
+    stream.flush().map_err(|e| format!("Flush failed: {e}"))?;
+    let mut raw = String::new();
+    stream
+        .take(32_768)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Read failed: {e}"))?;
+    let body = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+        .map(|(_, b)| b)
+        .unwrap_or("");
+    serde_json::from_str::<PatchPayload>(body.trim())
+        .map_err(|e| format!("Invalid patch JSON: {e}"))
+}
+
 fn handle_client(mut stream: TcpStream, state: &Arc<Mutex<PatchPayload>>) -> std::io::Result<()> {
+    // Explicitly switch accepted socket to blocking mode (macOS/BSD inherit non-blocking from listener!)
+    // and enforce strict 1.5s read/write timeouts to prevent Slowloris stalls.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut req_line = String::new();
     reader.read_line(&mut req_line)?;
 
-    // Drain headers
+    // Drain headers (capped to avoid unbounded reads)
     let mut header = String::new();
-    while reader.read_line(&mut header)? > 0 {
-        if header == "\r\n" || header == "\n" {
+    for _ in 0..64 {
+        header.clear();
+        if reader.read_line(&mut header)? == 0 || header == "\r\n" || header == "\n" {
             break;
         }
-        header.clear();
     }
 
     let patch = state.lock().map(|g| *g).unwrap_or_default();
@@ -147,7 +198,6 @@ fn handle_client(mut stream: TcpStream, state: &Arc<Mutex<PatchPayload>>) -> std
             body
         )?;
     } else {
-        // Minimal self-contained full-screen HTML patch receiver for TVs / browsers / Android Web clients
         let r8 = (patch.r.clamp(0.0, 1.0) * 255.0).round() as u8;
         let g8 = (patch.g.clamp(0.0, 1.0) * 255.0).round() as u8;
         let b8 = (patch.b.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -172,10 +222,9 @@ fn handle_client(mut stream: TcpStream, state: &Arc<Mutex<PatchPayload>>) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
 
     #[test]
-    fn serves_updated_patch_over_local_http() {
+    fn serves_and_fetches_updated_patch_over_local_http() {
         let server = WirelessPatchServer::start("127.0.0.1:0").unwrap();
         server.set_patch(PatchPayload {
             r: 1.0,
@@ -186,14 +235,10 @@ mod tests {
             sequence: 0,
         });
 
-        let mut stream = TcpStream::connect(server.local_addr()).unwrap();
-        stream
-            .write_all(b"GET /patch HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        let mut resp = String::new();
-        stream.read_to_string(&mut resp).unwrap();
-        assert!(resp.contains("200 OK"));
-        assert!(resp.contains("\"window_scale\":0.1"));
-        assert!(resp.contains("\"sequence\":1"));
+        let url = format!("http://{}/", server.local_addr());
+        let fetched = fetch_remote_patch(&url).unwrap();
+        assert!((fetched.r - 1.0).abs() < 1e-5);
+        assert!((fetched.window_scale - 0.1).abs() < 1e-5);
+        assert_eq!(fetched.sequence, 1);
     }
 }

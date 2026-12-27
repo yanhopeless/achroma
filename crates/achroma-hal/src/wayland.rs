@@ -373,11 +373,11 @@ pub fn deploy_icc_profile(
                         ),
                     },
                     Err(e) => CompositorDeployOutcome {
-                        ok: true,
+                        ok: false,
                         installed_path: plan.install_target_path,
                         command_executed: plan.apply_command_preview,
                         message: format!(
-                            "Copied ICC to {target_str} (kscreen-doctor unavailable: {e})."
+                            "Copied ICC to {target_str}, but kscreen-doctor could not be run: {e}."
                         ),
                     },
                 };
@@ -393,23 +393,25 @@ pub fn deploy_icc_profile(
                         installed_path: plan.install_target_path,
                         command_executed: plan.apply_command_preview,
                         message: format!(
-                            "Imported ICC into colord ({target_str}); select output in GNOME Color if multiple displays exist."
+                            "Imported ICC into colord ({target_str}); verify active output in GNOME Color."
                         ),
                     },
                     Ok(out) => CompositorDeployOutcome {
-                        ok: true,
+                        ok: false,
                         installed_path: plan.install_target_path,
                         command_executed: plan.apply_command_preview,
                         message: format!(
-                            "Copied ICC to {target_str} (colormgr: {}).",
+                            "Copied ICC to {target_str}, but colormgr exited non-zero: {}",
                             String::from_utf8_lossy(&out.stderr).trim()
                         ),
                     },
                     Err(e) => CompositorDeployOutcome {
-                        ok: true,
+                        ok: false,
                         installed_path: plan.install_target_path,
                         command_executed: plan.apply_command_preview,
-                        message: format!("Copied ICC to {target_str} (colormgr unavailable: {e})."),
+                        message: format!(
+                            "Copied ICC to {target_str}, but colormgr is unavailable: {e}."
+                        ),
                     },
                 };
             }
@@ -435,10 +437,12 @@ pub fn deploy_icc_profile(
                         ),
                     },
                     Err(e) => CompositorDeployOutcome {
-                        ok: true,
+                        ok: false,
                         installed_path: plan.install_target_path,
                         command_executed: plan.apply_command_preview,
-                        message: format!("Copied ICC to {target_str} (hyprctl unavailable: {e})."),
+                        message: format!(
+                            "Copied ICC to {target_str}, but hyprctl is unavailable: {e}."
+                        ),
                     },
                 };
             }
@@ -453,12 +457,49 @@ pub fn deploy_icc_profile(
         }
     }
 
-    let _ = conn;
-    CompositorDeployOutcome {
-        ok: true,
-        installed_path: plan.install_target_path,
-        command_executed: plan.apply_command_preview,
-        message: format!("Installed ICC profile to {target_str}."),
+    // X11 / Windows: attempt real `dispwin -d1 -I` when available; macOS ColorSync indexes profile dir natively.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = conn;
+        match std::process::Command::new("dispwin")
+            .args(["-d1", "-I", &target_str])
+            .output()
+        {
+            Ok(out) if out.status.success() => CompositorDeployOutcome {
+                ok: true,
+                installed_path: plan.install_target_path,
+                command_executed: plan.apply_command_preview,
+                message: format!("Installed & activated ICC via dispwin ({target_str})."),
+            },
+            Ok(out) => CompositorDeployOutcome {
+                ok: false,
+                installed_path: plan.install_target_path,
+                command_executed: plan.apply_command_preview,
+                message: format!(
+                    "Copied ICC to {target_str}, but dispwin failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            },
+            Err(_) => CompositorDeployOutcome {
+                ok: true,
+                installed_path: plan.install_target_path,
+                command_executed: plan.apply_command_preview,
+                message: format!(
+                    "Copied ICC to {target_str} (dispwin not on PATH; load via OS Color Settings or ArgyllCMS)."
+                ),
+            },
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = conn;
+        CompositorDeployOutcome {
+            ok: true,
+            installed_path: plan.install_target_path,
+            command_executed: plan.apply_command_preview,
+            message: format!("Installed ICC into macOS ColorSync Profiles ({target_str})."),
+        }
     }
 }
 
@@ -871,6 +912,7 @@ mod linux_impl {
 
     struct PatchWindowState {
         compositor: Option<wl_compositor::WlCompositor>,
+        compositor_version: u32,
         shm: Option<wl_shm::WlShm>,
         wm_base: Option<xdg_wm_base::XdgWmBase>,
         cm: Option<wp_color_manager_v1::WpColorManagerV1>,
@@ -895,8 +937,10 @@ mod linux_impl {
         closed: bool,
         shm_file: Option<File>,
         pool: Option<wl_shm_pool::WlShmPool>,
-        buffer: Option<wl_buffer::WlBuffer>,
-        pool_size: usize,
+        buffers: [Option<wl_buffer::WlBuffer>; 2],
+        buffer_busy: [bool; 2],
+        next_slot: usize,
+        slot_size: usize,
         status: Arc<Mutex<WaylandPatchStatus>>,
     }
 
@@ -934,21 +978,36 @@ mod linux_impl {
             let stride = w * 4;
             let size = stride * h;
 
-            if self.shm_file.is_none() || self.pool_size < size {
-                if let Some(old_buf) = self.buffer.take() {
-                    old_buf.destroy();
+            // Double-buffered SHM pool (`size * 2`) prevents overwriting an in-flight compositor scanout buffer.
+            if self.shm_file.is_none() || self.slot_size < size {
+                for slot in &mut self.buffers {
+                    if let Some(old_buf) = slot.take() {
+                        old_buf.destroy();
+                    }
                 }
+                self.buffer_busy = [false, false];
                 if let Some(old_pool) = self.pool.take() {
                     old_pool.destroy();
                 }
-                let Ok(file) = create_unlinked_shm_file(size) else {
+                let total_pool = size * 2;
+                let Ok(file) = create_unlinked_shm_file(total_pool) else {
                     return;
                 };
-                let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+                let pool = shm.create_pool(file.as_fd(), total_pool as i32, qh, ());
                 self.shm_file = Some(file);
                 self.pool = Some(pool);
-                self.pool_size = size;
+                self.slot_size = size;
             }
+
+            let slot = if !self.buffer_busy[self.next_slot] {
+                self.next_slot
+            } else if !self.buffer_busy[1 - self.next_slot] {
+                1 - self.next_slot
+            } else {
+                // Both slots still held by compositor; wait for next Release event.
+                return;
+            };
+            self.next_slot = 1 - slot;
 
             let Some(file) = self.shm_file.as_mut() else {
                 return;
@@ -1001,11 +1060,14 @@ mod linux_impl {
                 }
             }
 
-            if file.seek(SeekFrom::Start(0)).is_err() || file.write_all(&bytes).is_err() {
+            let byte_offset = slot * self.slot_size;
+            if file.seek(SeekFrom::Start(byte_offset as u64)).is_err()
+                || file.write_all(&bytes).is_err()
+            {
                 return;
             }
 
-            if let Some(old_buf) = self.buffer.take() {
+            if let Some(old_buf) = self.buffers[slot].take() {
                 old_buf.destroy();
             }
             let fmt = if self.supports_10bit {
@@ -1013,11 +1075,24 @@ mod linux_impl {
             } else {
                 wl_shm::Format::Xrgb8888
             };
-            let buf = pool.create_buffer(0, w as i32, h as i32, stride as i32, fmt, qh, ());
+            let buf = pool.create_buffer(
+                byte_offset as i32,
+                w as i32,
+                h as i32,
+                stride as i32,
+                fmt,
+                qh,
+                slot,
+            );
             surface.attach(Some(&buf), 0, 0);
-            surface.damage_buffer(0, 0, w as i32, h as i32);
+            if self.compositor_version >= 4 {
+                surface.damage_buffer(0, 0, w as i32, h as i32);
+            } else {
+                surface.damage(0, 0, w as i32, h as i32);
+            }
             surface.commit();
-            self.buffer = Some(buf);
+            self.buffers[slot] = Some(buf);
+            self.buffer_busy[slot] = true;
             self.dirty = false;
         }
     }
@@ -1058,13 +1133,11 @@ mod linux_impl {
             {
                 match interface.as_str() {
                     "wl_compositor" => {
-                        state.compositor =
-                            Some(registry.bind::<wl_compositor::WlCompositor, _, _>(
-                                name,
-                                version.min(6),
-                                qh,
-                                (),
-                            ));
+                        let ver = version.min(6);
+                        state.compositor_version = ver;
+                        state.compositor = Some(
+                            registry.bind::<wl_compositor::WlCompositor, _, _>(name, ver, qh, ()),
+                        );
                     }
                     "wl_shm" => {
                         state.shm = Some(registry.bind::<wl_shm::WlShm, _, _>(
@@ -1150,15 +1223,20 @@ mod linux_impl {
         }
     }
 
-    impl Dispatch<wl_buffer::WlBuffer, ()> for PatchWindowState {
+    impl Dispatch<wl_buffer::WlBuffer, usize> for PatchWindowState {
         fn event(
-            _: &mut Self,
+            state: &mut Self,
             _: &wl_buffer::WlBuffer,
-            _: wl_buffer::Event,
-            _: &(),
+            event: wl_buffer::Event,
+            slot: &usize,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
+            if let wl_buffer::Event::Release = event
+                && let Some(flag) = state.buffer_busy.get_mut(*slot)
+            {
+                *flag = false;
+            }
         }
     }
 
@@ -1435,6 +1513,7 @@ mod linux_impl {
 
         let mut state = PatchWindowState {
             compositor: None,
+            compositor_version: 1,
             shm: None,
             wm_base: None,
             cm: None,
@@ -1458,8 +1537,10 @@ mod linux_impl {
             closed: false,
             shm_file: None,
             pool: None,
-            buffer: None,
-            pool_size: 0,
+            buffers: [None, None],
+            buffer_busy: [false, false],
+            next_slot: 0,
+            slot_size: 0,
             status,
         };
 
@@ -1525,35 +1606,76 @@ mod linux_impl {
             }
             let _ = conn.flush();
             let _ = queue.dispatch_pending(&mut state);
+
+            // Non-blocking poll on the Wayland socket fd so `Close` and `Update` never deadlock!
             if let Some(guard) = queue.prepare_read() {
-                match guard.read() {
-                    Ok(_) => {
-                        let _ = queue.dispatch_pending(&mut state);
+                let fd = guard.connection_fd();
+                let mut fds = [rustix::event::PollFd::new(
+                    &fd,
+                    rustix::event::PollFlags::IN | rustix::event::PollFlags::ERR,
+                )];
+                let ts = rustix::event::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 12_000_000, // 12 ms
+                };
+                match rustix::event::poll(&mut fds, Some(&ts)) {
+                    Ok(n) if n > 0 => match guard.read() {
+                        Ok(_) => {
+                            let _ = queue.dispatch_pending(&mut state);
+                        }
+                        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(_) => break,
+                    },
+                    _ => {
+                        drop(guard);
                     }
-                    Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(_) => break,
                 }
             }
 
-            match rx.recv_timeout(Duration::from_millis(16)) {
-                Ok(PatchCmd::Update {
-                    r,
-                    g,
-                    b,
-                    window_scale,
-                    bg_gray,
-                }) => {
-                    state.r = r;
-                    state.g = g;
-                    state.b = b;
-                    state.window_scale = window_scale;
-                    state.bg_gray = bg_gray;
-                    state.dirty = true;
+            // Drain all queued patch updates immediately
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    PatchCmd::Update {
+                        r,
+                        g,
+                        b,
+                        window_scale,
+                        bg_gray,
+                    } => {
+                        state.r = r;
+                        state.g = g;
+                        state.b = b;
+                        state.window_scale = window_scale;
+                        state.bg_gray = bg_gray;
+                        state.dirty = true;
+                    }
+                    PatchCmd::Close => {
+                        state.closed = true;
+                        break;
+                    }
                 }
-                Ok(PatchCmd::Close) | Err(RecvTimeoutError::Disconnected) => {
-                    state.closed = true;
+            }
+            if !state.closed {
+                match rx.recv_timeout(Duration::from_millis(4)) {
+                    Ok(PatchCmd::Update {
+                        r,
+                        g,
+                        b,
+                        window_scale,
+                        bg_gray,
+                    }) => {
+                        state.r = r;
+                        state.g = g;
+                        state.b = b;
+                        state.window_scale = window_scale;
+                        state.bg_gray = bg_gray;
+                        state.dirty = true;
+                    }
+                    Ok(PatchCmd::Close) | Err(RecvTimeoutError::Disconnected) => {
+                        state.closed = true;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
                 }
-                Err(RecvTimeoutError::Timeout) => {}
             }
         }
 
@@ -1568,8 +1690,10 @@ mod linux_impl {
         if let Some(cm_surf) = state.cm_surface.take() {
             cm_surf.destroy();
         }
-        if let Some(buf) = state.buffer.take() {
-            buf.destroy();
+        for slot in &mut state.buffers {
+            if let Some(buf) = slot.take() {
+                buf.destroy();
+            }
         }
         if let Some(pool) = state.pool.take() {
             pool.destroy();

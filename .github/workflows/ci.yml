@@ -35,8 +35,8 @@ jobs:
       - name: Run headless 16-bit viewport & chart benchmark
         run: cargo run --release -p achroma-ui-preview
 
-  linux-adwaita:
-    name: Linux Native (GTK4 + Libadwaita + Wayland)
+  linux-x86_64:
+    name: Linux x86_64 (GTK4 + Libadwaita + Wayland)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -62,50 +62,106 @@ jobs:
           cargo clippy --manifest-path apps/linux-adwaita/Cargo.toml --all-targets -- -D warnings
           cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
 
-      - name: Upload Linux binary
+      - name: Upload Linux x86_64 binary
         uses: actions/upload-artifact@v7
         with:
           name: achroma-linux-adwaita-x86_64
           path: apps/linux-adwaita/target/release/achroma
           retention-days: 14
 
-  macos-swiftui:
-    name: macOS Native (SwiftUI + AppKit)
+  linux-aarch64:
+    name: Linux ARM64 (GTK4 + Libadwaita + Wayland)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/linux-adwaita -> apps/linux-adwaita/target
+
+      - name: Install GTK4 & Libadwaita 1.5 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+
+      - name: Clippy & Release build (Linux ARM64)
+        run: |
+          cargo clippy --manifest-path apps/linux-adwaita/Cargo.toml --all-targets -- -D warnings
+          cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
+
+      - name: Upload Linux ARM64 binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-linux-adwaita-aarch64
+          path: apps/linux-adwaita/target/release/achroma
+          retention-days: 14
+
+  macos-universal:
+    name: macOS Universal (arm64 + x86_64 SwiftUI + AppKit)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Run core tests & build static libachroma_ffi.a
+      - name: Run core tests & build Universal libachroma_ffi.a
         run: |
           cargo test --workspace
-          cargo build -p achroma-ffi --release
+          cargo build -p achroma-ffi --target aarch64-apple-darwin --release
+          cargo build -p achroma-ffi --target x86_64-apple-darwin --release
+          mkdir -p target/universal
+          lipo -create \
+            target/aarch64-apple-darwin/release/libachroma_ffi.a \
+            target/x86_64-apple-darwin/release/libachroma_ffi.a \
+            -output target/universal/libachroma_ffi.a
+          lipo -info target/universal/libachroma_ffi.a
 
-      - name: Build SwiftUI native app
+      - name: Build Universal SwiftUI binary (arm64 + x86_64)
         run: |
-          swift build --package-path apps/macos-swiftui -c release \
-            -Xlinker -L"${PWD}/target/release" \
+          swift build --package-path apps/macos-swiftui --scratch-path build/swift-arm64 \
+            -c release --arch arm64 \
+            -Xlinker -L"${PWD}/target/aarch64-apple-darwin/release" \
             -Xlinker -lachroma_ffi
+          swift build --package-path apps/macos-swiftui --scratch-path build/swift-x86_64 \
+            -c release --arch x86_64 \
+            -Xlinker -L"${PWD}/target/x86_64-apple-darwin/release" \
+            -Xlinker -lachroma_ffi
+          mkdir -p build/universal
+          lipo -create \
+            build/swift-arm64/arm64-apple-macosx/release/Achroma \
+            build/swift-x86_64/x86_64-apple-macosx/release/Achroma \
+            -output build/universal/Achroma
+          lipo -info build/universal/Achroma
 
-      - name: Upload macOS binary
+      - name: Upload macOS Universal binary
         uses: actions/upload-artifact@v7
         with:
-          name: achroma-macos-swiftui-arm64
-          path: apps/macos-swiftui/.build/release/Achroma
+          name: achroma-macos-swiftui-universal
+          path: build/universal/Achroma
           retention-days: 14
 
-  windows-winui3:
-    name: Windows Native (C# WinUI 3 + Mica)
+  windows-x86_64:
+    name: Windows x86_64 (C# WinUI 3 + Mica)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (x86_64)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
 
@@ -114,33 +170,76 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Run core tests & build achroma_ffi.dll
+      - name: Run core tests & build x64 achroma_ffi.dll
         run: |
           cargo test --workspace
-          cargo build -p achroma-ffi --release
+          cargo build -p achroma-ffi --target x86_64-pc-windows-msvc --release
 
-      - name: Publish WinUI 3 unpackaged self-contained app
+      - name: Publish WinUI 3 unpackaged x64 app
         shell: pwsh
         run: |
           dotnet publish apps/windows-winui3/AchromaWinUI.csproj `
             -c Release `
             -f net8.0-windows10.0.19041.0 `
             -r win-x64 `
+            -p:Platform=x64 `
             --self-contained true `
             -p:WindowsPackageType=None `
             -p:WindowsAppSDKSelfContained=true `
-            -o dist/winui3
-          Copy-Item target\release\achroma_ffi.dll dist\winui3\achroma_ffi.dll -Force
+            -o dist/winui3-x64
+          Copy-Item target\x86_64-pc-windows-msvc\release\achroma_ffi.dll dist\winui3-x64\achroma_ffi.dll -Force
 
-      - name: Upload Windows WinUI 3 artifact
+      - name: Upload Windows x86_64 artifact
         uses: actions/upload-artifact@v7
         with:
           name: achroma-windows-winui3-x86_64
-          path: dist/winui3
+          path: dist/winui3-x64
           retention-days: 14
 
-  android-compose:
-    name: Android Native (Kotlin Compose Material 3)
+  windows-arm64:
+    name: Windows ARM64 (C# WinUI 3 + Mica)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain (ARM64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build ARM64 achroma_ffi.dll
+        run: cargo build -p achroma-ffi --target aarch64-pc-windows-msvc --release
+
+      - name: Publish WinUI 3 unpackaged ARM64 app
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows-winui3/AchromaWinUI.csproj `
+            -c Release `
+            -f net8.0-windows10.0.19041.0 `
+            -r win-arm64 `
+            -p:Platform=ARM64 `
+            --self-contained true `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -o dist/winui3-arm64
+          Copy-Item target\aarch64-pc-windows-msvc\release\achroma_ffi.dll dist\winui3-arm64\achroma_ffi.dll -Force
+
+      - name: Upload Windows ARM64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: achroma-windows-winui3-arm64
+          path: dist/winui3-arm64
+          retention-days: 14
+
+  android-arm64:
+    name: Android ARM64 (Kotlin Compose Material 3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

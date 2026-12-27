@@ -65,6 +65,26 @@ struct DrawListDTO: Decodable {
     let ops: [DrawOpDTO]
 }
 
+struct DisplaySummaryDTO: Decodable, Identifiable {
+    var id: String { "\(index)-\(connector)" }
+    let index: UInt8
+    let connector: String
+    let model_name: String
+    let active_icc: String?
+}
+
+struct HistoryEntryDTO: Decodable, Identifiable {
+    let id: String
+    let timestamp_utc: String
+    let display_name: String
+    let white_point_cct_k: Double
+    let luminance_nits: Double
+    let mean_de2000: Double
+    let p95_de2000: Double
+    let max_de2000: Double
+    let passed: Bool
+}
+
 struct DeployPlanDTO: Decodable {
     let backend_label: String
     let apply_command_preview: String
@@ -83,6 +103,7 @@ struct UsbInstrumentDTO: Decodable, Identifiable {
 }
 
 struct UiSnapshotDTO: Decodable {
+    let snapshot_version: UInt64
     let route: String
     let locale: String
     let neutral_gray_locked: Bool
@@ -94,14 +115,31 @@ struct UiSnapshotDTO: Decodable {
     let tuning_hud_open: Bool
     let live_job_running: Bool
     let live_job_label: String?
+    let installing_argyll: Bool
+    let active_prompt: String?
+    let patch_progress_current: UInt32?
+    let patch_progress_total: UInt32?
+    let active_job_dir: String?
     let notice: String?
+    let selected_display_index: Int
     let preset: String
+    let display_white_point_k: UInt32?
+    let display_luminance_nits: Float?
+    let display_tone_curve: String
+    let display_quality: String
+    let display_ccss_path: String?
+    let display_ccmx_summary: String?
     let dispcal_cli: String
     let primary_display: String
+    let displays: [DisplaySummaryDTO]
     let connected_instrument: String?
     let argyll_status: String
     let argyll_ready: Bool
     let argyll_manifest_summary: String
+    let config_custom_argyll_dir: String
+    let config_custom_jobs_dir: String
+    let config_wayland_dweb_port: UInt16
+    let config_data_dir: String
     let tuning_luminance_nits: Double
     let tuning_cct_k: Double
     let tuning_delta_e: Double
@@ -118,14 +156,27 @@ struct UiSnapshotDTO: Decodable {
     let verify_passed: Bool
     let printer_project_name: String
     let printer_color_space: String
+    let printer_paper_size: String
+    let printer_instrument_code: String
+    let printer_fwa: Bool
+    let printer_illuminant: String
+    let printer_ink_limit: UInt32
     let printer_total_patches: UInt32
     let printer_pages: UInt32
     let printer_rows_per_page: UInt32
     let printer_cols_per_row: UInt32
     let printer_completed_rows: UInt32
     let printer_active_row_label: String
+    let printer_failed_row: UInt32?
+    let printer_targen_cli: String
+    let printer_printtarg_cli: String
     let printer_chartread_cli: String
+    let printer_colprof_cli: String
+    let printer_status_note: String?
+    let scanner_target_kind: String
     let scanner_target_cht: String
+    let scanner_inner_shrink: Float
+    let scanner_zoom: Float
     let scanner_image_label: String
     let scanner_image_width: UInt32
     let scanner_image_height: UInt32
@@ -133,12 +184,16 @@ struct UiSnapshotDTO: Decodable {
     let scanner_clip_pct: Float
     let scanner_corners_norm: [[Float]]
     let scanner_active_corner: Int?
+    let scanner_flagged_patches: [String]
+    let scanner_ref_path: String?
     let spot_ambient_mode: Bool
     let spot_xyz: [Double]
     let spot_lab: [Double]
     let spot_cct_k: Double
+    let spot_lux: Double
     let spot_delta_e_ref: Double?
     let spot_cli: String
+    let installed_profiles: [String]
     let profile_selected_label: String
     let profile_compare_label: String?
     let profile_class: String
@@ -149,11 +204,11 @@ struct UiSnapshotDTO: Decodable {
     let profile_srgb_pct: Double?
     let profile_p3_pct: Double?
     let deploy_plan: DeployPlanDTO
+    let history_entries: [HistoryEntryDTO]
     let wireless_running: Bool
     let wireless_lan_url: String
     let wireless_sequence: UInt64
     let wireless_window_scale: Float
-    let wireless_qr_svg: String?
     let usb_instruments: [UsbInstrumentDTO]
     let raw_pty_log: [String]
     let strings: [String: String]
@@ -161,6 +216,118 @@ struct UiSnapshotDTO: Decodable {
     func t(_ key: String) -> String {
         strings[key] ?? key
     }
+
+    static let fallback = UiSnapshotDTO(
+        snapshot_version: 0,
+        route: "display",
+        locale: "zh-CN",
+        neutral_gray_locked: false,
+        effective_neutral_gray: false,
+        oled_panel_guard: false,
+        cie_use_uv_1976: false,
+        vcgt_tray_guard_active: false,
+        show_terminal_drawer: false,
+        tuning_hud_open: false,
+        live_job_running: false,
+        live_job_label: nil,
+        installing_argyll: false,
+        active_prompt: nil,
+        patch_progress_current: nil,
+        patch_progress_total: nil,
+        active_job_dir: nil,
+        notice: "FFI snapshot fallback",
+        selected_display_index: 0,
+        preset: "srgb_d65",
+        display_white_point_k: 6500,
+        display_luminance_nits: 120,
+        display_tone_curve: "gamma22",
+        display_quality: "medium",
+        display_ccss_path: nil,
+        display_ccmx_summary: nil,
+        dispcal_cli: "",
+        primary_display: "Display",
+        displays: [],
+        connected_instrument: nil,
+        argyll_status: "",
+        argyll_ready: false,
+        argyll_manifest_summary: "",
+        config_custom_argyll_dir: "",
+        config_custom_jobs_dir: "",
+        config_wayland_dweb_port: 8088,
+        config_data_dir: "",
+        tuning_luminance_nits: 120,
+        tuning_cct_k: 6500,
+        tuning_delta_e: 0,
+        tuning_r_pct: 0,
+        tuning_g_pct: 0,
+        tuning_b_pct: 0,
+        srgb_coverage_pct: 100,
+        p3_coverage_pct: 95,
+        adobe_rgb_coverage_pct: 85,
+        verify_mean_de: 0,
+        verify_p95_de: 0,
+        verify_max_de: 0,
+        verify_worst_patch: "",
+        verify_passed: true,
+        printer_project_name: "",
+        printer_color_space: "Rgb",
+        printer_paper_size: "A4",
+        printer_instrument_code: "i1",
+        printer_fwa: false,
+        printer_illuminant: "D50",
+        printer_ink_limit: 280,
+        printer_total_patches: 480,
+        printer_pages: 1,
+        printer_rows_per_page: 20,
+        printer_cols_per_row: 24,
+        printer_completed_rows: 0,
+        printer_active_row_label: "A",
+        printer_failed_row: nil,
+        printer_targen_cli: "",
+        printer_printtarg_cli: "",
+        printer_chartread_cli: "",
+        printer_colprof_cli: "",
+        printer_status_note: nil,
+        scanner_target_kind: "It872Reflective",
+        scanner_target_cht: "it8.cht",
+        scanner_inner_shrink: 0.8,
+        scanner_zoom: 1.0,
+        scanner_image_label: "",
+        scanner_image_width: 0,
+        scanner_image_height: 0,
+        scanner_image_bpp: 16,
+        scanner_clip_pct: 0,
+        scanner_corners_norm: [[0.06, 0.07], [0.94, 0.07], [0.94, 0.93], [0.06, 0.93]],
+        scanner_active_corner: nil,
+        scanner_flagged_patches: [],
+        scanner_ref_path: nil,
+        spot_ambient_mode: false,
+        spot_xyz: [0, 0, 0],
+        spot_lab: [0, 0, 0],
+        spot_cct_k: 6500,
+        spot_lux: 0,
+        spot_delta_e_ref: nil,
+        spot_cli: "",
+        installed_profiles: [],
+        profile_selected_label: "",
+        profile_compare_label: nil,
+        profile_class: "",
+        profile_color_space: "",
+        profile_size_bytes: 0,
+        profile_has_vcgt: false,
+        profile_has_mhc2: false,
+        profile_srgb_pct: nil,
+        profile_p3_pct: nil,
+        deploy_plan: DeployPlanDTO(backend_label: "", apply_command_preview: "", bypass_command_preview: "", notes: ""),
+        history_entries: [],
+        wireless_running: false,
+        wireless_lan_url: "",
+        wireless_sequence: 0,
+        wireless_window_scale: 0.1,
+        usb_instruments: [],
+        raw_pty_log: [],
+        strings: [:]
+    )
 }
 
 @MainActor
@@ -168,16 +335,28 @@ final class AchromaStore: ObservableObject {
     nonisolated(unsafe) private var handle: OpaquePointer?
     @Published var snapshot: UiSnapshotDTO
     @Published var showInspector: Bool = true
+    @Published var showTuningHud: Bool = false
     nonisolated(unsafe) private var pollTimer: Timer?
+
+    private var cachedScannerKey: String = ""
+    private var cachedScannerImage: CGImage?
+    private var cachedLoupeKey: String = ""
+    private var cachedLoupeImage: CGImage?
 
     init() {
         let h = achroma_create()
         self.handle = h
-        self.snapshot = AchromaStore.decodeSnapshot(from: achroma_snapshot_json(h))
+        self.snapshot = AchromaStore.decodeSnapshot(from: achroma_snapshot_json(h)) ?? .fallback
         self.pollTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.snapshot.live_job_running, let ptr = self.handle else { return }
-                self.snapshot = AchromaStore.decodeSnapshot(from: achroma_poll_job_json(ptr))
+                guard let self,
+                      (self.snapshot.live_job_running || self.snapshot.installing_argyll),
+                      let ptr = self.handle
+                else { return }
+                if let next = AchromaStore.decodeSnapshot(from: achroma_poll_job_json(ptr)),
+                   next.snapshot_version != self.snapshot.snapshot_version {
+                    self.snapshot = next
+                }
             }
         }
     }
@@ -197,7 +376,9 @@ final class AchromaStore: ObservableObject {
         let out = json.withCString { cstr in
             achroma_dispatch_json(h, cstr)
         }
-        snapshot = AchromaStore.decodeSnapshot(from: out)
+        if let next = AchromaStore.decodeSnapshot(from: out) {
+            snapshot = next
+        }
     }
 
     func send(_ type: String) {
@@ -221,21 +402,35 @@ final class AchromaStore: ObservableObject {
     }
 
     func fetchScannerImage(width: UInt32, height: UInt32) -> CGImage? {
+        let key = "\(snapshot.scanner_image_label)-\(snapshot.scanner_zoom)-\(width)x\(height)"
+        if key == cachedScannerKey, let img = cachedScannerImage {
+            return img
+        }
         guard let h = handle else { return nil }
         var len: Int = 0
         guard let ptr = achroma_scanner_rgba(h, width, height, &len), len > 0 else { return nil }
         defer { achroma_free_bytes(ptr, len) }
         let data = Data(bytes: ptr, count: len)
-        return makeCGImage(rgba: data, width: Int(width), height: Int(height))
+        let img = makeCGImage(rgba: data, width: Int(width), height: Int(height))
+        cachedScannerKey = key
+        cachedScannerImage = img
+        return img
     }
 
     func fetchLoupeImage(size: UInt32) -> CGImage? {
+        let key = "\(snapshot.snapshot_version)-\(size)"
+        if key == cachedLoupeKey, let img = cachedLoupeImage {
+            return img
+        }
         guard let h = handle else { return nil }
         var len: Int = 0
         guard let ptr = achroma_scanner_loupe_rgba(h, size, &len), len > 0 else { return nil }
         defer { achroma_free_bytes(ptr, len) }
         let data = Data(bytes: ptr, count: len)
-        return makeCGImage(rgba: data, width: Int(size), height: Int(size))
+        let img = makeCGImage(rgba: data, width: Int(size), height: Int(size))
+        cachedLoupeKey = key
+        cachedLoupeImage = img
+        return img
     }
 
     private func makeCGImage(rgba: Data, width: Int, height: Int) -> CGImage? {
@@ -255,14 +450,10 @@ final class AchromaStore: ObservableObject {
         )
     }
 
-    private static func decodeSnapshot(from raw: UnsafeMutablePointer<CChar>?) -> UiSnapshotDTO {
-        guard let raw else { fatalError("achroma_ffi returned null snapshot") }
+    private static func decodeSnapshot(from raw: UnsafeMutablePointer<CChar>?) -> UiSnapshotDTO? {
+        guard let raw else { return nil }
         defer { achroma_free_string(raw) }
         let str = String(cString: raw)
-        do {
-            return try JSONDecoder().decode(UiSnapshotDTO.self, from: Data(str.utf8))
-        } catch {
-            fatalError("Failed to decode UiSnapshotDTO: \(error)")
-        }
+        return try? JSONDecoder().decode(UiSnapshotDTO.self, from: Data(str.utf8))
     }
 }

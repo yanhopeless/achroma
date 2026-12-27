@@ -11,6 +11,7 @@ extern "C" {
 typedef struct AchromaHandle AchromaHandle;
 
 AchromaHandle *achroma_create(void);
+AchromaHandle *achroma_create_with_data_dir(const char *data_dir);
 void achroma_destroy(AchromaHandle *handle);
 
 char *achroma_snapshot_json(AchromaHandle *handle);

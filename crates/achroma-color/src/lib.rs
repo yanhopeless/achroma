@@ -20,7 +20,10 @@ pub use gamut::{
     polygon_area,
 };
 pub use icc::{IccSummary, VcgtCurve, inspect_icc_bytes, inspect_icc_file};
-pub use target_cht::{PatchBox, TargetKind, TargetTemplate, detect_patch_outliers};
+pub use target_cht::{
+    PatchBox, PatchOutlier, TargetKind, TargetTemplate, detect_patch_outliers,
+    detect_patch_outliers_in_quad,
+};
 pub use tiff_check::{
     Decoded16BitImage, ScannerImageAudit, audit_tiff_bytes, decode_16bit_tiff_bytes,
     synthesize_demo_target_16bit,

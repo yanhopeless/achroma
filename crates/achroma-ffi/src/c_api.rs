@@ -2,6 +2,7 @@
 
 use crate::controller::{AchromaController, ChartKind, UiCommand};
 use std::ffi::{CStr, CString, c_char};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::Mutex;
 
@@ -15,11 +16,10 @@ fn to_c_string(s: String) -> *mut c_char {
         .into_raw()
 }
 
-fn vec_to_raw_bytes(mut v: Vec<u8>, out_len: *mut usize) -> *mut u8 {
-    v.shrink_to_fit();
-    let len = v.len();
-    let ptr = v.as_mut_ptr();
-    std::mem::forget(v);
+fn vec_to_raw_bytes(v: Vec<u8>, out_len: *mut usize) -> *mut u8 {
+    let boxed: Box<[u8]> = v.into_boxed_slice();
+    let len = boxed.len();
+    let ptr = Box::into_raw(boxed) as *mut u8;
     if !out_len.is_null() {
         // SAFETY: Caller supplies a valid writable pointer when requesting length.
         unsafe {
@@ -37,11 +37,32 @@ pub extern "C" fn achroma_create() -> *mut AchromaHandle {
 }
 
 /// # Safety
-/// `handle` must be null or a pointer returned by `achroma_create` not yet freed.
+/// `data_dir` may be null or a valid NUL-terminated UTF-8 filesystem path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn achroma_create_with_data_dir(
+    data_dir: *const c_char,
+) -> *mut AchromaHandle {
+    let override_dir = if data_dir.is_null() {
+        None
+    } else {
+        // SAFETY: Caller guarantees valid C string when non-null.
+        unsafe { CStr::from_ptr(data_dir) }
+            .to_str()
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    Box::into_raw(Box::new(AchromaHandle {
+        inner: Mutex::new(AchromaController::new_with_data_dir(override_dir)),
+    }))
+}
+
+/// # Safety
+/// `handle` must be null or a pointer returned by `achroma_create*` not yet freed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn achroma_destroy(handle: *mut AchromaHandle) {
     if !handle.is_null() {
-        // SAFETY: Pointer came from `Box::into_raw` in `achroma_create`.
+        // SAFETY: Pointer came from `Box::into_raw` in `achroma_create*`.
         unsafe {
             drop(Box::from_raw(handle));
         }
@@ -49,7 +70,7 @@ pub unsafe extern "C" fn achroma_destroy(handle: *mut AchromaHandle) {
 }
 
 /// # Safety
-/// `handle` must be a valid non-null pointer from `achroma_create`.
+/// `handle` must be a valid non-null pointer from `achroma_create*`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn achroma_snapshot_json(handle: *mut AchromaHandle) -> *mut c_char {
     if handle.is_null() {
@@ -84,14 +105,17 @@ pub unsafe extern "C" fn achroma_dispatch_json(
     };
     let snap = match serde_json::from_str::<UiCommand>(text) {
         Ok(cmd) => ctrl.dispatch(cmd),
-        Err(_) => ctrl.snapshot(),
+        Err(e) => {
+            ctrl.record_dispatch_error(format!("Invalid command payload: {e}"));
+            ctrl.snapshot()
+        }
     };
     let json = serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_owned());
     to_c_string(json)
 }
 
 /// # Safety
-/// `handle` must be a valid pointer from `achroma_create`.
+/// `handle` must be a valid pointer from `achroma_create*`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn achroma_poll_job_json(handle: *mut AchromaHandle) -> *mut c_char {
     if handle.is_null() {
@@ -130,7 +154,7 @@ pub unsafe extern "C" fn achroma_chart_json(
     let Ok(ctrl) = h.inner.lock() else {
         return ptr::null_mut();
     };
-    let dl = ctrl.build_chart(kind, width, height);
+    let dl = ctrl.build_chart(kind, width.clamp(16.0, 4096.0), height.clamp(16.0, 4096.0));
     let json = serde_json::to_string(&dl).unwrap_or_else(|_| "{}".to_owned());
     to_c_string(json)
 }
@@ -152,7 +176,7 @@ pub unsafe extern "C" fn achroma_scanner_rgba(
     let Ok(ctrl) = h.inner.lock() else {
         return ptr::null_mut();
     };
-    let rgba = ctrl.render_scanner_rgba(width, height);
+    let rgba = ctrl.render_scanner_rgba(width.clamp(16, 4096), height.clamp(16, 4096));
     vec_to_raw_bytes(rgba, out_len)
 }
 
@@ -172,7 +196,7 @@ pub unsafe extern "C" fn achroma_scanner_loupe_rgba(
     let Ok(ctrl) = h.inner.lock() else {
         return ptr::null_mut();
     };
-    let Some(rgba) = ctrl.render_scanner_loupe_rgba(size) else {
+    let Some(rgba) = ctrl.render_scanner_loupe_rgba(size.clamp(32, 1024)) else {
         if !out_len.is_null() {
             // SAFETY: Valid pointer.
             unsafe {
@@ -200,10 +224,10 @@ pub unsafe extern "C" fn achroma_free_string(ptr: *mut c_char) {
 /// `ptr` and `len` must match a buffer returned by `achroma_scanner_*_rgba`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn achroma_free_bytes(ptr: *mut u8, len: usize) {
-    if !ptr.is_null() && len > 0 {
-        // SAFETY: Shrunk-to-fit Vec allocated in `vec_to_raw_bytes`.
+    if !ptr.is_null() {
+        // SAFETY: Boxed slice allocated via `Box::into_raw(v.into_boxed_slice())`.
         unsafe {
-            drop(Vec::from_raw_parts(ptr, len, len));
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len)));
         }
     }
 }
@@ -230,8 +254,14 @@ mod tests {
             achroma_free_string(next_ptr);
             assert!(next_str.contains("\"route\":\"profiles\""));
 
-            let kind = CString::new("profile_dual_cie").unwrap();
-            let chart_ptr = achroma_chart_json(h, kind.as_ptr(), 300.0, 200.0);
+            let bad = CString::new(r#"{"type":"nonexistent"}"#).unwrap();
+            let err_ptr = achroma_dispatch_json(h, bad.as_ptr());
+            let err_str = CStr::from_ptr(err_ptr).to_str().unwrap().to_owned();
+            achroma_free_string(err_ptr);
+            assert!(err_str.contains("Invalid command payload"));
+
+            let kind = CString::new("wireless_qr").unwrap();
+            let chart_ptr = achroma_chart_json(h, kind.as_ptr(), 180.0, 180.0);
             let chart_str = CStr::from_ptr(chart_ptr).to_str().unwrap().to_owned();
             achroma_free_string(chart_ptr);
             assert!(chart_str.contains("\"ops\""));

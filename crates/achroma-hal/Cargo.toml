@@ -8,5 +8,6 @@ license.workspace = true
 serde.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["event"] }
 wayland-client.workspace = true
 wayland-protocols.workspace = true

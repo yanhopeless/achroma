@@ -284,7 +284,10 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
 
     #[cfg(target_os = "android")]
     {
-        let dir = PathBuf::from("/sdcard/Download/Achroma");
+        let dir = std::env::var("ACHROMA_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("profiles");
         PlatformCapabilities {
             platform: HostPlatform::Android,
             display_pipeline: DisplayPipelineStatus::AndroidVerifyAndExportOnly,

@@ -203,13 +203,55 @@ fn sample_trc(trc: &ToneReprCurve, samples: usize) -> Vec<f32> {
                 .map(|i| (i as f32 / (n - 1) as f32).powf(gamma.max(0.1)))
                 .collect()
         }
-        ToneReprCurve::Parametric(params) if !params.is_empty() => {
-            let g = params[0].max(0.1);
-            (0..n)
-                .map(|i| (i as f32 / (n - 1) as f32).powf(g))
-                .collect()
-        }
+        ToneReprCurve::Parametric(params) if !params.is_empty() => (0..n)
+            .map(|i| {
+                let x = i as f32 / (n - 1) as f32;
+                eval_icc_parametric(params, x).clamp(0.0, 1.0)
+            })
+            .collect(),
         _ => (0..n).map(|i| i as f32 / (n - 1) as f32).collect(),
+    }
+}
+
+/// Evaluates ICC v4 parametric curve types 0–4 (`params` length 1, 3, 4, 5, or 7).
+fn eval_icc_parametric(p: &[f32], x: f32) -> f32 {
+    match p.len() {
+        1 => x.max(0.0).powf(p[0].max(0.05)),
+        3 => {
+            let (g, a, b) = (p[0], p[1], p[2]);
+            let thresh = if a.abs() > 1e-6 { -b / a } else { 0.0 };
+            if x >= thresh {
+                (a * x + b).max(0.0).powf(g.max(0.05))
+            } else {
+                0.0
+            }
+        }
+        4 => {
+            let (g, a, b, c) = (p[0], p[1], p[2], p[3]);
+            let thresh = if a.abs() > 1e-6 { -b / a } else { 0.0 };
+            if x >= thresh {
+                (a * x + b).max(0.0).powf(g.max(0.05)) + c
+            } else {
+                c
+            }
+        }
+        5 => {
+            let (g, a, b, c, d) = (p[0], p[1], p[2], p[3], p[4]);
+            if x >= d {
+                (a * x + b).max(0.0).powf(g.max(0.05))
+            } else {
+                c * x
+            }
+        }
+        7.. => {
+            let (g, a, b, c, d, e, f) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
+            if x >= d {
+                (a * x + b).max(0.0).powf(g.max(0.05)) + e
+            } else {
+                c * x + f
+            }
+        }
+        _ => x,
     }
 }
 

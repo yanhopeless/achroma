@@ -100,29 +100,53 @@ pub fn detect_patch_outliers(
     img_h: u32,
     variance_threshold_pct: f32,
 ) -> Vec<PatchOutlier> {
+    detect_patch_outliers_in_quad(
+        template,
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        rgb16,
+        img_w,
+        img_h,
+        variance_threshold_pct,
+    )
+}
+
+/// Checks sampled inner boxes projected through the user-aligned 4-corner fiducial quad `[TL, TR, BR, BL]`.
+pub fn detect_patch_outliers_in_quad(
+    template: &TargetTemplate,
+    corners_norm: [(f32, f32); 4],
+    rgb16: &[u16],
+    img_w: u32,
+    img_h: u32,
+    variance_threshold_pct: f32,
+) -> Vec<PatchOutlier> {
     let mut outliers = Vec::new();
     if img_w == 0 || img_h == 0 || rgb16.len() < (img_w as usize * img_h as usize * 3) {
         return outliers;
     }
 
-    for b in &template.boxes {
-        let x0 = ((b.u0 * img_w as f32) as u32).min(img_w - 1);
-        let x1 = ((b.u1 * img_w as f32) as u32).clamp(x0 + 1, img_w);
-        let y0 = ((b.v0 * img_h as f32) as u32).min(img_h - 1);
-        let y1 = ((b.v1 * img_h as f32) as u32).clamp(y0 + 1, img_h);
+    let proj = |u: f32, v: f32| -> (f32, f32) {
+        let top_x = corners_norm[0].0 + (corners_norm[1].0 - corners_norm[0].0) * u;
+        let top_y = corners_norm[0].1 + (corners_norm[1].1 - corners_norm[0].1) * u;
+        let bot_x = corners_norm[3].0 + (corners_norm[2].0 - corners_norm[3].0) * u;
+        let bot_y = corners_norm[3].1 + (corners_norm[2].1 - corners_norm[3].1) * u;
+        (top_x + (bot_x - top_x) * v, top_y + (bot_y - top_y) * v)
+    };
 
+    for b in &template.boxes {
         let mut count = 0_u64;
         let mut sum = 0.0_f64;
         let mut sum_sq = 0.0_f64;
         let mut clipped = false;
 
-        let step_x = ((x1 - x0) / 8).max(1);
-        let step_y = ((y1 - y0) / 8).max(1);
-        let mut y = y0;
-        while y < y1 {
-            let mut x = x0;
-            while x < x1 {
-                let idx = ((y as usize) * (img_w as usize) + (x as usize)) * 3;
+        let samples = 6_u32;
+        for sy in 0..samples {
+            let fv = b.v0 + (b.v1 - b.v0) * ((sy as f32 + 0.5) / samples as f32);
+            for sx in 0..samples {
+                let fu = b.u0 + (b.u1 - b.u0) * ((sx as f32 + 0.5) / samples as f32);
+                let (pu, pv) = proj(fu, fv);
+                let px = ((pu.clamp(0.0, 1.0) * (img_w - 1) as f32).round() as u32).min(img_w - 1);
+                let py = ((pv.clamp(0.0, 1.0) * (img_h - 1) as f32).round() as u32).min(img_h - 1);
+                let idx = ((py as usize) * (img_w as usize) + (px as usize)) * 3;
                 let r = rgb16[idx];
                 let g = rgb16[idx + 1];
                 let bl = rgb16[idx + 2];
@@ -134,9 +158,7 @@ pub fn detect_patch_outliers(
                 sum += luma;
                 sum_sq += luma * luma;
                 count += 1;
-                x += step_x;
             }
-            y += step_y;
         }
 
         if count > 1 {

@@ -90,17 +90,3 @@ pub fn rgba_to_texture(rgba: Vec<u8>, width: i32, height: i32) -> gdk::MemoryTex
     let bytes = glib::Bytes::from_owned(rgba);
     gdk::MemoryTexture::new(width, height, gdk::MemoryFormat::R8g8b8a8, &bytes, stride)
 }
-
-/// Renders an inline SVG string (such as our pure-Rust QR code) into a native `gtk::Picture`.
-pub fn svg_picture(svg: &str, size: i32) -> gtk::Picture {
-    let pic = gtk::Picture::builder()
-        .width_request(size)
-        .height_request(size)
-        .can_shrink(true)
-        .build();
-    let bytes = glib::Bytes::from_owned(svg.as_bytes().to_vec());
-    if let Ok(tex) = gdk::Texture::from_bytes(&bytes) {
-        pic.set_paintable(Some(&tex));
-    }
-    pic
-}

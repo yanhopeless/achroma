@@ -1,23 +1,25 @@
 //! Unidirectional state machine covering Display, Printer, Scanner, Spot, Profiles,
-//! Calibration History, Wireless Patch Server, and 4-platform native shell UI state.
+//! Calibration History, Persistent Settings (`config.toml`), Closed-Loop Job Sessions,
+//! and Wireless Patch Server/Receiver state shared across all 4 native UI shells.
 
 use crate::i18n::Locale;
 use achroma_argyll::command::{
-    CalQuality, ChartReadArgs, DisplayCalArgs, PrintTargArgs, SpotReadArgs, TargetGenArgs,
-    ToneCurveTarget,
+    CalQuality, ChartReadArgs, ColProfAlgorithm, ColProfArgs, DispReadArgs, DisplayCalArgs,
+    PrintTargArgs, ScanInArgs, SpotReadArgs, TargetGenArgs, ToneCurveTarget,
 };
 use achroma_argyll::mock::{
     MOCK_COLORMUNKI_DIAL_PROMPT, MOCK_I1DISPLAY_DISPCAL, MOCK_I1PRO_CHARTREAD,
     MOCK_SPYDER_PERMISSION_ERROR, replay_transcript,
 };
 use achroma_argyll::{
-    ArgyllEvent, BinaryAvailability, InstrumentFamily, SpotReading, TuningReading, discover_argyll,
+    ArgyllEvent, BinaryAvailability, InstrumentFamily, InstrumentPrompt, SpotReading,
+    TuningReading, discover_argyll,
 };
 use achroma_charts::{CornerQuad, SheetLayoutSpec, compute_sheet_layout};
 use achroma_color::{
     DISPLAY_P3_PRIMARIES, Decoded16BitImage, GamutMetrics, IccSummary, Lab, SRGB_PRIMARIES,
     TargetKind, TargetTemplate, VerificationReport, VerificationSample, compute_gamut_metrics,
-    decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers, evaluate_verification,
+    decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, evaluate_verification,
     inspect_icc_bytes, inspect_icc_file, synthesize_demo_target_16bit,
 };
 use achroma_hal::{
@@ -25,8 +27,9 @@ use achroma_hal::{
     detect_platform_capabilities, scan_installed_profiles,
 };
 use achroma_session::{
-    CalibrationHistoryEntry, CalibrationHistoryLedger, ColProjBundle, HtmlReportInput,
-    PrinterColorSpace, render_self_contained_html_report, row_index_to_label,
+    AchromaConfig, CalibrationHistoryEntry, CalibrationHistoryLedger, ColProjBundle,
+    HtmlReportInput, PrinterColorSpace, default_app_data_dir, render_self_contained_html_report,
+    row_index_to_label, utc_now_iso8601,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -81,8 +84,9 @@ impl ShellOverride {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettingsTab {
     General,
+    Targets,
     Runtime,
-    Preview,
+    About,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -92,6 +96,9 @@ pub struct PrinterState {
     pub instrument_code: String,
     pub paper_size: String,
     pub total_patches: u32,
+    pub cmyk_ink_limit: u32,
+    pub fwa_compensation: bool,
+    pub illuminant: String,
     pub layout: SheetLayoutSpec,
     pub completed_rows: u32,
     pub failed_row: Option<u32>,
@@ -109,6 +116,9 @@ impl Default for PrinterState {
             instrument_code: "i1".to_owned(),
             paper_size: "A4".to_owned(),
             total_patches: 480,
+            cmyk_ink_limit: 280,
+            fwa_compensation: false,
+            illuminant: "D50".to_owned(),
             layout,
             completed_rows: 3,
             failed_row: None,
@@ -127,7 +137,7 @@ impl PrinterState {
         )
     }
 
-    pub fn targen_cli(&self) -> String {
+    pub fn targen_args(&self) -> TargetGenArgs {
         let cs_flag = match self.color_space {
             PrinterColorSpace::Rgb => "-d2",
             PrinterColorSpace::Cmyk => "-d4",
@@ -137,29 +147,54 @@ impl PrinterState {
             color_space_flag: cs_flag.to_owned(),
             total_patches: self.total_patches,
             gray_steps: 32,
-            total_ink_limit: (self.color_space == PrinterColorSpace::Cmyk).then_some(280),
+            total_ink_limit: (self.color_space == PrinterColorSpace::Cmyk)
+                .then_some(self.cmyk_ink_limit),
             output_stem: self.project_name.clone(),
         }
-        .preview_command_line()
     }
 
-    pub fn printtarg_cli(&self) -> String {
+    pub fn targen_cli(&self) -> String {
+        self.targen_args().preview_command_line()
+    }
+
+    pub fn printtarg_args(&self) -> PrintTargArgs {
         PrintTargArgs {
             instrument_flag: self.instrument_code.clone(),
             paper_size: self.paper_size.clone(),
             tiff_dpi: 300,
             stem: self.project_name.clone(),
         }
-        .preview_command_line()
     }
 
-    pub fn chartread_cli(&self) -> String {
+    pub fn printtarg_cli(&self) -> String {
+        self.printtarg_args().preview_command_line()
+    }
+
+    pub fn chartread_args(&self) -> ChartReadArgs {
         ChartReadArgs {
             resume_partial: self.completed_rows > 0,
             patch_mode: false,
             stem: self.project_name.clone(),
         }
-        .preview_command_line()
+    }
+
+    pub fn chartread_cli(&self) -> String {
+        self.chartread_args().preview_command_line()
+    }
+
+    pub fn colprof_args(&self) -> ColProfArgs {
+        ColProfArgs {
+            algorithm: ColProfAlgorithm::LabLut,
+            quality: CalQuality::High,
+            description: format!("{} ({})", self.project_name, self.paper_size),
+            fwa_compensation: self.fwa_compensation,
+            illuminant: self.illuminant.clone(),
+            input_stem: self.project_name.clone(),
+        }
+    }
+
+    pub fn colprof_cli(&self) -> String {
+        self.colprof_args().preview_command_line()
     }
 
     pub fn to_bundle(&self) -> ColProjBundle {
@@ -189,14 +224,19 @@ impl PrinterState {
             self.paper_size = paper.clone();
         }
         if let Some(sp) = &bundle.manifest.strip_progress {
+            let total_patches = sp.total_rows * sp.cols_per_row * sp.pages.max(1);
+            self.total_patches = total_patches;
             self.layout = SheetLayoutSpec {
-                pages: sp.pages,
+                pages: sp.pages.max(1),
                 rows_per_page: sp.total_rows,
                 cols_per_row: sp.cols_per_row,
-                total_patches: sp.total_rows * sp.cols_per_row * sp.pages.max(1),
+                total_patches,
             };
             self.completed_rows = sp.completed_rows.len() as u32;
-            self.failed_row = None;
+            self.failed_row = sp
+                .failed_row
+                .as_deref()
+                .and_then(|label| (0..sp.total_rows).find(|&idx| row_index_to_label(idx) == label));
         }
     }
 }
@@ -215,6 +255,8 @@ pub struct ScannerCanvasState {
     pub active_corner: Option<usize>,
     pub dragging_corner: bool,
     pub flagged_patches: Vec<String>,
+    pub image_path: Option<PathBuf>,
+    pub ref_path: Option<PathBuf>,
     pub image: Arc<Decoded16BitImage>,
 }
 
@@ -229,6 +271,8 @@ impl PartialEq for ScannerCanvasState {
             && self.active_corner == other.active_corner
             && self.dragging_corner == other.dragging_corner
             && self.flagged_patches == other.flagged_patches
+            && self.image_path == other.image_path
+            && self.ref_path == other.ref_path
             && Arc::ptr_eq(&self.image, &other.image)
     }
 }
@@ -236,7 +280,7 @@ impl PartialEq for ScannerCanvasState {
 impl Default for ScannerCanvasState {
     fn default() -> Self {
         let image = Arc::new(synthesize_demo_target_16bit(720, 480));
-        Self {
+        let mut s = Self {
             target_kind: TargetKind::It872Reflective,
             inner_shrink: 0.80,
             zoom: 1.0,
@@ -250,9 +294,13 @@ impl Default for ScannerCanvasState {
             ],
             active_corner: None,
             dragging_corner: false,
-            flagged_patches: vec!["B04".to_owned()],
+            flagged_patches: Vec::new(),
+            image_path: None,
+            ref_path: None,
             image,
-        }
+        };
+        s.recompute_outliers();
+        s
     }
 }
 
@@ -269,6 +317,20 @@ impl ScannerCanvasState {
         ];
         self.active_corner = None;
         self.dragging_corner = false;
+        self.recompute_outliers();
+    }
+
+    pub fn recompute_outliers(&mut self) {
+        let tmpl = TargetTemplate::build(self.target_kind, self.inner_shrink);
+        let outliers = detect_patch_outliers_in_quad(
+            &tmpl,
+            self.corners_norm,
+            &self.image.rgb16,
+            self.image.width,
+            self.image.height,
+            4.0,
+        );
+        self.flagged_patches = outliers.into_iter().take(12).map(|o| o.patch_id).collect();
     }
 
     /// Computes normalized visible crop window `(u0, v0, span_u, span_v)` for current zoom/pan.
@@ -302,13 +364,29 @@ impl ScannerCanvasState {
         (u, v)
     }
 
-    pub fn load_decoded_image(&mut self, decoded: Decoded16BitImage) {
-        let tmpl = TargetTemplate::build(self.target_kind, self.inner_shrink);
-        let outliers =
-            detect_patch_outliers(&tmpl, &decoded.rgb16, decoded.width, decoded.height, 4.0);
-        self.flagged_patches = outliers.into_iter().take(12).map(|o| o.patch_id).collect();
+    pub fn load_decoded_image(&mut self, decoded: Decoded16BitImage, path: Option<PathBuf>) {
+        self.image_path = path;
         self.image = Arc::new(decoded);
         self.reset_view_and_corners();
+    }
+
+    pub fn scanin_cli(&self, cht_path: &Path, output_ti3: &Path) -> String {
+        let tiff = self
+            .image_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&self.image.label));
+        let ref_file = self
+            .ref_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("reference.txt"));
+        ScanInArgs {
+            tiff_path: tiff,
+            cht_path: cht_path.to_path_buf(),
+            ref_path: ref_file,
+            output_ti3: output_ti3.to_path_buf(),
+            diagnostic_image: Some(output_ti3.with_extension("diag.tif")),
+        }
+        .preview_command_line()
     }
 }
 
@@ -318,6 +396,8 @@ pub struct SpotState {
     pub current: SpotReading,
     pub reference_lab: Option<Lab>,
     pub delta_e_to_ref: Option<f64>,
+    /// Live or reference spectral power distribution pairs `(wavelength_nm, relative_power)`.
+    pub spectrum: Vec<(f32, f32)>,
 }
 
 impl Default for SpotState {
@@ -332,6 +412,14 @@ impl Default for SpotState {
             },
             reference_lab: None,
             delta_e_to_ref: None,
+            spectrum: vec![
+                (400.0, 0.05),
+                (452.0, 0.92),
+                (525.0, 0.58),
+                (615.0, 0.84),
+                (632.0, 1.00),
+                (700.0, 0.08),
+            ],
         }
     }
 }
@@ -407,6 +495,15 @@ pub struct WirelessPatchUiState {
     pub g: f32,
     pub b: f32,
     pub window_scale: f32,
+    // Receiver mode (Android / secondary device displaying patches from desktop server)
+    pub receiver_url: String,
+    pub receiver_active: bool,
+    pub receiver_r: f32,
+    pub receiver_g: f32,
+    pub receiver_b: f32,
+    pub receiver_scale: f32,
+    pub receiver_seq: u64,
+    pub receiver_status: String,
 }
 
 impl Default for WirelessPatchUiState {
@@ -419,12 +516,22 @@ impl Default for WirelessPatchUiState {
             g: 0.85,
             b: 0.85,
             window_scale: 0.10,
+            receiver_url: String::new(),
+            receiver_active: false,
+            receiver_r: 0.5,
+            receiver_g: 0.5,
+            receiver_b: 0.5,
+            receiver_scale: 0.12,
+            receiver_seq: 0,
+            receiver_status: String::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
+    pub data_dir: PathBuf,
+    pub config: AchromaConfig,
     pub route: Route,
     pub locale: Locale,
     /// User manual lock for neutral gray across all views.
@@ -440,8 +547,13 @@ pub struct AppState {
     pub macos_inspector_open: bool,
     pub settings_tab: SettingsTab,
     pub shell_override: ShellOverride,
+    pub selected_display_index: usize,
     pub preset: DisplayPreset,
     pub display_args: DisplayCalArgs,
+    pub ccmx_summary: Option<String>,
+    pub active_job_dir: Option<PathBuf>,
+    pub patch_progress: Option<(u32, u32)>,
+    pub active_prompt: Option<String>,
     pub argyll_status: BinaryAvailability,
     pub connected_instrument: Option<(String, InstrumentFamily)>,
     pub live_tuning: TuningReading,
@@ -462,9 +574,18 @@ pub struct AppState {
 
 impl Default for AppState {
     fn default() -> Self {
+        Self::new_with_data_dir(None)
+    }
+}
+
+impl AppState {
+    pub fn new_with_data_dir(override_dir: Option<PathBuf>) -> Self {
+        let data_dir = default_app_data_dir(override_dir.as_deref());
+        let config = AchromaConfig::load_or_default(&data_dir);
         let capabilities = detect_platform_capabilities();
         let installed_profiles = scan_installed_profiles(&capabilities.profile_search_dirs);
-        let argyll_status = discover_argyll(None);
+        let custom_argyll = config.custom_argyll_dir.as_deref().map(Path::new);
+        let argyll_status = discover_argyll(custom_argyll);
 
         let sample_verify = evaluate_verification(&default_verification_patches(), 1.5, 3.0);
         let gamut_metrics = compute_gamut_metrics(&DISPLAY_P3_PRIMARIES);
@@ -473,20 +594,28 @@ impl Default for AppState {
         if let Some(first_path) = installed_profiles.first()
             && let Ok(parsed) = inspect_icc_file(first_path)
         {
-            let name = first_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| first_path.display().to_string());
+            let name = filename_or_full(first_path);
             profile_inspector.selected_path = Some(first_path.clone());
             profile_inspector.selected_label = name;
             profile_inspector.selected = parsed;
         }
 
-        let ledger_path = CalibrationHistoryLedger::default_ledger_path();
+        let selected_display_index = config
+            .preferred_display_connector
+            .as_deref()
+            .and_then(|conn| {
+                capabilities
+                    .displays
+                    .iter()
+                    .position(|d| d.connector == conn)
+            })
+            .unwrap_or(0);
+
+        let ledger_path = data_dir.join("history.json");
         let mut history_ledger = CalibrationHistoryLedger::load_or_default(&ledger_path);
         if history_ledger.entries.is_empty() {
-            let d_key = primary_display_key(&capabilities);
-            let d_name = primary_display_name(&capabilities);
+            let d_key = display_key_at(&capabilities, selected_display_index);
+            let d_name = display_name_at(&capabilities, selected_display_index);
             history_ledger.push_entry(CalibrationHistoryEntry {
                 id: "seed-01".into(),
                 timestamp_utc: "2026-11-18T10:15:00Z".into(),
@@ -537,21 +666,46 @@ impl Default for AppState {
             });
         }
 
-        let mut display_args = DisplayCalArgs::default();
+        let mut display_args = DisplayCalArgs {
+            display_index: capabilities
+                .displays
+                .get(selected_display_index)
+                .map(|d| d.index)
+                .unwrap_or(1),
+            white_point_kelvin: Some(config.default_white_point_k),
+            white_level_nits: Some(config.default_luminance_nits),
+            tone_curve: parse_tone_curve(&config.default_tone_curve),
+            quality: parse_quality(&config.default_quality),
+            patch_scale: if config.oled_panel_guard { 0.45 } else { 1.0 },
+            black_background: true,
+            ..Default::default()
+        };
         if capabilities.wayland.active {
-            // Native Wayland sessions use ArgyllCMS `-dweb` paired with Achroma's
-            // pure-Rust `wp_color_management_surface_v1` identity patch window.
-            display_args.web_port = Some(8088);
+            display_args.web_port = Some(config.wayland_dweb_port);
         }
 
+        let locale = if config.locale.eq_ignore_ascii_case("en-US") {
+            Locale::EnUs
+        } else {
+            Locale::ZhCn
+        };
+
+        let wireless = WirelessPatchUiState {
+            window_scale: if config.oled_panel_guard { 0.10 } else { 0.25 },
+            receiver_url: config.wireless_receiver_url.clone(),
+            ..Default::default()
+        };
+
         Self {
+            data_dir,
+            locale,
+            neutral_gray_locked: config.neutral_gray_locked,
+            oled_panel_guard: config.oled_panel_guard,
+            cie_use_uv_1976: config.cie_use_uv_1976,
+            vcgt_tray_guard_active: config.vcgt_tray_guard_active
+                && capabilities.supports_vcgt_tray_guard,
+            config,
             route: Route::Display,
-            locale: Locale::ZhCn,
-            // Default to OS-native theme & backdrop when browsing; auto-neutral-gray during measurement.
-            neutral_gray_locked: false,
-            oled_panel_guard: false,
-            cie_use_uv_1976: false,
-            vcgt_tray_guard_active: capabilities.supports_vcgt_tray_guard,
             show_terminal_drawer: false,
             tuning_hud_open: false,
             settings_window_open: false,
@@ -560,8 +714,13 @@ impl Default for AppState {
             macos_inspector_open: true,
             settings_tab: SettingsTab::General,
             shell_override: ShellOverride::from_env(),
+            selected_display_index,
             preset: DisplayPreset::SrgbD65,
             display_args,
+            ccmx_summary: None,
+            active_job_dir: None,
+            patch_progress: None,
+            active_prompt: None,
             argyll_status,
             connected_instrument: None,
             live_tuning: TuningReading {
@@ -584,9 +743,51 @@ impl Default for AppState {
             printer: PrinterState::default(),
             scanner: ScannerCanvasState::default(),
             spot: SpotState::default(),
-            wireless: WirelessPatchUiState::default(),
+            wireless,
             wayland_patch: WaylandPatchUiState::default(),
             capabilities,
+        }
+    }
+
+    pub fn jobs_root_dir(&self) -> PathBuf {
+        self.config
+            .custom_jobs_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.data_dir.join("jobs"))
+    }
+
+    pub fn history_ledger_path(&self) -> PathBuf {
+        self.data_dir.join("history.json")
+    }
+
+    pub fn persist_config(&self) {
+        let _ = self.config.save(&self.data_dir);
+    }
+
+    pub fn dispread_args(&self, cal_file: Option<PathBuf>, ti1_stem: String) -> DispReadArgs {
+        DispReadArgs {
+            display_index: self.display_args.display_index,
+            mode_flag: self.display_args.mode_flag,
+            cal_file,
+            web_port: self.display_args.web_port,
+            ti1_stem,
+        }
+    }
+
+    pub fn display_colprof_args(&self, stem: String) -> ColProfArgs {
+        ColProfArgs {
+            algorithm: ColProfAlgorithm::CurvesMatrix,
+            quality: self.display_args.quality,
+            description: format!(
+                "{} {}K",
+                self.primary_display_name(),
+                self.display_args.white_point_kelvin.unwrap_or(6500)
+            ),
+            fwa_compensation: false,
+            illuminant: "D65".to_owned(),
+            input_stem: stem,
         }
     }
 }
@@ -607,7 +808,23 @@ pub enum Action {
     SetLinuxPrefsModalOpen(bool),
     SetSettingsTab(SettingsTab),
     SetShellOverride(ShellOverride),
+    // Display targets & multi-display
+    SelectDisplay(usize),
     ApplyDisplayPreset(DisplayPreset),
+    SetDisplayWhitePoint(Option<u32>),
+    SetDisplayLuminance(Option<f32>),
+    SetDisplayToneCurve(ToneCurveTarget),
+    SetDisplayQuality(CalQuality),
+    SetDisplayCcssPath(Option<PathBuf>),
+    SetCcmxSummary(Option<String>),
+    SetActiveJobDir(Option<PathBuf>),
+    // Settings & persistence
+    SetCustomArgyllDir(Option<String>),
+    SetCustomJobsDir(Option<String>),
+    SetWaylandDwebPort(u16),
+    SaveDefaultTargetsFromCurrent,
+    ResetConfigToDefaults,
+    // Argyll runtime & history
     ApplyArgyllEvent(ArgyllEvent),
     ReplayMockInstrument(InstrumentFamily),
     SendRawTerminalKey(String),
@@ -615,8 +832,14 @@ pub enum Action {
     RecordCalibrationSnapshot,
     SetNotice(Option<String>),
     // Printer actions
+    SetPrinterProjectName(String),
     SetPrinterPatchCount(u32),
     SetPrinterColorSpace(PrinterColorSpace),
+    SetPrinterPaperSize(String),
+    SetPrinterInstrument(String),
+    SetPrinterFwa(bool),
+    SetPrinterIlluminant(String),
+    SetPrinterInkLimit(u32),
     PrinterSimulateStripPass,
     PrinterSimulateStripSpeedError,
     PrinterCalibrateWhiteTile,
@@ -635,9 +858,11 @@ pub enum Action {
     },
     ScannerEndDrag,
     ScannerLoadTiffBytes {
+        path: Option<PathBuf>,
         label: String,
         bytes: Vec<u8>,
     },
+    SetScannerRefPath(PathBuf),
     // Spot actions
     SpotToggleAmbient,
     SpotSetReference,
@@ -668,7 +893,7 @@ pub enum Action {
         g: f32,
         b: f32,
     },
-    // Wireless patch state sync
+    // Wireless patch state sync (server & receiver)
     SetWirelessServerState {
         running: bool,
         lan_url: String,
@@ -678,6 +903,16 @@ pub enum Action {
         g: f32,
         b: f32,
         sequence: u64,
+    },
+    SetWirelessReceiverUrl(String),
+    SetWirelessReceiverActive(bool),
+    UpdateWirelessReceiverPatch {
+        r: f32,
+        g: f32,
+        b: f32,
+        scale: f32,
+        sequence: u64,
+        status: String,
     },
 }
 
@@ -690,17 +925,18 @@ impl AppState {
     }
 
     pub fn primary_display_key(&self) -> String {
-        primary_display_key(&self.capabilities)
+        display_key_at(&self.capabilities, self.selected_display_index)
     }
 
     pub fn primary_display_name(&self) -> String {
-        primary_display_name(&self.capabilities)
+        display_name_at(&self.capabilities, self.selected_display_index)
     }
 
     pub fn primary_connector(&self) -> String {
         self.capabilities
             .displays
-            .first()
+            .get(self.selected_display_index)
+            .or_else(|| self.capabilities.displays.first())
             .map(|d| d.connector.clone())
             .unwrap_or_else(|| "DP-1".to_owned())
     }
@@ -734,11 +970,12 @@ impl AppState {
             .as_ref()
             .map(|(m, _)| m.as_str())
             .unwrap_or("i1DisplayPro (Reference)");
+        let now_utc = utc_now_iso8601();
         render_self_contained_html_report(&HtmlReportInput {
             title: "Achroma Display Verification Report",
             display_name: &self.primary_display_name(),
             instrument_name: instrument,
-            timestamp_utc: "2026-12-27T00:00:00Z",
+            timestamp_utc: &now_utc,
             white_point_cct_k: self.live_tuning.cct_kelvin,
             luminance_nits: self.live_tuning.luminance_nits,
             measured_primaries: primaries,
@@ -750,17 +987,38 @@ impl AppState {
     pub fn reduce(&mut self, action: Action) {
         match action {
             Action::Navigate(r) => self.route = r,
-            Action::ToggleLocale => self.locale = self.locale.toggle(),
-            Action::ToggleNeutralGrayLock => self.neutral_gray_locked = !self.neutral_gray_locked,
+            Action::ToggleLocale => {
+                self.locale = self.locale.toggle();
+                self.config.locale = match self.locale {
+                    Locale::ZhCn => "zh-CN".to_owned(),
+                    Locale::EnUs => "en-US".to_owned(),
+                };
+                self.persist_config();
+            }
+            Action::ToggleNeutralGrayLock => {
+                self.neutral_gray_locked = !self.neutral_gray_locked;
+                self.config.neutral_gray_locked = self.neutral_gray_locked;
+                self.persist_config();
+            }
             Action::ToggleOledGuard => {
                 self.oled_panel_guard = !self.oled_panel_guard;
+                self.config.oled_panel_guard = self.oled_panel_guard;
                 self.display_args.patch_scale = if self.oled_panel_guard { 0.45 } else { 1.0 };
                 self.display_args.black_background = true;
                 self.wireless.window_scale = if self.oled_panel_guard { 0.10 } else { 0.25 };
+                self.persist_config();
             }
-            Action::ToggleCieMode => self.cie_use_uv_1976 = !self.cie_use_uv_1976,
+            Action::ToggleCieMode => {
+                self.cie_use_uv_1976 = !self.cie_use_uv_1976;
+                self.config.cie_use_uv_1976 = self.cie_use_uv_1976;
+                self.persist_config();
+            }
             Action::ToggleTerminalDrawer => self.show_terminal_drawer = !self.show_terminal_drawer,
-            Action::ToggleVcgtGuard => self.vcgt_tray_guard_active = !self.vcgt_tray_guard_active,
+            Action::ToggleVcgtGuard => {
+                self.vcgt_tray_guard_active = !self.vcgt_tray_guard_active;
+                self.config.vcgt_tray_guard_active = self.vcgt_tray_guard_active;
+                self.persist_config();
+            }
             Action::ToggleSidebarCollapsed => self.sidebar_collapsed = !self.sidebar_collapsed,
             Action::ToggleMacOsInspector => self.macos_inspector_open = !self.macos_inspector_open,
             Action::SetTuningHudOpen(open) => self.tuning_hud_open = open,
@@ -768,6 +1026,15 @@ impl AppState {
             Action::SetLinuxPrefsModalOpen(open) => self.linux_prefs_modal_open = open,
             Action::SetSettingsTab(tab) => self.settings_tab = tab,
             Action::SetShellOverride(ov) => self.shell_override = ov,
+            Action::SelectDisplay(idx) => {
+                if idx < self.capabilities.displays.len() {
+                    self.selected_display_index = idx;
+                    let d = &self.capabilities.displays[idx];
+                    self.display_args.display_index = d.index;
+                    self.config.preferred_display_connector = Some(d.connector.clone());
+                    self.persist_config();
+                }
+            }
             Action::ApplyDisplayPreset(preset) => {
                 self.preset = preset;
                 match preset {
@@ -776,6 +1043,7 @@ impl AppState {
                         self.display_args.white_level_nits = Some(120.0);
                         self.display_args.tone_curve = ToneCurveTarget::Gamma22;
                         self.display_args.quality = CalQuality::Medium;
+                        self.display_args.output_stem = "display_srgb_d65".to_owned();
                         self.gamut_metrics = compute_gamut_metrics(&SRGB_PRIMARIES);
                     }
                     DisplayPreset::DisplayP3 => {
@@ -783,6 +1051,7 @@ impl AppState {
                         self.display_args.white_level_nits = Some(120.0);
                         self.display_args.tone_curve = ToneCurveTarget::Srgb;
                         self.display_args.quality = CalQuality::Medium;
+                        self.display_args.output_stem = "display_p3_d65".to_owned();
                         self.gamut_metrics = compute_gamut_metrics(&DISPLAY_P3_PRIMARIES);
                     }
                     DisplayPreset::PrintSoftProofD50 => {
@@ -790,17 +1059,108 @@ impl AppState {
                         self.display_args.white_level_nits = Some(90.0);
                         self.display_args.tone_curve = ToneCurveTarget::LStar;
                         self.display_args.quality = CalQuality::High;
+                        self.display_args.output_stem = "display_softproof_d50".to_owned();
                     }
                     DisplayPreset::NativeProfileOnly => {
                         self.display_args.white_point_kelvin = None;
                         self.display_args.white_level_nits = None;
                         self.display_args.tone_curve = ToneCurveTarget::Native;
+                        self.display_args.output_stem = "display_native".to_owned();
                     }
                 }
+            }
+            Action::SetDisplayWhitePoint(k) => {
+                self.display_args.white_point_kelvin = k.map(|v| v.clamp(3000, 10000));
+            }
+            Action::SetDisplayLuminance(nits) => {
+                self.display_args.white_level_nits = nits.map(|v| v.clamp(40.0, 1000.0));
+            }
+            Action::SetDisplayToneCurve(tc) => {
+                self.display_args.tone_curve = tc;
+            }
+            Action::SetDisplayQuality(q) => {
+                self.display_args.quality = q;
+            }
+            Action::SetDisplayCcssPath(path) => {
+                self.display_args.ccss_path = path;
+            }
+            Action::SetCcmxSummary(summary) => {
+                self.ccmx_summary = summary;
+            }
+            Action::SetActiveJobDir(dir) => {
+                self.active_job_dir = dir;
+            }
+            Action::SetCustomArgyllDir(dir) => {
+                let cleaned = dir.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                self.config.custom_argyll_dir = cleaned.clone();
+                self.argyll_status = discover_argyll(cleaned.as_deref().map(Path::new));
+                self.persist_config();
+            }
+            Action::SetCustomJobsDir(dir) => {
+                let cleaned = dir.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                self.config.custom_jobs_dir = cleaned;
+                self.persist_config();
+            }
+            Action::SetWaylandDwebPort(port) => {
+                let port = port.clamp(1024, 65535);
+                self.config.wayland_dweb_port = port;
+                if self.display_args.web_port.is_some() {
+                    self.display_args.web_port = Some(port);
+                }
+                self.persist_config();
+            }
+            Action::SaveDefaultTargetsFromCurrent => {
+                self.config.default_white_point_k =
+                    self.display_args.white_point_kelvin.unwrap_or(6500);
+                self.config.default_luminance_nits =
+                    self.display_args.white_level_nits.unwrap_or(120.0);
+                self.config.default_tone_curve =
+                    tone_curve_to_str(self.display_args.tone_curve).to_owned();
+                self.config.default_quality = quality_to_str(self.display_args.quality).to_owned();
+                self.persist_config();
+            }
+            Action::ResetConfigToDefaults => {
+                self.config = AchromaConfig::default();
+                self.locale = Locale::ZhCn;
+                self.neutral_gray_locked = false;
+                self.oled_panel_guard = false;
+                self.cie_use_uv_1976 = false;
+                self.vcgt_tray_guard_active = self.capabilities.supports_vcgt_tray_guard;
+                self.display_args = DisplayCalArgs::default();
+                if self.capabilities.wayland.active {
+                    self.display_args.web_port = Some(self.config.wayland_dweb_port);
+                }
+                self.wireless.window_scale = 0.25;
+                self.wireless.receiver_url.clear();
+                self.argyll_status = discover_argyll(None);
+                self.persist_config();
+                self.last_notice = Some("Reset preferences to factory defaults.".to_owned());
             }
             Action::ApplyArgyllEvent(ev) => match ev {
                 ArgyllEvent::InstrumentDetected { model, family } => {
                     self.connected_instrument = Some((model, family));
+                }
+                ArgyllEvent::Prompt(prompt) => {
+                    let msg = match prompt {
+                        InstrumentPrompt::CalibrateWhiteTile => {
+                            self.printer.white_tile_calibrated = false;
+                            "Place spectrophotometer on white reference tile and press Space."
+                                .to_owned()
+                        }
+                        InstrumentPrompt::RotateDial { instruction } => instruction,
+                        InstrumentPrompt::InteractiveMenuReady => {
+                            "Interactive menu ready: press 2 (White Point) or 7 (Continue)."
+                                .to_owned()
+                        }
+                        InstrumentPrompt::PlaceSensorOnDisplay => {
+                            "Place instrument on display patch window and press Space.".to_owned()
+                        }
+                        InstrumentPrompt::ReadyToScanStrip { row_label } => {
+                            format!("Ready to scan strip {row_label} (L -> R).")
+                        }
+                    };
+                    self.active_prompt = Some(msg.clone());
+                    self.push_log(format!("achroma: [prompt] {msg}"));
                 }
                 ArgyllEvent::TuningUpdate(reading) => {
                     self.live_tuning = reading;
@@ -816,10 +1176,57 @@ impl AppState {
                         self.spot.delta_e_to_ref = Some(delta_e_2000(c_lab, r_lab));
                     }
                 }
+                ArgyllEvent::SpectralUpdate(pairs) => {
+                    if !pairs.is_empty() {
+                        self.spot.spectrum = pairs;
+                    }
+                }
+                ArgyllEvent::PatchProgress { current, total } => {
+                    self.patch_progress = Some((current, total));
+                }
+                ArgyllEvent::StripAccepted { row_label } => {
+                    self.printer.failed_row = None;
+                    if self.printer.completed_rows < self.printer.layout.rows_per_page {
+                        self.printer.completed_rows += 1;
+                    }
+                    self.printer.last_status_note = Some(format!("Strip {row_label} accepted"));
+                }
+                ArgyllEvent::StripError { row_label, reason } => {
+                    self.printer.failed_row = Some(self.printer.completed_rows);
+                    self.printer.last_status_note =
+                        Some(format!("Strip {row_label} failed: {reason}"));
+                    self.last_notice = Some(format!("Strip {row_label}: {reason}"));
+                }
+                ArgyllEvent::VerificationSummary {
+                    mean_de,
+                    max_de,
+                    rms_de,
+                } => {
+                    self.verification.mean_de = mean_de;
+                    self.verification.max_de = max_de;
+                    self.verification.p95_de = rms_de.max(mean_de).min(max_de);
+                    self.verification.passed = mean_de <= 1.5 && max_de <= 3.0;
+                    self.reduce(Action::RecordCalibrationSnapshot);
+                    self.last_notice = Some(format!(
+                        "Verification complete: mean ΔE {mean_de:.2}, max ΔE {max_de:.2}"
+                    ));
+                }
+                ArgyllEvent::UsbPermissionDenied { detail } => {
+                    self.active_prompt = Some(detail.clone());
+                    self.last_notice = Some(format!("USB access denied: {detail}"));
+                }
+                ArgyllEvent::JobFinished { exit_ok } => {
+                    self.patch_progress = None;
+                    self.active_prompt = None;
+                    self.push_log(if exit_ok {
+                        "achroma: ArgyllCMS job completed (exit 0).".to_owned()
+                    } else {
+                        "achroma: ArgyllCMS job exited with non-zero status.".to_owned()
+                    });
+                }
                 ArgyllEvent::RawLine(line) => {
                     self.push_log(line);
                 }
-                _ => {}
             },
             Action::ReplayMockInstrument(family) => {
                 let transcript = match family {
@@ -839,9 +1246,13 @@ impl AppState {
             }
             Action::RescanEnvironment => {
                 self.capabilities = detect_platform_capabilities();
+                if self.selected_display_index >= self.capabilities.displays.len() {
+                    self.selected_display_index = 0;
+                }
                 self.installed_profiles =
                     scan_installed_profiles(&self.capabilities.profile_search_dirs);
-                self.argyll_status = discover_argyll(None);
+                self.argyll_status =
+                    discover_argyll(self.config.custom_argyll_dir.as_deref().map(Path::new));
                 self.push_log(
                     "achroma: rescanned HAL displays, USB instruments, ICC dirs, and ArgyllCMS."
                         .to_owned(),
@@ -851,7 +1262,7 @@ impl AppState {
                 let idx = self.history_ledger.entries.len() + 1;
                 let entry = CalibrationHistoryEntry {
                     id: format!("run-{idx:03}"),
-                    timestamp_utc: "2026-12-27T03:00:00Z".into(),
+                    timestamp_utc: utc_now_iso8601(),
                     display_key: self.primary_display_key(),
                     display_name: self.primary_display_name(),
                     instrument: self
@@ -870,24 +1281,59 @@ impl AppState {
                     passed: self.verification.passed,
                 };
                 self.history_ledger.push_entry(entry);
-                let _ = self
-                    .history_ledger
-                    .save(&CalibrationHistoryLedger::default_ledger_path());
+                let ledger_path = self.history_ledger_path();
+                let _ = self.history_ledger.save(&ledger_path);
                 self.last_notice = Some(format!("Saved history snapshot #{idx}"));
             }
             Action::SetNotice(msg) => self.last_notice = msg,
+            // Printer
+            Action::SetPrinterProjectName(name) => {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    self.printer.project_name = trimmed.to_owned();
+                }
+            }
             Action::SetPrinterPatchCount(n) => {
-                self.printer.total_patches = n;
+                self.printer.total_patches = n.clamp(24, 4096);
                 self.printer.layout = compute_sheet_layout(
                     &self.printer.instrument_code,
                     &self.printer.paper_size,
-                    n,
+                    self.printer.total_patches,
                 );
                 self.printer.completed_rows = 0;
                 self.printer.failed_row = None;
             }
             Action::SetPrinterColorSpace(cs) => {
                 self.printer.color_space = cs;
+            }
+            Action::SetPrinterPaperSize(paper) => {
+                self.printer.paper_size = paper;
+                self.printer.layout = compute_sheet_layout(
+                    &self.printer.instrument_code,
+                    &self.printer.paper_size,
+                    self.printer.total_patches,
+                );
+                self.printer.completed_rows = 0;
+                self.printer.failed_row = None;
+            }
+            Action::SetPrinterInstrument(inst) => {
+                self.printer.instrument_code = inst;
+                self.printer.layout = compute_sheet_layout(
+                    &self.printer.instrument_code,
+                    &self.printer.paper_size,
+                    self.printer.total_patches,
+                );
+                self.printer.completed_rows = 0;
+                self.printer.failed_row = None;
+            }
+            Action::SetPrinterFwa(enabled) => {
+                self.printer.fwa_compensation = enabled;
+            }
+            Action::SetPrinterIlluminant(illum) => {
+                self.printer.illuminant = illum;
+            }
+            Action::SetPrinterInkLimit(lim) => {
+                self.printer.cmyk_ink_limit = lim.clamp(160, 400);
             }
             Action::PrinterSimulateStripPass => {
                 self.printer.failed_row = None;
@@ -913,11 +1359,14 @@ impl AppState {
                 self.printer.load_from_bundle(&bundle);
                 self.printer.last_status_note = Some(format!("Loaded {}", bundle.manifest.name));
             }
+            // Scanner
             Action::SetScannerTarget(kind) => {
                 self.scanner.target_kind = kind;
+                self.scanner.recompute_outliers();
             }
             Action::AdjustScannerShrink(delta) => {
                 self.scanner.inner_shrink = (self.scanner.inner_shrink + delta).clamp(0.50, 0.95);
+                self.scanner.recompute_outliers();
             }
             Action::ScannerZoomBy(factor) => {
                 self.scanner.zoom = (self.scanner.zoom * factor).clamp(1.0, 5.0);
@@ -938,15 +1387,19 @@ impl AppState {
                     self.scanner.corners_norm[index] = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
                     self.scanner.active_corner = Some(index);
                     self.scanner.dragging_corner = dragging;
+                    if !dragging {
+                        self.scanner.recompute_outliers();
+                    }
                 }
             }
             Action::ScannerEndDrag => {
                 self.scanner.dragging_corner = false;
+                self.scanner.recompute_outliers();
             }
-            Action::ScannerLoadTiffBytes { label, bytes } => {
+            Action::ScannerLoadTiffBytes { path, label, bytes } => {
                 match decode_16bit_tiff_bytes(&label, &bytes) {
                     Ok(decoded) => {
-                        self.scanner.load_decoded_image(decoded);
+                        self.scanner.load_decoded_image(decoded, path);
                         self.last_notice = Some(format!("Loaded TIFF: {label}"));
                     }
                     Err(e) => {
@@ -954,6 +1407,10 @@ impl AppState {
                     }
                 }
             }
+            Action::SetScannerRefPath(path) => {
+                self.scanner.ref_path = Some(path);
+            }
+            // Spot
             Action::SpotToggleAmbient => {
                 self.spot.ambient_mode = !self.spot.ambient_mode;
             }
@@ -975,6 +1432,7 @@ impl AppState {
                 };
                 self.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpotUpdate(next)));
             }
+            // ICC Inspector
             Action::SelectSystemProfile(path) => {
                 if let Ok(summary) = inspect_icc_file(&path) {
                     let label = filename_or_full(&path);
@@ -1040,11 +1498,12 @@ impl AppState {
                     ));
                 }
             }
+            // Wayland
             Action::ToggleWaylandWebBridge => {
                 self.display_args.web_port = if self.display_args.web_port.is_some() {
                     None
                 } else {
-                    Some(8088)
+                    Some(self.config.wayland_dweb_port)
                 };
             }
             Action::ToggleWaylandPatchFullscreen => {
@@ -1066,6 +1525,7 @@ impl AppState {
                 self.wayland_patch.g = g;
                 self.wayland_patch.b = b;
             }
+            // Wireless
             Action::SetWirelessServerState { running, lan_url } => {
                 self.wireless.running = running;
                 self.wireless.lan_url = lan_url;
@@ -1076,15 +1536,75 @@ impl AppState {
                 self.wireless.b = b;
                 self.wireless.sequence = sequence;
             }
+            Action::SetWirelessReceiverUrl(url) => {
+                let trimmed = url.trim().to_owned();
+                self.wireless.receiver_url = trimmed.clone();
+                self.config.wireless_receiver_url = trimmed;
+                self.persist_config();
+            }
+            Action::SetWirelessReceiverActive(active) => {
+                self.wireless.receiver_active = active;
+            }
+            Action::UpdateWirelessReceiverPatch {
+                r,
+                g,
+                b,
+                scale,
+                sequence,
+                status,
+            } => {
+                self.wireless.receiver_r = r;
+                self.wireless.receiver_g = g;
+                self.wireless.receiver_b = b;
+                self.wireless.receiver_scale = scale;
+                self.wireless.receiver_seq = sequence;
+                self.wireless.receiver_status = status;
+            }
         }
     }
 
-    fn push_log(&mut self, line: String) {
+    pub fn push_log(&mut self, line: String) {
         self.raw_pty_log.push(line);
-        if self.raw_pty_log.len() > 24 {
-            let drain = self.raw_pty_log.len() - 24;
+        if self.raw_pty_log.len() > 64 {
+            let drain = self.raw_pty_log.len() - 64;
             self.raw_pty_log.drain(0..drain);
         }
+    }
+}
+
+pub fn parse_tone_curve(s: &str) -> ToneCurveTarget {
+    match s.to_ascii_lowercase().as_str() {
+        "srgb" => ToneCurveTarget::Srgb,
+        "lstar" | "l*" => ToneCurveTarget::LStar,
+        "bt1886" | "2.4" => ToneCurveTarget::Bt1886,
+        "native" => ToneCurveTarget::Native,
+        _ => ToneCurveTarget::Gamma22,
+    }
+}
+
+pub fn tone_curve_to_str(tc: ToneCurveTarget) -> &'static str {
+    match tc {
+        ToneCurveTarget::Gamma22 => "gamma22",
+        ToneCurveTarget::Srgb => "srgb",
+        ToneCurveTarget::LStar => "lstar",
+        ToneCurveTarget::Bt1886 => "bt1886",
+        ToneCurveTarget::Native => "native",
+    }
+}
+
+pub fn parse_quality(s: &str) -> CalQuality {
+    match s.to_ascii_lowercase().as_str() {
+        "low" | "l" => CalQuality::Low,
+        "high" | "h" => CalQuality::High,
+        _ => CalQuality::Medium,
+    }
+}
+
+pub fn quality_to_str(q: CalQuality) -> &'static str {
+    match q {
+        CalQuality::Low => "low",
+        CalQuality::Medium => "medium",
+        CalQuality::High => "high",
     }
 }
 
@@ -1094,16 +1614,18 @@ fn filename_or_full(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
-fn primary_display_key(caps: &PlatformCapabilities) -> String {
+fn display_key_at(caps: &PlatformCapabilities, idx: usize) -> String {
     caps.displays
-        .first()
+        .get(idx)
+        .or_else(|| caps.displays.first())
         .map(|d| format!("{}:{}", d.connector, d.model_name.replace(' ', "_")))
         .unwrap_or_else(|| "Display-1".to_owned())
 }
 
-fn primary_display_name(caps: &PlatformCapabilities) -> String {
+fn display_name_at(caps: &PlatformCapabilities, idx: usize) -> String {
     caps.displays
-        .first()
+        .get(idx)
+        .or_else(|| caps.displays.first())
         .map(|d| d.model_name.clone())
         .unwrap_or_else(|| "Primary Display".to_owned())
 }
@@ -1336,8 +1858,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_neutral_gray_history_and_corner_drag_work_end_to_end() {
-        let mut state = AppState::default();
+    fn auto_neutral_gray_history_config_and_events_work_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!("achroma-state-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut state = AppState::new_with_data_dir(Some(tmp.clone()));
         assert!(!state.effective_neutral_gray());
 
         state.reduce(Action::Navigate(Route::Spot));
@@ -1354,6 +1878,37 @@ mod tests {
         assert!(cmd.contains("-gL"));
         assert!(cmd.contains("-P0.5,0.5,0.45"));
 
+        // Verify config persistence round-trip
+        state.reduce(Action::ToggleLocale);
+        state.reduce(Action::SaveDefaultTargetsFromCurrent);
+        let reloaded = AppState::new_with_data_dir(Some(tmp.clone()));
+        assert_eq!(reloaded.locale, Locale::EnUs);
+        assert!(reloaded.oled_panel_guard);
+        assert_eq!(reloaded.display_args.white_point_kelvin, Some(5000));
+
+        // Verify full ArgyllEvent handling
+        state.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpectralUpdate(vec![
+            (380.0, 0.1),
+            (550.0, 0.9),
+            (730.0, 0.2),
+        ])));
+        assert_eq!(state.spot.spectrum.len(), 3);
+
+        state.reduce(Action::ApplyArgyllEvent(ArgyllEvent::VerificationSummary {
+            mean_de: 0.42,
+            max_de: 1.15,
+            rms_de: 0.55,
+        }));
+        assert!((state.verification.mean_de - 0.42).abs() < 1e-6);
+        assert!(state.verification.passed);
+
+        // Verify printer bundle preserves failed_row + total_patches
+        let mut bundle = state.printer.to_bundle();
+        bundle.record_strip_error("C");
+        state.reduce(Action::PrinterLoadBundle(Box::new(bundle)));
+        assert_eq!(state.printer.failed_row, Some(2));
+
+        // Verify corner drag + recompute outliers
         state.reduce(Action::ScannerMoveCorner {
             index: 0,
             u: 0.12,
@@ -1361,9 +1916,11 @@ mod tests {
             dragging: true,
         });
         assert_eq!(state.scanner.corners_norm[0], (0.12, 0.14));
-        assert!(state.scanner.dragging_corner);
+        state.reduce(Action::ScannerEndDrag);
+        assert!(!state.scanner.dragging_corner);
 
         let html = state.build_html_verification_report();
         assert!(html.contains("<svg "));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

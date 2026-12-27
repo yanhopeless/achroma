@@ -1,4 +1,5 @@
-//! Streaming parser for ArgyllCMS interactive PTY output (`\r` overwrites, prompts, telemetry).
+//! Streaming parser for real ArgyllCMS 3.x interactive PTY output (`dispcal`, `dispread`,
+//! `spotread -s`, `chartread`, `profcheck`, `scanin`, `colprof`) plus mock fixtures.
 
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,8 @@ pub enum ArgyllEvent {
     Prompt(InstrumentPrompt),
     TuningUpdate(TuningReading),
     SpotUpdate(SpotReading),
+    /// Parsed `spotread -s` spectral power distribution pairs `(wavelength_nm, relative_power)`.
+    SpectralUpdate(Vec<(f32, f32)>),
     PatchProgress {
         current: u32,
         total: u32,
@@ -63,8 +66,17 @@ pub enum ArgyllEvent {
         row_label: String,
         reason: String,
     },
+    /// Real `profcheck` summary errors.
+    VerificationSummary {
+        mean_de: f64,
+        max_de: f64,
+        rms_de: f64,
+    },
     UsbPermissionDenied {
         detail: String,
+    },
+    JobFinished {
+        exit_ok: bool,
     },
     RawLine(String),
 }
@@ -74,6 +86,9 @@ pub enum ArgyllEvent {
 pub struct PtyStreamParser {
     buffer: String,
     current_row: Option<String>,
+    last_spot: Option<SpotReading>,
+    expecting_spectrum_values: bool,
+    spectrum_range: (f32, f32),
 }
 
 impl PtyStreamParser {
@@ -97,6 +112,42 @@ impl PtyStreamParser {
         let mut out = Vec::new();
         let lower = line.to_ascii_lowercase();
 
+        // Multi-line `spotread -s` spectral continuation
+        if self.expecting_spectrum_values {
+            self.expecting_spectrum_values = false;
+            let vals: Vec<f32> = line
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<f32>().ok())
+                .collect();
+            if vals.len() >= 8 {
+                let (lo, hi) = self.spectrum_range;
+                let max_v = vals.iter().copied().fold(0.001_f32, f32::max);
+                let n = vals.len();
+                let pairs: Vec<(f32, f32)> = vals
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let wl = lo + (hi - lo) * (i as f32 / (n - 1).max(1) as f32);
+                        (wl, (v / max_v).clamp(0.0, 1.0))
+                    })
+                    .collect();
+                out.push(ArgyllEvent::SpectralUpdate(pairs));
+            }
+        }
+
+        if lower.contains("spectrum from") && lower.contains("to") {
+            let nums: Vec<f32> = line
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<f32>().ok())
+                .collect();
+            if nums.len() >= 2 {
+                self.spectrum_range = (nums[0], nums[1]);
+                self.expecting_spectrum_values = true;
+            }
+        }
+
         if lower.contains("instrument:")
             || lower.contains("i1 display")
             || lower.contains("i1pro")
@@ -116,7 +167,7 @@ impl PtyStreamParser {
             }
         }
 
-        if lower.contains("place instrument on") && lower.contains("calibration")
+        if (lower.contains("place instrument on") && lower.contains("calibration"))
             || lower.contains("calibration tile")
             || lower.contains("white reference")
         {
@@ -152,7 +203,33 @@ impl PtyStreamParser {
         }
 
         if let Some(spot) = parse_spot_line(line) {
+            self.last_spot = Some(spot);
             out.push(ArgyllEvent::SpotUpdate(spot));
+        } else if let Some(mut last) = self.last_spot {
+            // Real `spotread` prints CCT and Ambient Lux on lines following `Result is XYZ:`.
+            let mut updated = false;
+            if let Some(cct) = extract_number_after(line, "temperature = ")
+                .or_else(|| extract_number_after(line, "Correlated Color Temp = "))
+            {
+                last.cct_kelvin = Some(cct);
+                updated = true;
+            }
+            if let Some(lux) = extract_number_after(line, "Ambient = ") {
+                last.lux = Some(lux);
+                updated = true;
+            }
+            if updated {
+                self.last_spot = Some(last);
+                out.push(ArgyllEvent::SpotUpdate(last));
+            }
+        }
+
+        if let Some((mean_de, max_de, rms_de)) = parse_profcheck_summary(line) {
+            out.push(ArgyllEvent::VerificationSummary {
+                mean_de,
+                max_de,
+                rms_de,
+            });
         }
 
         if let Some(row) = parse_ready_strip_row(line) {
@@ -191,7 +268,6 @@ fn detect_family(lower: &str) -> InstrumentFamily {
 }
 
 fn parse_patch_progress(line: &str) -> Option<(u32, u32)> {
-    // Matches "Patch 142 of 425" or "142/425"
     let lower = line.to_ascii_lowercase();
     if let Some(idx) = lower.find("patch ") {
         let rest = &lower[idx + 6..];
@@ -208,25 +284,81 @@ fn parse_patch_progress(line: &str) -> Option<(u32, u32)> {
 }
 
 fn parse_tuning_line(line: &str) -> Option<TuningReading> {
-    // Recognizes structured dispcal telemetry such as:
-    // "Current: Br 118.4 cd/m^2, CCT 6720K, dE 1.42, R +1.4%, G 0.0%, B -2.1%"
-    if !line.contains("cd/m") || !line.contains("dE") {
+    // 1. Structured telemetry: "Current: Br 118.4 cd/m^2, CCT 6720K, dE 1.42, R +1.4%, G 0.0%, B -2.1%"
+    if line.contains("cd/m") && line.contains("dE") {
+        let lum = extract_number_after(line, "Br ")?;
+        let cct = extract_number_after(line, "CCT ")?;
+        let de = extract_number_after(line, "dE ")?;
+        let r = extract_number_after(line, "R ").unwrap_or(0.0);
+        let g = extract_number_after(line, "G ").unwrap_or(0.0);
+        let b = extract_number_after(line, "B ").unwrap_or(0.0);
+        return Some(TuningReading {
+            luminance_nits: lum,
+            cct_kelvin: cct,
+            delta_e: de,
+            red_offset_pct: r,
+            green_offset_pct: g,
+            blue_offset_pct: b,
+        });
+    }
+
+    // 2. Real ArgyllCMS dispcal interactive output:
+    //    "Current Br 119.20, x 0.3125+, y 0.3289-  DE  0.84  R+  G=  B-"
+    if line.contains("Current Br ") && line.contains("DE") {
+        let lum = extract_number_after(line, "Current Br ")?;
+        let de = extract_number_after(line, "DE ")?;
+        let cct = extract_number_after(line, "CCT ").unwrap_or(6500.0);
+        let r = if line.contains("R++") {
+            -2.5
+        } else if line.contains("R+") {
+            -1.0
+        } else if line.contains("R--") {
+            2.5
+        } else if line.contains("R-") {
+            1.0
+        } else {
+            0.0
+        };
+        let g = if line.contains("G+") {
+            -1.0
+        } else if line.contains("G-") {
+            1.0
+        } else {
+            0.0
+        };
+        let b = if line.contains("B++") {
+            -2.5
+        } else if line.contains("B+") {
+            -1.0
+        } else if line.contains("B--") {
+            2.5
+        } else if line.contains("B-") {
+            1.0
+        } else {
+            0.0
+        };
+        return Some(TuningReading {
+            luminance_nits: lum,
+            cct_kelvin: cct,
+            delta_e: de,
+            red_offset_pct: r,
+            green_offset_pct: g,
+            blue_offset_pct: b,
+        });
+    }
+
+    None
+}
+
+fn parse_profcheck_summary(line: &str) -> Option<(f64, f64, f64)> {
+    // Matches ArgyllCMS profcheck: "Profile check complete, errors (CIEDE2000): max. = 1.24, avg. = 0.38, RMS = 0.45"
+    if !line.contains("Profile check complete") {
         return None;
     }
-    let lum = extract_number_after(line, "Br ")?;
-    let cct = extract_number_after(line, "CCT ")?;
-    let de = extract_number_after(line, "dE ")?;
-    let r = extract_number_after(line, "R ").unwrap_or(0.0);
-    let g = extract_number_after(line, "G ").unwrap_or(0.0);
-    let b = extract_number_after(line, "B ").unwrap_or(0.0);
-    Some(TuningReading {
-        luminance_nits: lum,
-        cct_kelvin: cct,
-        delta_e: de,
-        red_offset_pct: r,
-        green_offset_pct: g,
-        blue_offset_pct: b,
-    })
+    let max_de = extract_number_after(line, "max. = ")?;
+    let mean_de = extract_number_after(line, "avg. = ")?;
+    let rms_de = extract_number_after(line, "RMS = ").unwrap_or(mean_de);
+    Some((mean_de, max_de, rms_de))
 }
 
 fn extract_number_after(haystack: &str, needle: &str) -> Option<f64> {
@@ -240,8 +372,6 @@ fn extract_number_after(haystack: &str, needle: &str) -> Option<f64> {
 }
 
 fn parse_spot_line(line: &str) -> Option<SpotReading> {
-    // Recognizes Argyll spotread output:
-    // "Result is XYZ: 114.20 120.10 130.80, D50 Lab: 99.80 -0.21 0.45"
     if !line.contains("Result is XYZ:") {
         return None;
     }
@@ -289,5 +419,34 @@ fn parse_ready_strip_row(line: &str) -> Option<String> {
         None
     } else {
         Some(row.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_real_dispcal_profcheck_and_multiline_spotread_spectrum() {
+        let mut p = PtyStreamParser::default();
+        let evs = p.push_chunk(
+            "Current Br 119.20, x 0.3125+, y 0.3289-  DE  0.84  R+  G=  B-\n\
+             Result is XYZ: 114.2 120.0 130.5, D50 Lab: 99.7 -0.2 0.4\n\
+             Closest Planckian temperature = 6512 K\n\
+             Ambient = 320.5 Lux\n\
+             Spectrum from 380.000 to 730.000 nm in 10 steps\n\
+             0.10, 0.25, 0.85, 0.60, 0.45, 0.50, 0.72, 0.95, 0.40, 0.12\n\
+             Profile check complete, errors (CIEDE2000): max. = 1.24, avg. = 0.38, RMS = 0.45\n",
+        );
+        assert!(
+            evs.iter().any(
+                |e| matches!(e, ArgyllEvent::TuningUpdate(t) if (t.delta_e - 0.84).abs() < 1e-4)
+            )
+        );
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, ArgyllEvent::SpectralUpdate(s) if s.len() == 10))
+        );
+        assert!(evs.iter().any(|e| matches!(e, ArgyllEvent::VerificationSummary { mean_de, max_de, .. } if (*mean_de - 0.38).abs() < 1e-4 && (*max_de - 1.24).abs() < 1e-4)));
     }
 }

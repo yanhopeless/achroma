@@ -1,6 +1,7 @@
 # Achroma English engineering copy (concise, instrument-grade)
 
 app-name = Achroma
+app-version = Achroma v1.0.0 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
@@ -24,36 +25,58 @@ shell-inspector-toggle = Inspector
 shell-menu-title = Main Menu
 shell-shortcuts-hint = Shortcuts: Mod+, Preferences · Mod+H Tuning HUD · Mod+` Terminal · Alt+Mod+I Inspector
 shell-collapse-nav = Collapse Sidebar
+action-dismiss = Dismiss
+action-reset-defaults = Reset Defaults
+action-browse = Browse
 
 # General status
 status-no-instrument = No supported color instrument detected. Connect via USB and choose Rescan.
 status-instrument-ready = {$model} · {$transport} · Ready
-status-argyll-missing = ArgyllCMS 3.0+ not found. Download official 3.5.x to app data directory or select a local path.
-status-argyll-legacy = Legacy ArgyllCMS ({$version}) found on PATH. Install standalone 3.5.x into app data without modifying system packages.
+status-argyll-missing = ArgyllCMS 3.0+ not found. Download official 3.5.0 to app data directory or select a local path.
+status-argyll-legacy = Legacy ArgyllCMS ({$version}) found on PATH. Install standalone 3.5.0 into app data without modifying system packages.
 status-argyll-ready = ArgyllCMS {$version}
+status-downloading = Downloading & verifying ArgyllCMS 3.5.0 in background…
 
 # Display module
 display-title = Display Calibration & Verification
-display-breadcrumb = 1. Device & Meter  ›  2. Targets  ›  3. Hardware Tuning  ›  4. Verify & History
+display-breadcrumb = 1. Device & Meter  ›  2. Targets  ›  3. Hardware Tuning  ›  4. Profile & Verify
 display-section-device = Target Display & Instrument
-display-section-target = Calibration Targets
+display-section-target = Calibration Targets & Parameters
+display-section-pipeline = Closed-Loop Pipeline (dispcal → dispread → colprof → profcheck)
 display-section-cli = ArgyllCMS Command Preview
 display-section-verify = Verification Report (ΔE2000)
 display-section-history = Calibration History & Drift Trend
 display-section-terminal = Raw Terminal Escape Hatch (PTY)
+display-select-monitor = Target Display
 display-oled-on = OLED ABL Guard: ON (10%)
 display-oled-off = OLED ABL Guard: OFF
+display-oled-sub = 10% patch area over black surround to avoid OLED Auto Brightness Limiter (ABL)
 display-preset-srgb = sRGB (D65 · 120 cd/m² · 2.2)
 display-preset-p3 = Display P3 (D65 · 120 cd/m²)
 display-preset-softproof = Print Soft-Proof (D50 · 90 cd/m² · L*)
 display-preset-native = Native Profile Only
-display-action-hud = Open Tuning HUD
+display-target-wp = White Point (K)
+display-target-lum = Target Luminance (cd/m²)
+display-target-curve = Tone Response Curve
+display-target-quality = Calibration Quality
+display-quality-low = Fast (-ql)
+display-quality-medium = Medium (-qm)
+display-quality-high = High (-qh)
+display-ccss-import = Import CCSS / CCMX
+display-ccss-clear = Clear Spectral Correction
+display-ccmx-wizard = Build 3×3 CCMX Matrix
+display-step-dispcal = 1. Run dispcal (Calibrate)
+display-step-dispread = 2. Run dispread (Read)
+display-step-colprof = 3. Run colprof (Profile)
+display-step-profcheck = 4. Run profcheck (Verify)
+display-step-stop = Stop Active Job
+display-action-hud = Tuning HUD
 display-action-start = Start Measurement
 display-action-terminal = Terminal Drawer
 display-action-record-history = Record Snapshot
 display-action-export-html = Export HTML Report
 display-action-export-csv = Export History CSV
-display-preflight-wayland = Wayland session detected: ICC verification and compositor registration are available; direct VCGT calibration requires X11.
+display-preflight-wayland = Native Wayland session: wp_color_manager_v1 identity patch surface and compositor ICC deployment active.
 display-preflight-oled = OLED panel: keep patch area at or below 10% over a black background to avoid ABL brightness limiting.
 display-verify-line = ΔE2000 mean {$mean} · 95th {$p95} · max {$max} ({$patch}) · {$status}
 display-history-summary = {$count} recorded runs · Latest {$cct} K · Mean ΔE {$mean}
@@ -61,14 +84,21 @@ display-history-empty = No history entries yet for this display. Click Record Sn
 verify-pass = PASS
 verify-fail = FAIL
 
-# Raw PTY keys
+# Raw PTY keys & sample replays
 pty-key-space = Key: Space
 pty-key-continue = Key: 7 (Continue)
 pty-key-esc = Key: Esc
-pty-replay-i1d = Replay i1Display Sample
+pty-replay-i1d = Replay i1Display
+pty-replay-i1p = Replay i1Pro
+pty-replay-spyder = Replay Spyder
+pty-replay-munki = Replay ColorMunki
 
 # Tuning HUD
 hud-title = Hardware White Point & Luminance Tuning
+hud-luminance = Luminance
+hud-cct = Correlated Color Temp
+hud-de = White Point ΔE
+hud-rgb-gain = RGB Channel Offset (Adjust Display OSD Gains)
 hud-hint-cool = White point too cool (current {$current} K, target {$target} K): reduce display blue gain.
 hud-hint-warm = White point too warm (current {$current} K, target {$target} K): increase display blue gain.
 hud-hint-ok = White point and luminance are within tolerance. Ready for automated measurement.
@@ -79,6 +109,14 @@ printer-breadcrumb = 1. Target Sheet  ›  2. Unmanaged Print  ›  3. Strip Sca
 printer-resume-note = Allow inkjet charts to dry 12–24 hours before reading. Projects persist as .colproj archives for resume on desktop or Android.
 printer-section-chart = Target Sheet Layout & Unmanaged Print
 printer-section-workbench = Strip Scan Workbench (chartread -r)
+printer-section-pipeline = Closed-Loop Printer Pipeline (targen → printtarg → chartread → colprof)
+printer-paper-size = Paper Size
+printer-fwa-toggle = Optical Brightener Compensation (-f FWA)
+printer-ink-limit = Total Ink Limit (CMYK)
+printer-step-targen = 1. Generate Patches (targen)
+printer-step-printtarg = 2. Layout Chart (printtarg)
+printer-step-chartread = 3. Read Strips (chartread)
+printer-step-colprof = 4. Build ICC (colprof)
 printer-sheet-summary = {$name} · {$pages} page(s) {$paper} · {$rows} rows × {$cols} cols · {$channel}
 printer-row-status = Row {$row} ({$done} / {$total}) · Direction: L → R · CLI: {$cli}
 printer-action-scan-ok = Simulate Strip Read (Pass)
@@ -91,52 +129,67 @@ printer-strip-error = Strip {$row} ({$index} / {$total}) read failed: scan too f
 
 # Scanner module
 scanner-title = Scanner & Camera Target Profiling
-scanner-breadcrumb = 1. Import 16-bit TIFF  ›  2. 4-Corner Fiducials  ›  3. Build & Check
+scanner-breadcrumb = 1. Import 16-bit TIFF  ›  2. 4-Corner Fiducials  ›  3. scanin & Profile
 scanner-section-target = Target Template & 16-bit Pre-Flight Audit
 scanner-section-canvas = 16-bit Viewport & 4-Corner Fiducials (Drag Handles for 2.5× Loupe)
 scanner-action-import-tiff = Import 16-bit TIFF
+scanner-action-import-ref = Select Reference File (.txt/.cie)
 scanner-action-reset-view = Reset View & Corners
+scanner-step-scanin = 1. Extract Patches (scanin)
+scanner-step-colprof = 2. Build ICC (colprof)
 scanner-zoom-in = Zoom +
 scanner-zoom-out = Zoom -
 scanner-margin-down = Margin -5%
 scanner-margin-up = Margin +5%
 scanner-target-summary = {$label} ({$cht}) · Margin {$shrink}% · Zoom {$zoom}% · {$file} ({$w}×{$h}, {$bits}-bit)
 scanner-outliers-line = Flagged variance / dust outliers: {$list}
-scanner-loupe-label = 2.5× Corner Loupe · {$corner} ({$x}, {$y})
+scanner-loupe-label = 2.5× Corner Loupe
 scanner-input-ok = Uncompressed 16-bit linear TIFF; no highlight clipping or unexpected embedded ICC detected.
 scanner-clip-warning = {$count} clipped highlight pixel(s) (>= 65500 / 65535); reduce scan exposure.
 
 # Spot & Spectral
 spot-title = Spot & Spectral Meter
 spot-section-live = Live Telemetry & SPD (380–730 nm)
+spot-luminance = Luminance
+spot-cct = CCT
+spot-de = ΔE2000
 spot-no-ref = No reference set
 spot-de-ref = ΔE2000 vs Ref: {$de}
 spot-mode-ambient = Mode: Ambient (-a)
 spot-mode-emissive = Mode: Emissive (-yl)
 spot-action-measure = Trigger Reading
 spot-action-set-ref = Set Reference
+spot-action-run-live = Run Live spotread
 
 # ICC Profiles & Dual Comparator
 profiles-title = ICC Profiles & Dual-Gamut Comparator
 profiles-section-dirs = System & Local ICC Profiles
 profiles-section-inspector = Profile Inspector (moxcms + vcgt/MHC2)
 profiles-section-gamut = Dual-ICC Gamut Overlay
-profiles-action-import = Import Local .icc / .icm
+profiles-section-deploy = OS & Wayland Compositor Deployment
+profiles-action-import = Import Primary .icc / .icm
+profiles-action-import-compare = Import 2nd Compare ICC
 profiles-action-compare-p3 = Compare: Built-in Display P3
 profiles-action-compare-srgb = Compare: Built-in sRGB
 profiles-action-clear-compare = Clear Comparison
+profiles-deploy-action = Deploy to Active Output
+profiles-deploy-apply-cmd = Apply Command
+profiles-deploy-bypass = Calibration Bypass Command
 profiles-empty = 0 ICC files in {$dir} (built-in sRGB / P3 references loaded for inspection)
 profiles-found = {$count} system profile(s) found; select an entry below to inspect tags & VCGT
 profiles-meta-line = Class: {$class} · Space: {$space} · Size: {$size} B · VCGT: {$vcgt} · MHC2: {$mhc2}
 
-# Instruments & Wireless Patch Server
+# Instruments, Runtime & Wireless Patch Server
 instruments-title = Instruments, Runtime & Wireless Patch Server
-instruments-section-runtime = ArgyllCMS 3.0+ Runtime
+instruments-section-runtime = ArgyllCMS 3.5+ Runtime
 instruments-section-usb = USB Hardware & Permission Probe
 instruments-section-wireless = LAN Wireless Patch Server (Phone / TV / Browser)
+instruments-section-receiver = Fullscreen Wireless Patch Receiver (Device Under Test)
+instruments-action-download = Download Official ArgyllCMS 3.5.0
+instruments-action-import-archive = Import Offline .tgz / .zip
 instruments-usb-empty = No matching color instrument VID/PID found on USB bus.
 instruments-manifest-line = Official {$version} archive: {$url}
-instruments-manifest-none = No prebuilt archive manifest for this target.
+instruments-manifest-none = No prebuilt archive manifest for this target (install system package or select local bin directory).
 wireless-start = Start LAN Patch Server
 wireless-stop = Stop Patch Server
 wireless-stopped = Stopped. Start to pair a phone or TV browser as an OLED-safe full-screen patch client.
@@ -144,35 +197,35 @@ wireless-running = Listening: {$url} · Patch Scale: {$scale}% · Seq #{$seq}
 wireless-patch-white = Send White (100%)
 wireless-patch-gray = Send 50% Gray
 wireless-patch-red = Send Red Primary
+wireless-receiver-enter = Enter Fullscreen Patch Receiver
+wireless-receiver-exit = Exit Fullscreen Patch
+wireless-receiver-hint = Enter desktop server URL (e.g. http://192.x.x.x:port) to render OLED-safe fullscreen patches.
 
 # Native Wayland Color Management & Test Patch Window
 wayland-section-title = Native Wayland Color Pipeline (wp_color_manager_v1)
 wayland-status-cm = Connected: {$compositor} · wp_color_manager_v1 v{$ver} · {$depth} · Identity patch ready
 wayland-status-basic = Connected: {$compositor} · Compositor / colord ICC path (no wp_color_manager_v1 global)
 wayland-status-inactive = Not in a Wayland session (auto-enables wp_color_manager_v1 & 10-bit SHM patch under native Wayland)
-wayland-dweb-title = ArgyllCMS Wayland Patch Bridge (-dweb:8088)
-wayland-dweb-sub = Bypasses XWayland and browser color conversion via Achroma's native Wayland patch surface
+wayland-dweb-title = ArgyllCMS Wayland Patch Bridge (-dweb)
+wayland-dweb-sub = Automatically launches native 10-bit Wayland identity patch surface when dispcal/dispread starts
 wayland-patch-open = Open Native Wayland Patch Window
 wayland-patch-close = Close Wayland Patch
 wayland-patch-fullscreen = Fullscreen on Target Output
 wayland-patch-windowed = Windowed Patch
-profiles-section-deploy = OS & Wayland Compositor Deployment
-profiles-deploy-action = Deploy to Active Output
-profiles-deploy-bypass = Calibration Bypass Command
 
-# Preferences & Developer Shell Preview
+# Preferences & Persistence
 settings-title = Preferences
 settings-tab-general = General & Look
-settings-tab-runtime = Argyll Runtime
-settings-tab-preview = Platform Shells
-settings-section-general = Appearance, Locale & VCGT Guard
-settings-section-shell-preview = Multi-Platform Native Shell Preview (Defaults Strictly to Host OS)
-settings-shell-auto = Auto (Host OS)
-settings-shell-win = Windows (Fluent 2)
-settings-shell-mac = macOS (Apple HIG)
-settings-shell-linux = Linux (Libadwaita)
-settings-shell-android-phone = Android Phone (M3)
-settings-shell-android-tablet = Android Tablet (M3)
+settings-tab-targets = Default Targets
+settings-tab-runtime = Argyll & Paths
+settings-tab-about = About Achroma
+settings-section-general = Appearance, Locale & Persistent Config (config.toml)
+settings-neutral-lock-sub = Force zero-chroma neutral dark gray everywhere; otherwise activates automatically while measuring
+settings-vcgt-guard = Tray VCGT Guard (Reapply Gamma LUT after games/wake)
+settings-argyll-path = Custom ArgyllCMS bin Directory
+settings-jobs-path = Session Jobs Directory
+settings-dweb-port = Wayland -dweb Bridge Port
+settings-about-body = Achroma v1.0.0 (Apache-2.0) pairs a pure-Rust color science core with four true OS-native UI shells. Standard releases aggregate official standalone ArgyllCMS 3.5.0 external binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active

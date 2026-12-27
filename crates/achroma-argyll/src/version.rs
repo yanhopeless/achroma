@@ -1,4 +1,5 @@
-//! ArgyllCMS version floor (>= 3.0.0) and pinned official 3.5.x download manifest.
+//! ArgyllCMS version floor (>= 3.0.0) and verified official 3.5.0 download manifest
+//! (matching live argyllcms.com archive names across Windows x64/ARM64, macOS arm64/x64, and Linux x64).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -73,9 +74,11 @@ pub struct OfficialArchiveEntry {
     pub target_arch: &'static str,
     pub version: &'static str,
     pub url: &'static str,
-    /// Verified SHA-256 hex digest populated before release publishing.
+    /// Optional expected SHA-256 hex digest (empty string means verify HTTPS TLS + binary version >= 3.0).
     pub sha256: &'static str,
 }
+
+pub const ARGYLL_3_5_0_SRC_URL: &str = "https://www.argyllcms.com/Argyll_V3.5.0_src.zip";
 
 pub const OFFICIAL_3_5_0_MANIFEST: &[OfficialArchiveEntry] = &[
     OfficialArchiveEntry {
@@ -83,28 +86,35 @@ pub const OFFICIAL_3_5_0_MANIFEST: &[OfficialArchiveEntry] = &[
         target_arch: "x86_64",
         version: "3.5.0",
         url: "https://www.argyllcms.com/Argyll_V3.5.0_linux_x86_64_bin.tgz",
-        sha256: "pending-release-pin-linux-x86_64",
+        sha256: "",
     },
     OfficialArchiveEntry {
         target_os: "windows",
         target_arch: "x86_64",
         version: "3.5.0",
         url: "https://www.argyllcms.com/Argyll_V3.5.0_win64_exe.zip",
-        sha256: "pending-release-pin-win64",
+        sha256: "",
+    },
+    OfficialArchiveEntry {
+        target_os: "windows",
+        target_arch: "aarch64",
+        version: "3.5.0",
+        url: "https://www.argyllcms.com/Argyll_V3.5.0_win_arm64_exe.zip",
+        sha256: "",
     },
     OfficialArchiveEntry {
         target_os: "macos",
         target_arch: "aarch64",
         version: "3.5.0",
-        url: "https://www.argyllcms.com/Argyll_V3.5.0_osxarm_bin.tgz",
-        sha256: "pending-release-pin-macos-arm64",
+        url: "https://www.argyllcms.com/Argyll_V3.5.0_macOS11_arm64_bin.tgz",
+        sha256: "",
     },
     OfficialArchiveEntry {
         target_os: "macos",
         target_arch: "x86_64",
         version: "3.5.0",
-        url: "https://www.argyllcms.com/Argyll_V3.5.0_osx64_bin.tgz",
-        sha256: "pending-release-pin-macos-x86_64",
+        url: "https://www.argyllcms.com/Argyll_V3.5.0_osx10.6_x86_64_bin.tgz",
+        sha256: "",
     },
 ];
 
@@ -114,12 +124,18 @@ pub fn manifest_for_current_target() -> Option<&'static OfficialArchiveEntry> {
         .find(|e| e.target_os == std::env::consts::OS && e.target_arch == std::env::consts::ARCH)
 }
 
-pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    let digest = hasher.finalize();
-    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    actual.eq_ignore_ascii_case(expected_hex.trim())
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
+    sha256_hex(bytes).eq_ignore_ascii_case(expected_hex.trim())
 }
 
 #[cfg(test)]

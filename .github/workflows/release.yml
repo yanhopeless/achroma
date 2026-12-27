@@ -7,19 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.3.0)"
+        description: "Release tag (e.g. v1.0.0)"
         required: true
-        default: "v0.3.0"
+        default: "v1.0.0"
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  ARGYLL_VERSION: "3.5.0"
 
 jobs:
-  package-linux:
-    name: Package Linux (GTK4 + Libadwaita + Wayland)
+  package-linux-x86_64:
+    name: Package Linux x86_64 (Bundled + Lite)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,33 +44,130 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
 
-      - name: Test core & build Linux Libadwaita app
+      - name: Test core & build Linux x86_64 app
         run: |
           cargo test --workspace
           cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
 
-      - name: Package Linux archive (.tar.gz)
+      - name: Package Linux x86_64 Lite & Bundled (ArgyllCMS 3.5.0) archives
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
-          PKG="achroma-${TAG}-linux-x86_64"
-          mkdir -p "dist/${PKG}/icons" "dist/${PKG}/udev" "dist/${PKG}/flatpak"
-          cp apps/linux-adwaita/target/release/achroma "dist/${PKG}/achroma"
-          strip "dist/${PKG}/achroma" || true
-          cp assets/packaging/dev.achroma.app.desktop "dist/${PKG}/"
-          cp apps/linux-adwaita/dev.achroma.app.json "dist/${PKG}/flatpak/"
-          cp assets/icons/achroma.svg assets/icons/achroma-256.png "dist/${PKG}/icons/"
-          cp assets/rules/55-Argyll.rules "dist/${PKG}/udev/"
-          cp README.md README.zh-CN.md LICENSE "dist/${PKG}/"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          LITE="achroma-${TAG}-linux-x86_64-lite"
+          BUNDLED="achroma-${TAG}-linux-x86_64-bundled"
+
+          # 1. Lite package
+          mkdir -p "dist/${LITE}/icons" "dist/${LITE}/udev" "dist/${LITE}/flatpak"
+          cp apps/linux-adwaita/target/release/achroma "dist/${LITE}/achroma"
+          strip "dist/${LITE}/achroma" || true
+          cp assets/packaging/dev.achroma.app.desktop "dist/${LITE}/"
+          cp apps/linux-adwaita/dev.achroma.app.json "dist/${LITE}/flatpak/"
+          cp assets/icons/achroma.svg assets/icons/achroma-256.png "dist/${LITE}/icons/"
+          cp assets/rules/55-Argyll.rules "dist/${LITE}/udev/"
+          cp README.md README.zh-CN.md LICENSE "dist/${LITE}/"
+          tar -C dist -czf "dist/${LITE}.tar.gz" "${LITE}"
+
+          # 2. Bundled package (aggregates standalone official ArgyllCMS 3.5.0 binaries)
+          cp -a "dist/${LITE}" "dist/${BUNDLED}"
+          mkdir -p build/argyll-linux-x64 "dist/${BUNDLED}/argyll"
+          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_linux_x86_64_bin.tgz" -o build/argyll.tgz
+          tar -xzf build/argyll.tgz -C build/argyll-linux-x64
+          ARGYLL_ROOT="$(find build/argyll-linux-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
+          cp -a "${ARGYLL_ROOT}/bin" "dist/${BUNDLED}/argyll/"
+          cp -a "${ARGYLL_ROOT}/ref" "dist/${BUNDLED}/argyll/"
+          [ -d "${ARGYLL_ROOT}/usb" ] && cp -a "${ARGYLL_ROOT}/usb" "dist/${BUNDLED}/argyll/" || true
+          [ -f "${ARGYLL_ROOT}/License.txt" ] && cp "${ARGYLL_ROOT}/License.txt" "dist/${BUNDLED}/argyll/" || true
+          cat > "dist/${BUNDLED}/ARGYLL_NOTICE.txt" <<'EOF'
+          Achroma is licensed under Apache-2.0.
+          This Standard bundle aggregates unmodified standalone ArgyllCMS V3.5.0 executables
+          under ./argyll/bin invoked via external PTY processes (no static linking).
+          ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
+          Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          EOF
+          "dist/${BUNDLED}/argyll/bin/dispcal" -? 2>&1 | head -n 3 || true
+          tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
         with:
           name: release-linux-x86_64
           path: dist/*.tar.gz
 
-  package-macos:
-    name: Package macOS (SwiftUI + AppKit)
+  package-linux-aarch64:
+    name: Package Linux ARM64 (Bundled + Lite)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/linux-adwaita -> apps/linux-adwaita/target
+
+      - name: Install GTK4, Libadwaita 1.5 & native ARM64 ArgyllCMS 3.x
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev argyll argyll-ref
+
+      - name: Build Linux ARM64 app
+        run: cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
+
+      - name: Package Linux ARM64 Lite & Bundled archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          LITE="achroma-${TAG}-linux-aarch64-lite"
+          BUNDLED="achroma-${TAG}-linux-aarch64-bundled"
+
+          # 1. Lite package
+          mkdir -p "dist/${LITE}/icons" "dist/${LITE}/udev" "dist/${LITE}/flatpak"
+          cp apps/linux-adwaita/target/release/achroma "dist/${LITE}/achroma"
+          strip "dist/${LITE}/achroma" || true
+          cp assets/packaging/dev.achroma.app.desktop "dist/${LITE}/"
+          cp apps/linux-adwaita/dev.achroma.app.json "dist/${LITE}/flatpak/"
+          cp assets/icons/achroma.svg assets/icons/achroma-256.png "dist/${LITE}/icons/"
+          cp assets/rules/55-Argyll.rules "dist/${LITE}/udev/"
+          cp README.md README.zh-CN.md LICENSE "dist/${LITE}/"
+          tar -C dist -czf "dist/${LITE}.tar.gz" "${LITE}"
+
+          # 2. Bundled package (native Ubuntu 24.04 ARM64 ArgyllCMS 3.x sidecar binaries + ref)
+          cp -a "dist/${LITE}" "dist/${BUNDLED}"
+          mkdir -p "dist/${BUNDLED}/argyll/bin" "dist/${BUNDLED}/argyll/ref"
+          for bin in $(dpkg -L argyll | grep '^/usr/bin/'); do
+            [ -f "$bin" ] && cp -L "$bin" "dist/${BUNDLED}/argyll/bin/"
+          done
+          if [ -d /usr/share/color/argyll/ref ]; then
+            cp -a /usr/share/color/argyll/ref/. "dist/${BUNDLED}/argyll/ref/"
+          fi
+          [ -f /usr/share/doc/argyll/copyright ] && cp /usr/share/doc/argyll/copyright "dist/${BUNDLED}/argyll/License.txt" || true
+          ARGYLL_VER="$(dpkg-query -W -f='${Version}' argyll || echo '3.x')"
+          cat > "dist/${BUNDLED}/ARGYLL_NOTICE.txt" <<EOF
+          Achroma is licensed under Apache-2.0.
+          This Linux ARM64 Standard bundle aggregates standalone native aarch64 ArgyllCMS (${ARGYLL_VER})
+          executables from Ubuntu 24.04 under ./argyll/bin invoked via external PTY processes.
+          ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
+          Corresponding upstream source: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          EOF
+          "dist/${BUNDLED}/argyll/bin/dispcal" -? 2>&1 | head -n 3 || true
+          tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-aarch64
+          path: dist/*.tar.gz
+
+  package-macos-universal:
+    name: Package macOS Universal arm64+x86_64 (Bundled + Lite)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -83,26 +181,40 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build libachroma_ffi.a & SwiftUI app
+      - name: Build Universal libachroma_ffi.a & SwiftUI binary
         run: |
-          cargo build -p achroma-ffi --release
-          swift build --package-path apps/macos-swiftui -c release \
-            -Xlinker -L"${PWD}/target/release" \
+          set -euo pipefail
+          cargo build -p achroma-ffi --target aarch64-apple-darwin --release
+          cargo build -p achroma-ffi --target x86_64-apple-darwin --release
+          swift build --package-path apps/macos-swiftui --scratch-path build/swift-arm64 \
+            -c release --arch arm64 \
+            -Xlinker -L"${PWD}/target/aarch64-apple-darwin/release" \
             -Xlinker -lachroma_ffi
+          swift build --package-path apps/macos-swiftui --scratch-path build/swift-x86_64 \
+            -c release --arch x86_64 \
+            -Xlinker -L"${PWD}/target/x86_64-apple-darwin/release" \
+            -Xlinker -lachroma_ffi
+          mkdir -p build/universal
+          lipo -create \
+            build/swift-arm64/arm64-apple-macosx/release/Achroma \
+            build/swift-x86_64/x86_64-apple-macosx/release/Achroma \
+            -output build/universal/Achroma
+          lipo -info build/universal/Achroma
 
-      - name: Package macOS bundle (.app in .tar.gz)
+      - name: Package macOS Universal Lite & Bundled (.app in .tar.gz)
         shell: bash
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
           VER="${{ steps.meta.outputs.version }}"
-          PKG="achroma-${TAG}-macos-arm64"
-          APP="dist/${PKG}/Achroma.app"
-          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
-          cp apps/macos-swiftui/.build/release/Achroma "${APP}/Contents/MacOS/achroma"
-          sed "s/__VERSION__/${VER}/g" assets/packaging/Info.plist > "${APP}/Contents/Info.plist"
+          LITE="achroma-${TAG}-macos-universal-lite"
+          BUNDLED="achroma-${TAG}-macos-universal-bundled"
 
+          # Generate macOS .icns
           mkdir -p build/achroma.iconset
           sips -z 16 16     assets/icons/achroma-1024.png --out build/achroma.iconset/icon_16x16.png >/dev/null
           sips -z 32 32     assets/icons/achroma-1024.png --out build/achroma.iconset/icon_16x16@2x.png >/dev/null
@@ -114,19 +226,56 @@ jobs:
           sips -z 512 512   assets/icons/achroma-1024.png --out build/achroma.iconset/icon_256x256@2x.png >/dev/null
           sips -z 512 512   assets/icons/achroma-1024.png --out build/achroma.iconset/icon_512x512.png >/dev/null
           cp assets/icons/achroma-1024.png build/achroma.iconset/icon_512x512@2x.png
-          iconutil -c icns build/achroma.iconset -o "${APP}/Contents/Resources/achroma.icns"
+          iconutil -c icns build/achroma.iconset -o build/achroma.icns
 
-          codesign --force --deep --sign - "${APP}"
-          cp README.md README.zh-CN.md LICENSE "dist/${PKG}/"
-          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          # 1. Lite bundle
+          APP_LITE="dist/${LITE}/Achroma.app"
+          mkdir -p "${APP_LITE}/Contents/MacOS" "${APP_LITE}/Contents/Resources"
+          cp build/universal/Achroma "${APP_LITE}/Contents/MacOS/achroma"
+          sed "s/__VERSION__/${VER}/g" assets/packaging/Info.plist > "${APP_LITE}/Contents/Info.plist"
+          cp build/achroma.icns "${APP_LITE}/Contents/Resources/achroma.icns"
+          codesign --force --deep --sign - "${APP_LITE}"
+          cp README.md README.zh-CN.md LICENSE "dist/${LITE}/"
+          tar -C dist -czf "dist/${LITE}.tar.gz" "${LITE}"
+
+          # 2. Bundled Universal bundle (official ArgyllCMS 3.5.0 arm64 + x86_64 sidecars)
+          cp -R "dist/${LITE}" "dist/${BUNDLED}"
+          APP_BUNDLED="dist/${BUNDLED}/Achroma.app"
+          mkdir -p build/argyll-arm64 build/argyll-x64 \
+            "${APP_BUNDLED}/Contents/Resources/argyll/arm64" \
+            "${APP_BUNDLED}/Contents/Resources/argyll/x86_64"
+
+          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_macOS11_arm64_bin.tgz" -o build/argyll-arm64.tgz
+          tar -xzf build/argyll-arm64.tgz -C build/argyll-arm64
+          ARM_ROOT="$(find build/argyll-arm64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
+          cp -R "${ARM_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/"
+          cp -R "${ARM_ROOT}/ref" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/"
+          [ -f "${ARM_ROOT}/License.txt" ] && cp "${ARM_ROOT}/License.txt" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/" || true
+
+          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_osx10.6_x86_64_bin.tgz" -o build/argyll-x64.tgz
+          tar -xzf build/argyll-x64.tgz -C build/argyll-x64
+          X64_ROOT="$(find build/argyll-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
+          cp -R "${X64_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/x86_64/"
+          cp -R "${X64_ROOT}/ref" "${APP_BUNDLED}/Contents/Resources/argyll/x86_64/"
+          [ -f "${X64_ROOT}/License.txt" ] && cp "${X64_ROOT}/License.txt" "${APP_BUNDLED}/Contents/Resources/argyll/x86_64/" || true
+
+          cat > "dist/${BUNDLED}/ARGYLL_NOTICE.txt" <<'EOF'
+          Achroma is licensed under Apache-2.0.
+          This Standard Universal bundle aggregates unmodified standalone official ArgyllCMS V3.5.0
+          executables for Apple Silicon (arm64) and Intel (x86_64) inside Achroma.app/Contents/Resources/argyll/.
+          ArgyllCMS is licensed under AGPL-3.0 (see bundled License.txt).
+          Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          EOF
+          codesign --force --deep --sign - "${APP_BUNDLED}"
+          tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-macos-arm64
+          name: release-macos-universal
           path: dist/*.tar.gz
 
-  package-windows:
-    name: Package Windows (C# WinUI 3 Portable .zip)
+  package-windows-x86_64:
+    name: Package Windows x86_64 (Bundled + Lite .zip)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -139,39 +288,138 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
-      - name: Build achroma_ffi.dll & WinUI 3 portable bundle
+      - name: Build Windows x86_64 Lite & Bundled (ArgyllCMS 3.5.0) portable .zip
         shell: pwsh
         run: |
-          cargo build -p achroma-ffi --release
+          $ErrorActionPreference = "Stop"
+          cargo build -p achroma-ffi --target x86_64-pc-windows-msvc --release
           $tag = "${{ steps.meta.outputs.tag }}"
-          $pkg = "achroma-$tag-windows-x86_64"
-          $dir = "dist\$pkg"
+          $lite = "achroma-$tag-windows-x86_64-lite"
+          $bundled = "achroma-$tag-windows-x86_64-bundled"
+          $liteDir = "dist\$lite"
+          $bundledDir = "dist\$bundled"
+
           dotnet publish apps/windows-winui3/AchromaWinUI.csproj `
             -c Release `
             -f net8.0-windows10.0.19041.0 `
             -r win-x64 `
+            -p:Platform=x64 `
             --self-contained true `
             -p:WindowsPackageType=None `
             -p:WindowsAppSDKSelfContained=true `
-            -o $dir
-          Copy-Item target\release\achroma_ffi.dll "$dir\achroma_ffi.dll" -Force
-          New-Item -ItemType Directory -Force -Path "$dir\icons" | Out-Null
-          Copy-Item assets\icons\achroma.svg, assets\icons\achroma-256.png "$dir\icons\"
-          Copy-Item README.md, README.zh-CN.md, LICENSE "$dir\"
-          Compress-Archive -Path $dir -DestinationPath "dist\$pkg.zip" -Force
+            -o $liteDir
+          Copy-Item target\x86_64-pc-windows-msvc\release\achroma_ffi.dll "$liteDir\achroma_ffi.dll" -Force
+          New-Item -ItemType Directory -Force -Path "$liteDir\icons" | Out-Null
+          Copy-Item assets\icons\achroma.svg, assets\icons\achroma-256.png "$liteDir\icons\"
+          Copy-Item README.md, README.zh-CN.md, LICENSE "$liteDir\"
+          Compress-Archive -Path $liteDir -DestinationPath "dist\$lite.zip" -Force
+
+          # Bundled edition with official ArgyllCMS 3.5.0 win64 sidecar
+          Copy-Item -Recurse -Force $liteDir $bundledDir
+          New-Item -ItemType Directory -Force -Path "build\argyll-win64" | Out-Null
+          Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win64_exe.zip" -OutFile "build\argyll-win64.zip"
+          Expand-Archive -Path "build\argyll-win64.zip" -DestinationPath "build\argyll-win64" -Force
+          $argyllRoot = (Get-ChildItem -Directory "build\argyll-win64" | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path "$bundledDir\argyll" | Out-Null
+          Copy-Item -Recurse -Force "$argyllRoot\bin" "$bundledDir\argyll\bin"
+          Copy-Item -Recurse -Force "$argyllRoot\ref" "$bundledDir\argyll\ref"
+          if (Test-Path "$argyllRoot\usb") { Copy-Item -Recurse -Force "$argyllRoot\usb" "$bundledDir\argyll\usb" }
+          if (Test-Path "$argyllRoot\License.txt") { Copy-Item "$argyllRoot\License.txt" "$bundledDir\argyll\License.txt" }
+          @"
+          Achroma is licensed under Apache-2.0.
+          This Standard bundle aggregates unmodified standalone official ArgyllCMS V3.5.0 (win64)
+          executables under .\argyll\bin invoked via external PTY processes.
+          ArgyllCMS is licensed under AGPL-3.0 (see .\argyll\License.txt).
+          Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          "@ | Set-Content -Path "$bundledDir\ARGYLL_NOTICE.txt" -Encoding UTF8
+          Compress-Archive -Path $bundledDir -DestinationPath "dist\$bundled.zip" -Force
 
       - uses: actions/upload-artifact@v7
         with:
           name: release-windows-x86_64
           path: dist/*.zip
 
+  package-windows-arm64:
+    name: Package Windows ARM64 (Bundled + Lite .zip)
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve tag
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Build Windows ARM64 Lite & Bundled (ArgyllCMS 3.5.0) portable .zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build -p achroma-ffi --target aarch64-pc-windows-msvc --release
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $lite = "achroma-$tag-windows-arm64-lite"
+          $bundled = "achroma-$tag-windows-arm64-bundled"
+          $liteDir = "dist\$lite"
+          $bundledDir = "dist\$bundled"
+
+          dotnet publish apps/windows-winui3/AchromaWinUI.csproj `
+            -c Release `
+            -f net8.0-windows10.0.19041.0 `
+            -r win-arm64 `
+            -p:Platform=ARM64 `
+            --self-contained true `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -o $liteDir
+          Copy-Item target\aarch64-pc-windows-msvc\release\achroma_ffi.dll "$liteDir\achroma_ffi.dll" -Force
+          New-Item -ItemType Directory -Force -Path "$liteDir\icons" | Out-Null
+          Copy-Item assets\icons\achroma.svg, assets\icons\achroma-256.png "$liteDir\icons\"
+          Copy-Item README.md, README.zh-CN.md, LICENSE "$liteDir\"
+          Compress-Archive -Path $liteDir -DestinationPath "dist\$lite.zip" -Force
+
+          # Bundled edition with official ArgyllCMS 3.5.0 win_arm64 sidecar
+          Copy-Item -Recurse -Force $liteDir $bundledDir
+          New-Item -ItemType Directory -Force -Path "build\argyll-winarm64" | Out-Null
+          Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win_arm64_exe.zip" -OutFile "build\argyll-winarm64.zip"
+          Expand-Archive -Path "build\argyll-winarm64.zip" -DestinationPath "build\argyll-winarm64" -Force
+          $argyllRoot = (Get-ChildItem -Directory "build\argyll-winarm64" | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path "$bundledDir\argyll" | Out-Null
+          Copy-Item -Recurse -Force "$argyllRoot\bin" "$bundledDir\argyll\bin"
+          Copy-Item -Recurse -Force "$argyllRoot\ref" "$bundledDir\argyll\ref"
+          if (Test-Path "$argyllRoot\usb") { Copy-Item -Recurse -Force "$argyllRoot\usb" "$bundledDir\argyll\usb" }
+          if (Test-Path "$argyllRoot\License.txt") { Copy-Item "$argyllRoot\License.txt" "$bundledDir\argyll\License.txt" }
+          @"
+          Achroma is licensed under Apache-2.0.
+          This Standard bundle aggregates unmodified standalone official ArgyllCMS V3.5.0 (win_arm64)
+          executables under .\argyll\bin invoked via external PTY processes.
+          ArgyllCMS is licensed under AGPL-3.0 (see .\argyll\License.txt).
+          Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          "@ | Set-Content -Path "$bundledDir\ARGYLL_NOTICE.txt" -Encoding UTF8
+          Compress-Archive -Path $bundledDir -DestinationPath "dist\$bundled.zip" -Force
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-arm64
+          path: dist/*.zip
+
   package-android:
-    name: Package Android (Compose Material 3 APK)
+    name: Package Android ARM64 (Compose Material 3 APK)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -219,9 +467,15 @@ jobs:
           path: dist/*.apk
 
   publish:
-    name: Publish 4-Platform GitHub Release
+    name: Publish Multi-Arch GitHub Release
     runs-on: ubuntu-latest
-    needs: [package-linux, package-macos, package-windows, package-android]
+    needs:
+      - package-linux-x86_64
+      - package-linux-aarch64
+      - package-macos-universal
+      - package-windows-x86_64
+      - package-windows-arm64
+      - package-android
     steps:
       - uses: actions/checkout@v7
 
@@ -243,19 +497,31 @@ jobs:
           cat > release-notes.md <<EOF
           ## Achroma ${TAG}
 
-          **100% True OS-Native UI Shells** powered by a single pure-Rust color science, ArgyllCMS 3.5+ PTY, and native Wayland (\`wp_color_manager_v1\`) core.
+          Full closed-loop **ArgyllCMS 3.5+** color calibration suite with a single pure-Rust color science/hardware/Wayland core and **four 100% OS-native UI shells** across **6 CPU/OS architectures**.
 
           ### Downloads / 下载说明
-          - **Linux (x86_64, Native GTK4 + Libadwaita + Wayland)**: \`achroma-${TAG}-linux-x86_64.tar.gz\` — genuine GNOME Libadwaita 1.5 binary, \`.desktop\`, Flatpak manifest, icons, and \`udev/55-Argyll.rules\`.
-          - **macOS (Apple Silicon arm64, Native SwiftUI + AppKit)**: \`achroma-${TAG}-macos-arm64.tar.gz\` — ad-hoc signed \`Achroma.app\` with \`NavigationSplitView\`, \`.inspector\`, \`Settings\`, and \`MenuBarExtra\`. If Gatekeeper blocks first launch, run \`xattr -dr com.apple.quarantine Achroma.app\`.
-          - **Windows (x86_64, Native C# WinUI 3 + Mica)**: \`achroma-${TAG}-windows-x86_64.zip\` — unpackaged self-contained portable bundle (extract and double-click \`Achroma.exe\`, no MSIX certificate needed).
-          - **Android (arm64-v8a, Native Kotlin Compose Material 3)**: \`achroma-${TAG}-android-arm64.apk\` — Material You dynamic color, adaptive phone/tablet navigation, SAF import, and USB OTG \`UsbManager\` FD bridge.
-          - **Checksums**: Verify all archives with \`SHA256SUMS.txt\`.
 
-          ### Architecture & Highlights / 架构与亮点
-          - **Pure-Rust Core + \`achroma-ffi\` (C-ABI + Android JNI)**: Zero duplicated color math, ArgyllCMS PTY streaming, official 3.5.x SHA-256 archive installer, \`moxcms\` dual-ICC comparator, 16-bit scanner mip pyramid + 2.5× loupe, history ledger, HTML/CSV reports, and LAN QR wireless patch server.
-          - **Native Wayland Color Management**: Live \`wp_color_manager_v1\` output colorimetry probe, 10-bit \`XRGB2101010\` / 8-bit identity-passthrough calibration patch window (\`wp_color_management_surface_v1\`), Argyll \`-dweb\` bridge, and compositor ICC deployment (KWin \`kscreen-doctor\`, GNOME Mutter \`colormgr\`, Hyprland \`hyprctl\`).
-          - **System-Native Browsing, Zero-Chroma Measurement**: Inherits each OS's genuine materials and dynamic accent colors while browsing; switches automatically to strict zero-chroma neutral dark gray (\`#1C1C1C\`) during measurement, tuning, scanner alignment, and spot metering.
+          Desktop releases are published in two editions:
+          - **Standard (\`*-bundled\`, recommended)**: Aggregates standalone official ArgyllCMS 3.5.0 sidecar binaries (\`argyll/bin\`, \`ref/\`, \`License.txt\`) for zero-setup out-of-the-box calibration.
+          - **Lite (\`*-lite\`)**: App shell only; uses your system \`PATH\`, custom ArgyllCMS path in Settings, or built-in downloader.
+
+          | Platform & Arch | Standard (Bundled ArgyllCMS) | Lite (App Only) |
+          | :--- | :--- | :--- |
+          | **Linux x86_64** (GTK4 + Libadwaita + Wayland) | \`achroma-${TAG}-linux-x86_64-bundled.tar.gz\` | \`achroma-${TAG}-linux-x86_64-lite.tar.gz\` |
+          | **Linux ARM64** (GTK4 + Libadwaita + Wayland) | \`achroma-${TAG}-linux-aarch64-bundled.tar.gz\` | \`achroma-${TAG}-linux-aarch64-lite.tar.gz\` |
+          | **macOS Universal (arm64 + x86_64)** (SwiftUI + AppKit, macOS 14+) | \`achroma-${TAG}-macos-universal-bundled.tar.gz\` | \`achroma-${TAG}-macos-universal-lite.tar.gz\` |
+          | **Windows x86_64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-x86_64-bundled.zip\` | \`achroma-${TAG}-windows-x86_64-lite.zip\` |
+          | **Windows ARM64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-arm64-bundled.zip\` | \`achroma-${TAG}-windows-arm64-lite.zip\` |
+          | **Android arm64-v8a** (Kotlin Compose Material 3) | \`achroma-${TAG}-android-arm64.apk\` | — |
+
+          - **macOS Gatekeeper note**: Ad-hoc signed Universal \`Achroma.app\`; if blocked on first launch, run \`xattr -dr com.apple.quarantine Achroma.app\`.
+          - **Checksums**: Verify all downloads against \`SHA256SUMS.txt\`.
+
+          ### Highlights in ${TAG} / 核心更新
+          - **Closed-Loop Calibration Pipelines**: Auto-managed session job folders (\`<data_dir>/jobs/<timestamp>_<stem>/\`) chaining \`dispcal -> targen/dispread -> colprof -> profcheck\` (Display), \`targen -> printtarg -> chartread -r -> colprof\` + \`.colproj\` intermediate bundling (Printer), and \`scanin -> colprof\` with live quad-aware dust/variance outlier detection & full-resolution zoom crop (Scanner).
+          - **Native Wayland \`-dweb\` Automatic Bridge**: Launching \`dispcal\` or \`dispread\` under native Wayland automatically starts the \`-dweb\` HTTP patch bridge driving Achroma's double-buffered 10-bit \`XRGB2101010\` \`wp_color_management_surface_v1\` identity patch surface, followed by honest compositor ICC deployment (\`kscreen-doctor\`, \`colormgr\`, \`hyprctl\`, \`dispwin\`).
+          - **Full Persistent Settings (\`config.toml\`) & 4-Platform Polish**: Persistent locale, neutral gray lock, OLED ABL guard, VCGT guard, custom ArgyllCMS & session job directories, Wayland \`-dweb\` port, default calibration targets, multi-display picker, custom White Point / Luminance / TRC / Quality, CCSS & 3×3 CCMX matrix wizard, live \`spotread -s\` SPD parsing, 2nd ICC comparison with ICC v4 parametric curves, native Canvas QR codes, and Android Fullscreen Wireless Patch Receiver mode.
+          - **License Isolation**: Achroma is **Apache-2.0**; bundled ArgyllCMS executables remain standalone external processes under **AGPL-3.0** (full \`License.txt\` and official source link included in \`ARGYLL_NOTICE.txt\`).
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
