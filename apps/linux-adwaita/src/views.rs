@@ -1463,8 +1463,9 @@ fn build_scanner_view(
         draw_list_on_cairo(cr, &overlay_dl);
     });
 
+    type ScannerDragTuple = (usize, f64, f64, f64, f64);
     let drag = gtk::GestureDrag::new();
-    let drag_state: Rc<RefCell<Option<(usize, f64, f64, f64, f64)>>> = Rc::new(RefCell::new(None));
+    let drag_state: Rc<RefCell<Option<ScannerDragTuple>>> = Rc::new(RefCell::new(None));
     let pan_mode = snap.scanner_pan_mode;
     {
         let c = Rc::clone(ctrl);
