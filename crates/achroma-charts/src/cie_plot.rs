@@ -280,12 +280,12 @@ pub fn build_cie_comparison_plot_themed(
         });
     }
     dl.push(DrawOp::DrawText {
-        x: d65_x + 6.0,
-        y: d65_y + 3.0,
+        x: d65_x,
+        y: d65_y + 13.0,
         text: "D65".to_owned(),
         size: 9.0,
         color: pal.text_muted,
-        align: TextAlign::Left,
+        align: TextAlign::Center,
     });
 
     // Crisp top-right legend

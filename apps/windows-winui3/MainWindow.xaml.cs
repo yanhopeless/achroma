@@ -481,7 +481,7 @@ public sealed partial class MainWindow : Window
             (s.T("hud-luminance"), $"{s.TuningLuminanceNits:F1} cd/m²", null),
             (s.T("hud-cct"), $"{s.TuningCctK:F0} K", null),
             ("ΔE2000", $"{s.VerifyMeanDe:F2} · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}", s.VerifyPassed),
-            (s.T("kpi-gamut"), $"{s.SrgbCoveragePct:F0}% sRGB · {s.P3CoveragePct:F0}% P3", null)));
+            (s.T("kpi-gamut"), $"{s.SrgbCoveragePct:F0}% / {s.P3CoveragePct:F0}%", null)));
 
         if (s.DisplaySubtab == "uniformity")
         {
@@ -1132,7 +1132,9 @@ public sealed partial class MainWindow : Window
             () => Dispatch(new { type = "apply_recommended_luminance" })));
 
         var modeBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        modeBtns.Children.Add(MakeButton(s.SpotAmbientMode ? s.T("spot-mode-ambient") : s.T("spot-mode-emissive"), false, () => Dispatch(new { type = "spot_toggle_ambient" })));
+        modeBtns.Children.Add(MakeSegmentedBar(s,
+            (s.T("spot-mode-emissive"), !s.SpotAmbientMode, () => { if (s.SpotAmbientMode) Dispatch(new { type = "spot_toggle_ambient" }); }),
+            (s.T("spot-mode-ambient"), s.SpotAmbientMode, () => { if (!s.SpotAmbientMode) Dispatch(new { type = "spot_toggle_ambient" }); })));
         modeBtns.Children.Add(MakeButton(s.T("spot-continuous"), s.SpotContinuousMode, () => Dispatch(new { type = "spot_toggle_continuous" })));
         modeBtns.Children.Add(MakeButton(s.T("spot-action-run-live"), false, () => Dispatch(new { type = "start_live_spotread" })));
 

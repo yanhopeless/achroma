@@ -70,26 +70,47 @@ fn bento_grid() -> gtk::Grid {
     g
 }
 
-/// Sleek segmented pill bar.
+/// Sleek segmented pill bar (idempotent: clicking the already-active segment is a clean no-op).
 fn segmented_bar(
     items: &[(&str, bool, UiCommand)],
     ctrl: &SharedCtrl,
     refresh: &RefreshFn,
 ) -> gtk::Box {
+    segmented_bar_styled(items, false, ctrl, refresh)
+}
+
+fn mini_segmented_bar(
+    items: &[(&str, bool, UiCommand)],
+    ctrl: &SharedCtrl,
+    refresh: &RefreshFn,
+) -> gtk::Box {
+    segmented_bar_styled(items, true, ctrl, refresh)
+}
+
+fn segmented_bar_styled(
+    items: &[(&str, bool, UiCommand)],
+    compact: bool,
+    ctrl: &SharedCtrl,
+    refresh: &RefreshFn,
+) -> gtk::Box {
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     bar.add_css_class("achroma-segbar");
+    if compact {
+        bar.add_css_class("seg-compact");
+    }
     bar.set_halign(gtk::Align::Start);
     for (label, active, cmd) in items {
         let btn = gtk::Button::with_label(label);
         if *active {
             btn.add_css_class("seg-active");
+        } else {
+            let c = Rc::clone(ctrl);
+            let r = Rc::clone(refresh);
+            let cmd_c = cmd.clone();
+            btn.connect_clicked(move |_| {
+                dispatch_deferred(&c, &r, cmd_c.clone());
+            });
         }
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        let cmd_c = cmd.clone();
-        btn.connect_clicked(move |_| {
-            dispatch_deferred(&c, &r, cmd_c.clone());
-        });
         bar.append(&btn);
     }
     bar
@@ -527,7 +548,7 @@ fn build_display_view(
         (
             s(snap, "kpi-gamut"),
             format!(
-                "{:.0}% sRGB · {:.0}% P3",
+                "{:.0}% / {:.0}%",
                 snap.srgb_coverage_pct, snap.p3_coverage_pct
             ),
             None,
@@ -539,22 +560,19 @@ fn build_display_view(
         return;
     }
 
-    // 1. HERO BENTO DECK (7 cols Left: 1-Click Auto Calibration Wizard | 5 cols Right: Live CIE Gamut ABOVE THE FOLD!)
+    // 1. HERO BENTO DECK (7 cols Left: Auto Calibration | 5 cols Right: Live CIE Gamut ABOVE THE FOLD)
     let hero = bento_grid();
 
     let wiz_card = visual_card(
         s(snap, "display-section-wizard"),
-        Some(
-            snap.active_prompt
-                .as_deref()
-                .or(snap.active_job_dir.as_deref())
-                .unwrap_or(s(snap, "display-breadcrumb")),
-        ),
+        snap.active_prompt
+            .as_deref()
+            .or(snap.active_job_dir.as_deref()),
     );
     wiz_card.set_vexpand(true);
 
-    // Sleek 5-step pipeline indicator pills
-    let step_strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    // Clean 5-step horizontal stepper with subtle chevrons (zero redundant breadcrumbs!)
+    let step_strip = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     for (idx, step_key) in [
         "wizard-step-1",
         "wizard-step-2",
@@ -565,6 +583,11 @@ fn build_display_view(
     .into_iter()
     .enumerate()
     {
+        if idx > 0 {
+            let sep = gtk::Label::new(Some("›"));
+            sep.add_css_class("achroma-step-sep");
+            step_strip.append(&sep);
+        }
         let step_num = (idx + 1) as u8;
         let lbl = gtk::Label::new(Some(s(snap, step_key)));
         lbl.add_css_class("achroma-step-pill");
@@ -679,15 +702,15 @@ fn build_display_view(
     wiz_card.append(&wiz_checks);
     hero.attach(&wiz_card, 0, 0, 7, 1);
 
-    // Right Hero Card: Live CIE Gamut Diagram right above the fold!
-    let cie_toggle_btn = action_btn(
-        if snap.cie_use_uv_1976 { "u'v'" } else { "xy" },
-        false,
+    // Right Hero Card: Live CIE Gamut with unambiguous 2-segment xy | u'v' switcher
+    let cie_switch = mini_segmented_bar(
+        &[
+            ("xy", !snap.cie_use_uv_1976, UiCommand::ToggleCieMode),
+            ("u'v'", snap.cie_use_uv_1976, UiCommand::ToggleCieMode),
+        ],
         ctrl,
         refresh,
-        UiCommand::ToggleCieMode,
     );
-    cie_toggle_btn.set_tooltip_text(Some("CIE 1931 xy / CIE 1976 u'v'"));
     let cie_card = visual_card_with_accessory(
         if snap.cie_use_uv_1976 {
             "CIE 1976 u'v'"
@@ -695,10 +718,10 @@ fn build_display_view(
             "CIE 1931 xy"
         },
         Some(&format!(
-            "{:.1}% sRGB · {:.1}% P3 · {:.1}% Adobe",
+            "sRGB {:.1}% · P3 {:.1}% · Adobe {:.1}%",
             snap.srgb_coverage_pct, snap.p3_coverage_pct, snap.adobe_rgb_coverage_pct
         )),
-        Some(&cie_toggle_btn),
+        Some(&cie_switch),
     );
     cie_card.append(&live_chart_widget(ctrl, ChartKind::DisplayCie, 280, 218));
     hero.attach(&cie_card, 7, 0, 5, 1);
@@ -1568,7 +1591,24 @@ fn build_printer_view(
     strip_area.add_controller(click);
     strip_card.append(&strip_area);
 
-    let sim_bar = button_bar();
+    let sim_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    sim_bar.append(&action_btn(
+        s(snap, "printer-step-chartread"),
+        true,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveChartread,
+    ));
+    sim_bar.append(&action_btn(
+        s(snap, "printer-action-white-tile"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::PrinterCalibrateWhiteTile,
+    ));
+    let sim_sp = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    sim_sp.set_hexpand(true);
+    sim_bar.append(&sim_sp);
     for (key, cmd) in [
         (
             "printer-action-scan-ok",
@@ -1578,20 +1618,15 @@ fn build_printer_view(
             "printer-action-scan-err",
             UiCommand::PrinterSimulateStripSpeedError,
         ),
-        (
-            "printer-action-white-tile",
-            UiCommand::PrinterCalibrateWhiteTile,
-        ),
     ] {
-        sim_bar.append(&action_btn(s(snap, key), false, ctrl, refresh, cmd));
+        let b = action_btn(s(snap, key), false, ctrl, refresh, cmd);
+        b.add_css_class("flat");
+        sim_bar.append(&b);
     }
     strip_card.append(&sim_bar);
     right_col.append(&strip_card);
 
-    let pipe_card = visual_card(
-        s(snap, "printer-section-pipeline"),
-        Some(&snap.printer_targen_cli),
-    );
+    let pipe_card = visual_card(s(snap, "printer-section-pipeline"), None);
     let pipe_grid = gtk::Grid::new();
     pipe_grid.set_column_homogeneous(true);
     pipe_grid.set_column_spacing(8);
@@ -1745,8 +1780,8 @@ fn build_scanner_view(
 
     let bar2 = button_bar();
     for (key, cmd) in [
-        ("scanner-zoom-in", UiCommand::ScannerZoomBy { factor: 1.25 }),
         ("scanner-zoom-out", UiCommand::ScannerZoomBy { factor: 0.8 }),
+        ("scanner-zoom-in", UiCommand::ScannerZoomBy { factor: 1.25 }),
         (
             "scanner-margin-down",
             UiCommand::AdjustScannerShrink { delta: -0.05 },
@@ -1756,8 +1791,6 @@ fn build_scanner_view(
             UiCommand::AdjustScannerShrink { delta: 0.05 },
         ),
         ("scanner-action-reset-view", UiCommand::ScannerResetView),
-        ("scanner-step-scanin", UiCommand::StartLiveScannerScanin),
-        ("scanner-step-colprof", UiCommand::StartLiveScannerColprof),
     ] {
         bar2.append(&action_btn(s(snap, key), false, ctrl, refresh, cmd));
     }
@@ -1966,6 +1999,28 @@ fn build_scanner_view(
     preflight_lbl.add_css_class("dim-label");
     loupe_col.append(&preflight_lbl);
 
+    let sc_pipe_btns = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    sc_pipe_btns.set_margin_top(6);
+    let scanin_btn = action_btn(
+        s(snap, "scanner-step-scanin"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerScanin,
+    );
+    scanin_btn.set_hexpand(true);
+    let colprof_btn = action_btn(
+        s(snap, "scanner-step-colprof"),
+        true,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerColprof,
+    );
+    colprof_btn.set_hexpand(true);
+    sc_pipe_btns.append(&scanin_btn);
+    sc_pipe_btns.append(&colprof_btn);
+    loupe_col.append(&sc_pipe_btns);
+
     canvas_box.append(&loupe_col);
     root.append(&canvas_box);
 }
@@ -1975,6 +2030,7 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
         .spot_delta_e_ref
         .map(|d| format!("{d:.2}"))
         .unwrap_or_else(|| "—".to_owned());
+    let de_pass = snap.spot_delta_e_ref.map(|d| d <= 2.0);
 
     // Compact 4-column KPI strip
     root.append(&kpi_grid(&[
@@ -1988,7 +2044,7 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
             format!("{:.0} K", snap.spot_cct_k),
             None,
         ),
-        (s(snap, "spot-de"), de_str, None),
+        (s(snap, "spot-de"), de_str, de_pass),
         (
             s(snap, "spot-cri"),
             format!("Ra {:.0} · R9 {:.0}", snap.spot_cri_ra, snap.spot_cri_r9),
@@ -2133,16 +2189,21 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
     tele_card.append(&advice_row);
 
     let mode_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    mode_row.append(&action_btn(
-        if snap.spot_ambient_mode {
-            s(snap, "spot-mode-ambient")
-        } else {
-            s(snap, "spot-mode-emissive")
-        },
-        false,
+    mode_row.append(&mini_segmented_bar(
+        &[
+            (
+                s(snap, "spot-mode-emissive"),
+                !snap.spot_ambient_mode,
+                UiCommand::SpotToggleAmbient,
+            ),
+            (
+                s(snap, "spot-mode-ambient"),
+                snap.spot_ambient_mode,
+                UiCommand::SpotToggleAmbient,
+            ),
+        ],
         ctrl,
         refresh,
-        UiCommand::SpotToggleAmbient,
     ));
     mode_row.append(&action_btn(
         s(snap, "spot-action-run-live"),
@@ -2172,12 +2233,9 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
     top_deck.attach(&tele_card, 5, 0, 7, 1);
     root.append(&top_deck);
 
-    // Full-Width 72-Band Smooth Visible-Spectrum Rainbow SPD Card
-    let spd_card = visual_card(
-        s(snap, "spot-section-live"),
-        Some(&format!("CLI: {}", snap.spot_cli)),
-    );
-    spd_card.append(&live_chart_widget(ctrl, ChartKind::SpotSpd, 480, 232));
+    // Full-Width 72-Band Smooth Visible-Spectrum Rainbow SPD Card (clean minimal header)
+    let spd_card = visual_card(s(snap, "spot-section-live"), None);
+    spd_card.append(&live_chart_widget(ctrl, ChartKind::SpotSpd, 480, 238));
     root.append(&spd_card);
 }
 
@@ -2367,7 +2425,7 @@ fn build_profiles_view(
     ));
     insp_card.append(&pills);
 
-    let btn_row = button_bar();
+    let btn_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
@@ -2390,26 +2448,33 @@ fn build_profiles_view(
             move |path| dispatch_deferred(&c, &r, UiCommand::ImportCompareProfile { path }),
         ));
     }
-    btn_row.append(&action_btn(
-        s(snap, "profiles-action-compare-p3"),
-        false,
+    let cmp_sp = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    cmp_sp.set_hexpand(true);
+    btn_row.append(&cmp_sp);
+    let cmp_lbl = snap.profile_compare_label.as_deref().unwrap_or("");
+    let is_cmp_srgb = cmp_lbl.contains("sRGB");
+    let is_cmp_p3 = cmp_lbl.contains("P3");
+    let is_cmp_none = snap.profile_compare_label.is_none();
+    btn_row.append(&mini_segmented_bar(
+        &[
+            (
+                s(snap, "profiles-action-clear-compare"),
+                is_cmp_none,
+                UiCommand::ClearCompareProfile,
+            ),
+            (
+                s(snap, "profiles-action-compare-srgb"),
+                is_cmp_srgb,
+                UiCommand::SetCompareBuiltinSrgb,
+            ),
+            (
+                s(snap, "profiles-action-compare-p3"),
+                is_cmp_p3,
+                UiCommand::SetCompareBuiltinP3,
+            ),
+        ],
         ctrl,
         refresh,
-        UiCommand::SetCompareBuiltinP3,
-    ));
-    btn_row.append(&action_btn(
-        s(snap, "profiles-action-compare-srgb"),
-        false,
-        ctrl,
-        refresh,
-        UiCommand::SetCompareBuiltinSrgb,
-    ));
-    btn_row.append(&action_btn(
-        s(snap, "profiles-action-clear-compare"),
-        false,
-        ctrl,
-        refresh,
-        UiCommand::ClearCompareProfile,
     ));
     insp_card.append(&btn_row);
     root.append(&insp_card);

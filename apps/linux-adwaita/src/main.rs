@@ -120,9 +120,13 @@ window.achroma-light .achroma-device-pill {
     border: 1px solid rgba(15, 23, 42, 0.09);
 }
 window.achroma-light .achroma-sidebar-footer {
-    background-color: rgba(255, 255, 255, 0.72);
+    background-color: rgba(255, 255, 255, 0.78);
     border: 1px solid rgba(15, 23, 42, 0.08);
     color: #334155;
+}
+window.achroma-light .achroma-sidebar-footer:hover {
+    background-color: #FFFFFF;
+    border-color: rgba(37, 99, 235, 0.28);
 }
 window.achroma-light .achroma-metric-tile {
     background-color: #F8FAFC;
@@ -244,6 +248,10 @@ window.achroma-dark .achroma-sidebar-footer {
     border: 1px solid #252B37;
     color: #CBD5E1;
 }
+window.achroma-dark .achroma-sidebar-footer:hover {
+    background-color: #1E242E;
+    border-color: rgba(77, 141, 246, 0.35);
+}
 window.achroma-dark .achroma-metric-tile {
     background-color: #151920;
     border: 1px solid #252B37;
@@ -364,6 +372,10 @@ window.achroma-neutral .achroma-sidebar-footer {
     border: 1px solid #323232;
     color: #CFCFCF;
 }
+window.achroma-neutral .achroma-sidebar-footer:hover {
+    background-color: #282828;
+    border-color: #464646;
+}
 window.achroma-neutral .achroma-metric-tile {
     background-color: #1D1D1D;
     border: 1px solid #303030;
@@ -385,11 +397,11 @@ window.achroma-neutral .achroma-step-pill.step-done {
    ============================================================================ */
 .achroma-card {
     border-radius: 14px;
-    padding: 16px 18px;
+    padding: 18px 20px;
 }
 .achroma-kpi {
     border-radius: 12px;
-    padding: 12px 15px;
+    padding: 13px 16px;
 }
 .achroma-kpi-label {
     font-size: 11px;
@@ -397,7 +409,7 @@ window.achroma-neutral .achroma-step-pill.step-done {
     letter-spacing: 0.02em;
 }
 .achroma-kpi-value {
-    font-size: 17px;
+    font-size: 16.5px;
     font-weight: 700;
     font-feature-settings: "tnum";
 }
@@ -405,12 +417,13 @@ window.achroma-neutral .achroma-step-pill.step-done {
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.05em;
-    opacity: 0.58;
-    padding: 10px 14px 4px 14px;
+    opacity: 0.54;
+    padding: 12px 14px 4px 14px;
 }
 list.navigation-sidebar > row {
     border-radius: 9px;
     margin: 2px 8px;
+    transition: background-color 140ms ease;
 }
 list.navigation-sidebar > row.achroma-nav-hdr-row {
     background: transparent;
@@ -421,6 +434,7 @@ list.navigation-sidebar > row.achroma-nav-hdr-row {
     border-radius: 10px;
     padding: 9px 11px;
     margin: 10px;
+    transition: background-color 140ms ease, border-color 140ms ease;
 }
 .achroma-segbar {
     border-radius: 10px;
@@ -434,6 +448,16 @@ list.navigation-sidebar > row.achroma-nav-hdr-row {
     padding: 6px 14px;
     font-weight: 500;
     min-height: 28px;
+    transition: background-color 140ms ease, color 140ms ease;
+}
+.achroma-segbar.seg-compact button {
+    padding: 3px 10px;
+    min-height: 24px;
+    font-size: 12px;
+}
+.achroma-step-sep {
+    opacity: 0.35;
+    font-size: 11px;
 }
 .achroma-segbar button.seg-active {
     font-weight: 600;
@@ -745,9 +769,8 @@ fn build_ui(app: &adw::Application) {
         }
     }
 
-    // Sleek live Runtime / Meter footer pill at bottom of sidebar
+    // Sleek clickable live Runtime / Meter footer button at bottom of sidebar (jumps straight to Instruments!)
     let footer_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    footer_box.add_css_class("achroma-sidebar-footer");
     let footer_top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let footer_dot = gtk::Label::new(Some("●"));
     footer_dot.add_css_class("status-dot-ok");
@@ -766,9 +789,12 @@ fn build_ui(app: &adw::Application) {
     footer_box.append(&footer_top);
     footer_box.append(&footer_dev);
 
+    let footer_btn = gtk::Button::builder().child(&footer_box).build();
+    footer_btn.add_css_class("achroma-sidebar-footer");
+
     let sidebar_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sidebar_body.append(&nav_list);
-    sidebar_body.append(&footer_box);
+    sidebar_body.append(&footer_btn);
 
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_css_class("achroma-sidebar-shell");
@@ -880,7 +906,7 @@ fn build_ui(app: &adw::Application) {
             *updating_theme_c.borrow_mut() = false;
         }
 
-        // Update sidebar live status footer
+        // Update sidebar live status footer (concise 2-word badge — never truncates!)
         footer_dot_c.remove_css_class("status-dot-ok");
         footer_dot_c.remove_css_class("status-dot-warn");
         footer_dot_c.add_css_class(if snap.argyll_ready {
@@ -888,7 +914,12 @@ fn build_ui(app: &adw::Application) {
         } else {
             "status-dot-warn"
         });
-        footer_rt_c.set_label(&snap.argyll_status);
+        let short_rt = if snap.argyll_ready {
+            s(&snap, "sidebar-argyll-ready")
+        } else {
+            s(&snap, "sidebar-argyll-missing")
+        };
+        footer_rt_c.set_label(short_rt);
         footer_rt_c.set_tooltip_text(Some(&snap.argyll_status));
         let dev_txt = snap
             .connected_instrument
@@ -1006,6 +1037,20 @@ fn build_ui(app: &adw::Application) {
                     let rf2 = Rc::clone(&rf);
                     glib::idle_add_local_once(move || rf2());
                 }
+            }
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctrl);
+        let rf = Rc::clone(&refresh_fn);
+        footer_btn.connect_clicked(move |_| {
+            if c.borrow().route_slug() != "instruments" {
+                c.borrow_mut().dispatch(UiCommand::Navigate {
+                    route: "instruments".into(),
+                });
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }

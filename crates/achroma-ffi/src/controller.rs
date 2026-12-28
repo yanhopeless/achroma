@@ -2323,6 +2323,8 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "action-active",
     "action-rescan",
     "action-close",
+    "sidebar-argyll-ready",
+    "sidebar-argyll-missing",
     "kpi-gamut",
     "kpi-space",
     "kpi-patches",

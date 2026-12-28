@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.2.0)"
+        description: "Release tag (e.g. v1.3.0)"
         required: true
-        default: "v1.2.0"
+        default: "v1.3.0"
 
 permissions:
   contents: write
@@ -71,7 +71,7 @@ jobs:
           # 2. Bundled package (aggregates standalone official ArgyllCMS 3.5.0 binaries)
           cp -a "dist/${LITE}" "dist/${BUNDLED}"
           mkdir -p build/argyll-linux-x64 "dist/${BUNDLED}/argyll"
-          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_linux_x86_64_bin.tgz" -o build/argyll.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_linux_x86_64_bin.tgz" -o build/argyll.tgz
           tar -xzf build/argyll.tgz -C build/argyll-linux-x64
           ARGYLL_ROOT="$(find build/argyll-linux-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -a "${ARGYLL_ROOT}/bin" "dist/${BUNDLED}/argyll/"
@@ -247,14 +247,14 @@ jobs:
             "${APP_BUNDLED}/Contents/Resources/argyll/arm64" \
             "${APP_BUNDLED}/Contents/Resources/argyll/x86_64"
 
-          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_macOS11_arm64_bin.tgz" -o build/argyll-arm64.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_macOS11_arm64_bin.tgz" -o build/argyll-arm64.tgz
           tar -xzf build/argyll-arm64.tgz -C build/argyll-arm64
           ARM_ROOT="$(find build/argyll-arm64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -R "${ARM_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/"
           cp -R "${ARM_ROOT}/ref" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/"
           [ -f "${ARM_ROOT}/License.txt" ] && cp "${ARM_ROOT}/License.txt" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/" || true
 
-          curl -fsSL "https://www.argyllcms.com/Argyll_V3.5.0_osx10.6_x86_64_bin.tgz" -o build/argyll-x64.tgz
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_osx10.6_x86_64_bin.tgz" -o build/argyll-x64.tgz
           tar -xzf build/argyll-x64.tgz -C build/argyll-x64
           X64_ROOT="$(find build/argyll-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -R "${X64_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/x86_64/"

@@ -69,7 +69,7 @@ struct DisplayDetailView: View {
                         value: String(format: "%.2f (%@)", s.verify_mean_de, s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")),
                         accent: s.verify_passed ? .green : .orange
                     )
-                    KpiTile(label: s.t("kpi-gamut"), value: String(format: "%.0f%% sRGB · %.0f%% P3", s.srgb_coverage_pct, s.p3_coverage_pct))
+                    KpiTile(label: s.t("kpi-gamut"), value: String(format: "%.0f%% / %.0f%%", s.srgb_coverage_pct, s.p3_coverage_pct))
                 }
 
                 // Segmented Sub-Tab: Calibrate & Verify | Uniformity Test
@@ -229,8 +229,15 @@ struct DisplayDetailView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button(s.cie_use_uv_1976 ? "u'v'" : "xy") { store.send("toggle_cie_mode") }
-                            .controlSize(.small)
+                        Picker("", selection: Binding(
+                            get: { s.cie_use_uv_1976 },
+                            set: { next in if next != s.cie_use_uv_1976 { store.send("toggle_cie_mode") } }
+                        )) {
+                            Text("xy").tag(false)
+                            Text("u'v'").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 92)
                     }
                     LiveChartView(store: store, kind: "display_cie", height: 214)
                 }
@@ -856,9 +863,15 @@ struct SpotDetailView: View {
                             Button(s.t("spot-action-measure")) { store.send("spot_simulate_reading") }
                                 .buttonStyle(.borderedProminent)
                             Button(s.t("spot-action-set-ref")) { store.send("spot_set_reference") }
-                            Button(s.spot_ambient_mode ? s.t("spot-mode-ambient") : s.t("spot-mode-emissive")) {
-                                store.send("spot_toggle_ambient")
+                            Picker("", selection: Binding(
+                                get: { s.spot_ambient_mode },
+                                set: { next in if next != s.spot_ambient_mode { store.send("spot_toggle_ambient") } }
+                            )) {
+                                Text(s.t("spot-mode-emissive")).tag(false)
+                                Text(s.t("spot-mode-ambient")).tag(true)
                             }
+                            .pickerStyle(.segmented)
+                            .frame(width: 150)
                             Toggle(s.t("spot-continuous"), isOn: Binding(
                                 get: { s.spot_continuous_mode },
                                 set: { _ in store.send("spot_toggle_continuous") }
