@@ -10,6 +10,15 @@ on:
         description: "Release tag (e.g. v1.3.1)"
         required: true
         default: "v1.3.1"
+      platform_scope:
+        description: "Platforms to build & publish"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - non-apple
+          - apple-only
 
 permissions:
   contents: write
@@ -21,6 +30,7 @@ env:
 jobs:
   package-linux-x86_64:
     name: Package Linux x86_64 (Bundled + Lite)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -95,6 +105,7 @@ jobs:
 
   package-linux-aarch64:
     name: Package Linux ARM64 (Bundled + Lite)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
@@ -168,6 +179,7 @@ jobs:
 
   package-apple:
     name: Package macOS Universal (Bundled + Lite) & iOS arm64 (.ipa)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'non-apple' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -302,6 +314,7 @@ jobs:
 
   package-windows-x86_64:
     name: Package Windows x86_64 (Bundled + Lite .zip)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -374,6 +387,7 @@ jobs:
 
   package-windows-arm64:
     name: Package Windows ARM64 (Bundled + Lite .zip)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v7
@@ -446,6 +460,7 @@ jobs:
 
   package-android:
     name: Package Android ARM64 (Compose Material 3 APK)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -493,12 +508,12 @@ jobs:
           path: dist/*.apk
 
   publish:
-    name: Publish Multi-Arch GitHub Release
+    name: Publish Linux, Windows & Android Release
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: ubuntu-latest
     needs:
       - package-linux-x86_64
       - package-linux-aarch64
-      - package-apple
       - package-windows-x86_64
       - package-windows-arm64
       - package-android
@@ -511,55 +526,93 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Generate SHA256SUMS and publish release
+      - name: Generate SHA256SUMS and publish non-Apple release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           cd dist
-          sha256sum *.tar.gz *.zip *.apk *.ipa > SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(*.tar.gz *.zip *.apk *.ipa)
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           cat > release-notes.md <<EOF
           ## Achroma ${TAG}
 
-          Open-source **ArgyllCMS 3.5+** closed-loop color calibration suite powered by a single pure-Rust core and **five 100% OS-native UI shells** across **7 CPU/OS architectures** (Linux x86_64/ARM64, macOS Universal, Windows x86_64/ARM64, Android arm64-v8a, and **iOS 17+ arm64**).
+          Open-source **ArgyllCMS 3.5+** color calibration suite built on a single pure-Rust core with native OS interfaces across Linux, macOS, Windows, Android, and iOS.
 
           ### Downloads / 下载说明
 
-          Desktop releases are published in two editions:
-          - **Standard (\`*-bundled\`, recommended)**: Aggregates unmodified official standalone ArgyllCMS 3.5.0 sidecar binaries (\`argyll/bin\`, \`ref/\`, \`License.txt\`) for zero-setup out-of-the-box calibration.
-          - **Lite (\`*-lite\`)**: App shell only; uses your system \`PATH\`, custom ArgyllCMS path in Settings, or built-in downloader.
+          - **Standard (\`*-bundled\`)**: Includes standalone official ArgyllCMS 3.5.0 executables (\`argyll/bin\`, \`ref/\`, \`License.txt\`).
+          - **Lite (\`*-lite\`)**: App shell only; uses system \`PATH\`, a custom directory in Preferences, or the built-in downloader.
 
           | Platform & Arch | Standard (Bundled ArgyllCMS) | Lite (App Only) |
           | :--- | :--- | :--- |
           | **Linux x86_64** (GTK4 + Libadwaita + Wayland) | \`achroma-${TAG}-linux-x86_64-bundled.tar.gz\` | \`achroma-${TAG}-linux-x86_64-lite.tar.gz\` |
           | **Linux ARM64** (GTK4 + Libadwaita + Wayland) | \`achroma-${TAG}-linux-aarch64-bundled.tar.gz\` | \`achroma-${TAG}-linux-aarch64-lite.tar.gz\` |
-          | **macOS Universal (arm64 + x86_64)** (SwiftUI + AppKit, macOS 14+) | \`achroma-${TAG}-macos-universal-bundled.tar.gz\` | \`achroma-${TAG}-macos-universal-lite.tar.gz\` |
+          | **macOS Universal (arm64 + x86_64)** (SwiftUI + AppKit) | \`achroma-${TAG}-macos-universal-bundled.tar.gz\` | \`achroma-${TAG}-macos-universal-lite.tar.gz\` |
           | **Windows x86_64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-x86_64-bundled.zip\` | \`achroma-${TAG}-windows-x86_64-lite.zip\` |
           | **Windows ARM64** (C# WinUI 3 + Mica, Portable) | \`achroma-${TAG}-windows-arm64-bundled.zip\` | \`achroma-${TAG}-windows-arm64-lite.zip\` |
           | **Android arm64-v8a** (Kotlin Compose Material 3) | \`achroma-${TAG}-android-arm64.apk\` | — |
           | **iOS 17+ arm64** (SwiftUI Universal iPhone/iPad) | \`achroma-${TAG}-ios-arm64-unsigned.ipa\` | — |
 
-          - **macOS Gatekeeper note**: Ad-hoc signed Universal \`Achroma.app\`; if blocked on first launch, run \`xattr -dr com.apple.quarantine Achroma.app\`.
-          - **iOS sideload note**: Unsigned \`.ipa\` ready for AltStore, SideStore, Sideloadly, TrollStore, or Xcode re-signing.
-          - **Checksums**: Verify all downloads against \`SHA256SUMS.txt\`.
+          > Note: macOS Universal and iOS \`.ipa\` packages publish independently and attach automatically once the GitHub macOS runner queue finishes.
 
-          ### What's New in ${TAG} / 核心更新
-          - **4 Explicit Appearance Modes (Zero Unexpected Dark Flash)**: Replaced automatic tab-based dark switching with four user-controlled modes — **Follow System** (default), **Light**, **Dark**, and **Neutral Gray (\`#1C1C1C\`)**. Clicking **Scanner** or **Spot** keeps your chosen window appearance intact while isolating optical neutral surrounds inside the 16-bit target stage, color swatch comparison frame, Tuning HUD, and active calibration patch window.
-          - **Adaptive Light/Dark Scientific Charts**: Redesigned \`achroma-charts\` with polygon fills, axis tick labels, legends, Light/Dark adaptive themes, translucent CIE spectral locus, 48-band visible-spectrum rainbow SPD plot (\`380–730 nm\`), inline ΔE2000 heatmap labels, and printer row letters (\`A..V\`).
-          - **1-Click Auto Closed-Loop Calibration Wizard**: Chained 5-stage display wizard (\`dispcal -> targen/dispread -> colprof -> profcheck -> optional auto-deploy\`) with live progress, "Skip OSD Tuning" toggle for laptops, "Auto-Deploy ICC on Pass", and exact custom Kelvin (\`3000–10000 K\`), CIE \`x, y\` (\`-w x,y\`), luminance (\`40–1000 cd/m²\`), and custom Gamma (\`1.0–3.6\`).
-          - **Display Uniformity Test (9-pt 3×3 & 25-pt 5×5)**: Interactive clickable grid under Display with ISO 12646 evaluation (\`<= 10%\` luminance delta & \`<= 3.0 ΔE2000\` vs center).
-          - **3D LUT (\`.cube\`) Generator**: Export \`17³ / 33³ / 65³\` \`.cube\` LUTs from \`Rec.709 / sRGB / Display P3 / Rec.2020\` to the inspected display ICC (via Argyll \`collink\` with pure-Rust \`moxcms\` fallback) for DaVinci Resolve, OBS, and mpv.
-          - **Spot Meter, Scanner & Printer Ergonomics**: Split \`Measured | Reference\` color swatch inside a neutral surround, CIE \`xy\` & \`u'v'\`, CRI \`Ra / R9\`, continuous polling, ISO 12646 ambient Lux -> monitor luminance advice with 1-click Apply; Scanner \`[Drag Corners | Pan Canvas]\` mode toggle; Printer click-any-row-to-rescan on the strip workbench; native OS Pickers/ComboBoxes and top KPI strips across all shells.
-          - **Native iOS 17+ SwiftUI Client**: Universal iPhone (\`TabView\`) + iPad (\`NavigationSplitView\`) app linking \`libachroma_ffi.a\` directly, featuring OLED-safe Fullscreen Wireless Patch Receiver (\`isIdleTimerDisabled\`), LAN Patch Server + QR, Spot/CRI/SPD, Display Verification & Uniformity 9/25-pt, Dual-ICC & \`.cube\` 3D LUT export via iOS Files, 16-bit Scanner workbench, and Printer \`.colproj\` strip grid.
+          ### Highlights / 更新要点
+          - **Zero Spot & Spectral Mojibake**: Replaced Cairo toy font rendering with full PangoCairo shaping + native GTK4 overlay swatch pills for crisp CJK and Unicode rendering.
+          - **Studio Optical Palette & Bento Layouts**: Unified Light (Studio Alabaster), Dark (Obsidian Studio), and strict zero-chroma ISO 12646 Neutral Gray themes across all 5 shells with 72-band visible-spectrum SPD and above-the-fold CIE diagrams.
+          - **Refined Copy & Idempotent HCI Controls**: Concise bilingual copy, unambiguous segmented switchers (\`xy | u'v'\`, \`Display | Ambient\`, \`None | sRGB | Display P3\`), clickable sidebar status badge, and clean left-to-right Scanner/Printer flows.
+          - **Multi-Platform HIG & Hardening**: iOS 5-tab HIG layout with top-bar sheets, Android edge-to-edge/IME insets & TalkBack labels, interrupted drag cancellation across Linux/Windows/iOS, disabled busy-state guards, and keyboard \`:focus-visible\` rings.
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" *.tar.gz *.zip *.apk *.ipa SHA256SUMS.txt --clobber
+            gh release upload "${TAG}" "${FILES[@]}" SHA256SUMS.txt --clobber
             gh release edit "${TAG}" --notes-file release-notes.md
           else
-            gh release create "${TAG}" *.tar.gz *.zip *.apk *.ipa SHA256SUMS.txt \
+            gh release create "${TAG}" "${FILES[@]}" SHA256SUMS.txt \
               --title "Achroma ${TAG}" \
               --notes-file release-notes.md
+          fi
+
+  publish-apple:
+    name: Attach macOS Universal & iOS arm64 Assets to Release
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'non-apple' }}
+    runs-on: ubuntu-latest
+    needs:
+      - package-apple
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-apple
+          path: dist
+
+      - name: Upload Apple artifacts and update SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          cd dist
+          shopt -s nullglob
+          APPLE_FILES=(*.tar.gz *.ipa)
+          sha256sum "${APPLE_FILES[@]}" > SHA256SUMS-apple.txt
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release download "${TAG}" -p "SHA256SUMS.txt" -O SHA256SUMS-existing.txt 2>/dev/null || true
+            if [ -f SHA256SUMS-existing.txt ]; then
+              grep -vE "macos-universal|ios-arm64" SHA256SUMS-existing.txt > SHA256SUMS-merged.txt || true
+              cat SHA256SUMS-apple.txt >> SHA256SUMS-merged.txt
+              sort -k2 SHA256SUMS-merged.txt > SHA256SUMS.txt
+            else
+              cp SHA256SUMS-apple.txt SHA256SUMS.txt
+            fi
+            gh release upload "${TAG}" "${APPLE_FILES[@]}" SHA256SUMS.txt --clobber
+          else
+            cp SHA256SUMS-apple.txt SHA256SUMS.txt
+            gh release create "${TAG}" "${APPLE_FILES[@]}" SHA256SUMS.txt \
+              --title "Achroma ${TAG}"
           fi
