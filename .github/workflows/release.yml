@@ -168,7 +168,7 @@ jobs:
 
   package-apple:
     name: Package macOS Universal (Bundled + Lite) & iOS arm64 (.ipa)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
 
