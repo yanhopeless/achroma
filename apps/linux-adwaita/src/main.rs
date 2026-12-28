@@ -1,14 +1,15 @@
 //! True native Linux GNOME HIG / Libadwaita 1.5 + native Wayland desktop application.
-//! Supports 4 explicit appearance modes (`System | Light | Dark | NeutralGray`) without
-//! ever flipping the window theme unexpectedly when switching tabs, and preserves live
-//! sidebar / dropdown / popover widgets cleanly across state updates.
+//! Features a bespoke Studio Optical Color System across all 4 explicit appearance modes
+//! (`System | Light (Studio Alabaster) | Dark (Obsidian Studio) | NeutralGray (ISO 12646)`),
+//! grouped persistent navigation sidebar, live runtime status footer, and zero-flicker
+//! widget lifecycle management.
 
 mod canvas;
 mod views;
 
 use achroma_ffi::{AchromaController, UiCommand, UiSnapshot};
 use adw::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, pango};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -17,41 +18,387 @@ use views::{SharedCtrl, build_active_page_content};
 const APP_ID: &str = "dev.achroma.app";
 
 const APP_CSS: &str = r#"
-window.achroma-neutral,
-window.achroma-neutral .navigation-sidebar,
+/* Replace distro orange with Studio Optical Cobalt at the palette root */
+@define-color accent_bg_color #2563EB;
+@define-color accent_fg_color #FFFFFF;
+@define-color accent_color #2563EB;
+
+/* ============================================================================
+   1. STUDIO ALABASTER — Light Mode
+   ============================================================================ */
+window.achroma-light {
+    background-color: #F4F6F9;
+    color: #0F172A;
+}
+window.achroma-light headerbar {
+    background-color: #F4F6F9;
+    color: #0F172A;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: none;
+}
+window.achroma-light .achroma-sidebar-shell {
+    background-color: #EBEEF3;
+    border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+window.achroma-light .achroma-sidebar-shell headerbar {
+    background-color: #EBEEF3;
+    border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+window.achroma-light list.navigation-sidebar {
+    background-color: transparent;
+    color: #1E293B;
+}
+window.achroma-light list.navigation-sidebar > row:selected {
+    background-color: rgba(37, 99, 235, 0.11);
+    color: #1D4ED8;
+    font-weight: 600;
+}
+window.achroma-light list.navigation-sidebar > row:hover:not(:selected) {
+    background-color: rgba(15, 23, 42, 0.045);
+}
+window.achroma-light .achroma-card,
+window.achroma-light .achroma-kpi {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.025);
+}
+window.achroma-light .boxed-list,
+window.achroma-light list.boxed-list > row {
+    background-color: #FFFFFF;
+    color: #0F172A;
+}
+window.achroma-light .boxed-list {
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035);
+}
+window.achroma-light .dim-label {
+    color: #64748B;
+}
+window.achroma-light .achroma-segbar {
+    background-color: #E5E9F0;
+    border: 1px solid rgba(15, 23, 42, 0.05);
+}
+window.achroma-light .achroma-segbar button {
+    color: #475569;
+}
+window.achroma-light .achroma-segbar button.seg-active {
+    background-color: #FFFFFF;
+    color: #0F172A;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+}
+window.achroma-light button.suggested-action {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border: 1px solid #1D4ED8;
+    box-shadow: 0 1px 2px rgba(37, 99, 235, 0.22);
+}
+window.achroma-light button.suggested-action:hover {
+    background-color: #1D4ED8;
+}
+window.achroma-light switch:checked {
+    background-color: #2563EB;
+}
+window.achroma-light progressbar > trough {
+    background-color: #E2E8F0;
+}
+window.achroma-light progressbar > trough > progress {
+    background-color: #2563EB;
+}
+window.achroma-light .achroma-pill,
+window.achroma-light .achroma-device-pill {
+    background-color: #FFFFFF;
+    color: #334155;
+    border: 1px solid rgba(15, 23, 42, 0.09);
+}
+window.achroma-light .achroma-sidebar-footer {
+    background-color: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(15, 23, 42, 0.08);
+    color: #334155;
+}
+window.achroma-light .achroma-metric-tile {
+    background-color: #F8FAFC;
+    border: 1px solid rgba(15, 23, 42, 0.07);
+}
+window.achroma-light .achroma-step-pill {
+    background-color: #F1F5F9;
+    color: #64748B;
+    border: 1px solid rgba(15, 23, 42, 0.06);
+}
+window.achroma-light .achroma-step-pill.step-active {
+    background-color: rgba(37, 99, 235, 0.12);
+    color: #1D4ED8;
+    border-color: rgba(37, 99, 235, 0.30);
+}
+window.achroma-light .achroma-step-pill.step-done {
+    background-color: rgba(22, 163, 74, 0.11);
+    color: #15803D;
+    border-color: rgba(22, 163, 74, 0.25);
+}
+
+/* ============================================================================
+   2. OBSIDIAN STUDIO — Dark Mode
+   ============================================================================ */
+window.achroma-dark {
+    background-color: #13161B;
+    color: #F1F5F9;
+}
+window.achroma-dark headerbar {
+    background-color: #13161B;
+    color: #F1F5F9;
+    border-bottom: 1px solid #222733;
+    box-shadow: none;
+}
+window.achroma-dark .achroma-sidebar-shell {
+    background-color: #0F1217;
+    border-right: 1px solid #222733;
+}
+window.achroma-dark .achroma-sidebar-shell headerbar {
+    background-color: #0F1217;
+    border-bottom: 1px solid #1E232E;
+}
+window.achroma-dark list.navigation-sidebar {
+    background-color: transparent;
+    color: #CBD5E1;
+}
+window.achroma-dark list.navigation-sidebar > row:selected {
+    background-color: rgba(77, 141, 246, 0.16);
+    color: #84B6FF;
+    font-weight: 600;
+}
+window.achroma-dark list.navigation-sidebar > row:hover:not(:selected) {
+    background-color: rgba(255, 255, 255, 0.045);
+}
+window.achroma-dark .achroma-card,
+window.achroma-dark .achroma-kpi {
+    background-color: #1B1F27;
+    color: #F1F5F9;
+    border: 1px solid #2A303D;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+window.achroma-dark .boxed-list,
+window.achroma-dark list.boxed-list > row {
+    background-color: #1B1F27;
+    color: #F1F5F9;
+}
+window.achroma-dark .boxed-list {
+    border: 1px solid #2A303D;
+}
+window.achroma-dark .dim-label {
+    color: #94A3B8;
+}
+window.achroma-dark .achroma-segbar {
+    background-color: #0E1116;
+    border: 1px solid #232834;
+}
+window.achroma-dark .achroma-segbar button {
+    color: #94A3B8;
+}
+window.achroma-dark .achroma-segbar button.seg-active {
+    background-color: #242B38;
+    color: #F8FAFC;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+window.achroma-dark button.suggested-action {
+    background-color: #3B82F6;
+    color: #FFFFFF;
+    border: 1px solid #5294FF;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+window.achroma-dark button.suggested-action:hover {
+    background-color: #4D8DF6;
+}
+window.achroma-dark switch:checked {
+    background-color: #4D8DF6;
+}
+window.achroma-dark progressbar > trough {
+    background-color: #262C38;
+}
+window.achroma-dark progressbar > trough > progress {
+    background-color: #4D8DF6;
+}
+window.achroma-dark .achroma-pill,
+window.achroma-dark .achroma-device-pill {
+    background-color: #1B1F27;
+    color: #CBD5E1;
+    border: 1px solid #2D3442;
+}
+window.achroma-dark .achroma-sidebar-footer {
+    background-color: #171B22;
+    border: 1px solid #252B37;
+    color: #CBD5E1;
+}
+window.achroma-dark .achroma-metric-tile {
+    background-color: #151920;
+    border: 1px solid #252B37;
+}
+window.achroma-dark .achroma-step-pill {
+    background-color: #151920;
+    color: #7E8BA0;
+    border: 1px solid #252B37;
+}
+window.achroma-dark .achroma-step-pill.step-active {
+    background-color: rgba(77, 141, 246, 0.18);
+    color: #84B6FF;
+    border-color: rgba(77, 141, 246, 0.38);
+}
+window.achroma-dark .achroma-step-pill.step-done {
+    background-color: rgba(52, 211, 153, 0.14);
+    color: #4ADE80;
+    border-color: rgba(52, 211, 153, 0.30);
+}
+
+/* ============================================================================
+   3. ISO 12646 NEUTRAL GRAY — Strict Zero-Chroma (R == G == B) Grading Mode
+   ============================================================================ */
+window.achroma-neutral {
+    background-color: #1C1C1C;
+    color: #E6E6E6;
+}
 window.achroma-neutral headerbar {
     background-color: #1C1C1C;
-    color: #E2E2E2;
+    color: #E6E6E6;
+    border-bottom: 1px solid #2C2C2C;
+    box-shadow: none;
 }
-window.achroma-neutral .boxed-list,
-window.achroma-neutral list.boxed-list > row,
+window.achroma-neutral .achroma-sidebar-shell {
+    background-color: #161616;
+    border-right: 1px solid #2B2B2B;
+}
+window.achroma-neutral .achroma-sidebar-shell headerbar {
+    background-color: #161616;
+    border-bottom: 1px solid #272727;
+}
+window.achroma-neutral list.navigation-sidebar {
+    background-color: transparent;
+    color: #CCCCCC;
+}
+window.achroma-neutral list.navigation-sidebar > row:selected {
+    background-color: #2E2E2E;
+    color: #F4F4F4;
+    font-weight: 600;
+}
+window.achroma-neutral list.navigation-sidebar > row:hover:not(:selected) {
+    background-color: #222222;
+}
 window.achroma-neutral .achroma-card,
 window.achroma-neutral .achroma-kpi {
-    background-color: #262626;
-    color: #E2E2E2;
-    border-color: #363636;
+    background-color: #242424;
+    color: #E6E6E6;
+    border: 1px solid #343434;
+    box-shadow: none;
 }
+window.achroma-neutral .boxed-list,
+window.achroma-neutral list.boxed-list > row {
+    background-color: #242424;
+    color: #E6E6E6;
+}
+window.achroma-neutral .boxed-list {
+    border: 1px solid #343434;
+}
+window.achroma-neutral .dim-label {
+    color: #9A9A9A;
+}
+window.achroma-neutral .achroma-segbar {
+    background-color: #161616;
+    border: 1px solid #2E2E2E;
+}
+window.achroma-neutral .achroma-segbar button {
+    color: #9E9E9E;
+}
+window.achroma-neutral .achroma-segbar button.seg-active {
+    background-color: #2E2E2E;
+    color: #F2F2F2;
+    box-shadow: none;
+}
+window.achroma-neutral button.suggested-action {
+    background-color: #DADADA;
+    color: #141414;
+    border: 1px solid #EAEAEA;
+    box-shadow: none;
+}
+window.achroma-neutral button.suggested-action:hover {
+    background-color: #EAEAEA;
+}
+window.achroma-neutral switch:checked {
+    background-color: #CCCCCC;
+}
+window.achroma-neutral progressbar > trough {
+    background-color: #303030;
+}
+window.achroma-neutral progressbar > trough > progress {
+    background-color: #D2D2D2;
+}
+window.achroma-neutral .achroma-pill,
+window.achroma-neutral .achroma-device-pill {
+    background-color: #242424;
+    color: #D4D4D4;
+    border: 1px solid #383838;
+}
+window.achroma-neutral .achroma-sidebar-footer {
+    background-color: #202020;
+    border: 1px solid #323232;
+    color: #CFCFCF;
+}
+window.achroma-neutral .achroma-metric-tile {
+    background-color: #1D1D1D;
+    border: 1px solid #303030;
+}
+window.achroma-neutral .achroma-step-pill {
+    background-color: #1D1D1D;
+    color: #8E8E8E;
+    border: 1px solid #303030;
+}
+window.achroma-neutral .achroma-step-pill.step-active,
+window.achroma-neutral .achroma-step-pill.step-done {
+    background-color: #323232;
+    color: #F0F0F0;
+    border-color: #4A4A4A;
+}
+
+/* ============================================================================
+   4. SHARED STRUCTURAL & TYPOGRAPHIC REFINEMENTS
+   ============================================================================ */
 .achroma-card {
-    background-color: @card_bg_color;
-    color: @card_fg_color;
-    border-radius: 12px;
-    padding: 14px 16px;
-    border: 1px solid alpha(@window_fg_color, 0.08);
+    border-radius: 14px;
+    padding: 16px 18px;
 }
 .achroma-kpi {
-    background-color: @card_bg_color;
-    color: @card_fg_color;
-    border-radius: 10px;
-    padding: 10px 14px;
-    border: 1px solid alpha(@window_fg_color, 0.08);
+    border-radius: 12px;
+    padding: 12px 15px;
+}
+.achroma-kpi-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
 }
 .achroma-kpi-value {
-    font-size: 15px;
+    font-size: 17px;
     font-weight: 700;
     font-feature-settings: "tnum";
 }
+.achroma-nav-section {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    opacity: 0.58;
+    padding: 10px 14px 4px 14px;
+}
+list.navigation-sidebar > row {
+    border-radius: 9px;
+    margin: 2px 8px;
+}
+list.navigation-sidebar > row.achroma-nav-hdr-row {
+    background: transparent;
+    margin: 0;
+    padding: 0;
+}
+.achroma-sidebar-footer {
+    border-radius: 10px;
+    padding: 9px 11px;
+    margin: 10px;
+}
 .achroma-segbar {
-    background-color: alpha(@window_fg_color, 0.06);
     border-radius: 10px;
     padding: 3px;
 }
@@ -65,52 +412,126 @@ window.achroma-neutral .achroma-kpi {
     min-height: 28px;
 }
 .achroma-segbar button.seg-active {
-    background-color: @card_bg_color;
-    color: @window_fg_color;
     font-weight: 600;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
+.achroma-pill,
+.achroma-device-pill {
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+.achroma-step-pill {
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}
+.achroma-metric-tile {
+    border-radius: 10px;
+    padding: 9px 12px;
+}
+.achroma-metric-value {
+    font-size: 13.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+progressbar > trough {
+    min-height: 6px;
+    border-radius: 999px;
+}
+progressbar > trough > progress {
+    min-height: 6px;
+    border-radius: 999px;
+}
+/* Localized zero-chroma optical surround (Scanner 16-bit stage & Spot swatch comparator) */
 .achroma-stage-dark {
-    background-color: #1E1E1E;
+    background-color: #1A1A1A;
     color: #EAEAEA;
-    border-radius: 12px;
-    padding: 14px 16px;
-    border: 1px solid #323232;
+    border-radius: 14px;
+    padding: 15px 17px;
+    border: 1px solid #303030;
 }
 .achroma-stage-dark label {
-    color: #E2E2E2;
+    color: #E6E6E6;
 }
 .achroma-stage-dark .dim-label {
-    color: #A4A4A8;
+    color: #9E9EA4;
 }
 .achroma-stage-dark button {
-    background-color: #2E2E32;
-    color: #F0F0F2;
-    border: 1px solid #44444A;
+    background-color: #2B2B2E;
+    color: #F2F2F4;
+    border: 1px solid #404046;
 }
 .achroma-stage-dark button:hover {
-    background-color: #3A3A40;
+    background-color: #37373C;
+}
+.achroma-stage-dark button.suggested-action {
+    background-color: #2563EB;
+    color: #FFFFFF;
+    border-color: #3B82F6;
+}
+.achroma-stage-dark button.suggested-action:hover {
+    background-color: #1D4ED8;
 }
 .achroma-stage-dark button.stage-active {
-    background-color: @accent_bg_color;
-    color: @accent_fg_color;
+    background-color: #2563EB;
+    color: #FFFFFF;
     border-color: transparent;
+}
+.achroma-swatch-frame {
+    border-radius: 10px;
+    border: 1px solid #343438;
+    background-color: #141414;
+}
+.achroma-swatch-pill-dark {
+    background-color: rgba(15, 18, 24, 0.72);
+    color: #F8FAFC;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+.achroma-swatch-pill-light {
+    background-color: rgba(255, 255, 255, 0.82);
+    color: #0F172A;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+.achroma-loupe-frame {
+    border-radius: 10px;
+    border: 1px solid #44444A;
+    padding: 2px;
+    background-color: #141414;
 }
 .achroma-mono {
     font-family: monospace;
     font-size: 11px;
-    opacity: 0.78;
+    opacity: 0.76;
 }
 .achroma-chart {
     border-radius: 8px;
 }
 .status-pass {
-    color: #2B8A4E;
-    font-weight: 600;
+    color: #16A34A;
+    font-weight: 700;
 }
 .status-fail {
-    color: #D14343;
-    font-weight: 600;
+    color: #DC2626;
+    font-weight: 700;
+}
+.status-dot-ok {
+    color: #22C55E;
+    font-size: 10px;
+}
+.status-dot-warn {
+    color: #F59E0B;
+    font-size: 10px;
 }
 "#;
 
@@ -128,6 +549,39 @@ fn main() -> glib::ExitCode {
     app.run()
 }
 
+fn apply_studio_window_classes(
+    win: &adw::ApplicationWindow,
+    style_mgr: &adw::StyleManager,
+    theme_mode: &str,
+) {
+    win.remove_css_class("achroma-light");
+    win.remove_css_class("achroma-dark");
+    win.remove_css_class("achroma-neutral");
+
+    match theme_mode {
+        "light" => {
+            style_mgr.set_color_scheme(adw::ColorScheme::ForceLight);
+            win.add_css_class("achroma-light");
+        }
+        "dark" => {
+            style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
+            win.add_css_class("achroma-dark");
+        }
+        "neutral_gray" => {
+            style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
+            win.add_css_class("achroma-neutral");
+        }
+        _ => {
+            style_mgr.set_color_scheme(adw::ColorScheme::Default);
+            if style_mgr.is_dark() {
+                win.add_css_class("achroma-dark");
+            } else {
+                win.add_css_class("achroma-light");
+            }
+        }
+    }
+}
+
 fn build_ui(app: &adw::Application) {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(APP_CSS);
@@ -141,7 +595,6 @@ fn build_ui(app: &adw::Application) {
 
     let ctrl: SharedCtrl = Rc::new(RefCell::new(AchromaController::new()));
 
-    // Sync initial GNOME dark/light scheme into core so Light/Dark charts match immediately
     let style_mgr_init = adw::StyleManager::default();
     ctrl.borrow_mut().dispatch(UiCommand::SetSystemDarkMode {
         dark: style_mgr_init.is_dark(),
@@ -150,16 +603,16 @@ fn build_ui(app: &adw::Application) {
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Achroma")
-        .default_width(1160)
-        .default_height(780)
-        .width_request(920)
+        .default_width(1180)
+        .default_height(800)
+        .width_request(940)
         .height_request(640)
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
     let split = adw::NavigationSplitView::new();
-    split.set_min_sidebar_width(208.0);
-    split.set_max_sidebar_width(248.0);
+    split.set_min_sidebar_width(214.0);
+    split.set_max_sidebar_width(250.0);
 
     // Sidebar HeaderBar + primary menu
     let sidebar_header = adw::HeaderBar::new();
@@ -179,42 +632,101 @@ fn build_ui(app: &adw::Application) {
     let nav_list = gtk::ListBox::new();
     nav_list.add_css_class("navigation-sidebar");
     nav_list.set_selection_mode(gtk::SelectionMode::Single);
+    nav_list.set_vexpand(true);
 
-    let routes: &[(&str, &str, &str)] = &[
-        ("display", "nav-display", "video-display-symbolic"),
-        ("printer", "nav-printer", "printer-symbolic"),
-        ("scanner", "nav-scanner", "scanner-symbolic"),
-        ("spot", "nav-spot", "color-select-symbolic"),
-        ("profiles", "nav-profiles", "preferences-color-symbolic"),
+    // Grouped navigation routes with persistent non-selectable section headers
+    type NavSection = (
+        &'static str,
+        &'static [(&'static str, &'static str, &'static str)],
+    );
+    const SECTIONS: &[NavSection] = &[
         (
-            "instruments",
-            "nav-instruments",
-            "drive-removable-media-symbolic",
+            "group-calibration",
+            &[
+                ("display", "nav-display", "video-display-symbolic"),
+                ("printer", "nav-printer", "printer-symbolic"),
+                ("scanner", "nav-scanner", "scanner-symbolic"),
+            ],
+        ),
+        (
+            "group-tools",
+            &[
+                ("spot", "nav-spot", "color-select-symbolic"),
+                ("profiles", "nav-profiles", "preferences-color-symbolic"),
+            ],
+        ),
+        (
+            "group-devices",
+            &[(
+                "instruments",
+                "nav-instruments",
+                "drive-removable-media-symbolic",
+            )],
         ),
     ];
 
-    // Build persistent sidebar rows ONCE (never destroyed on clicks!)
-    let mut nav_labels: Vec<gtk::Label> = Vec::with_capacity(routes.len());
-    for (route_id, _ftl_key, icon_name) in routes {
-        let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        hbox.set_margin_top(7);
-        hbox.set_margin_bottom(7);
-        hbox.set_margin_start(8);
-        hbox.set_margin_end(8);
-        hbox.append(&gtk::Image::from_icon_name(icon_name));
-        let lbl = gtk::Label::new(Some(route_id));
-        lbl.set_halign(gtk::Align::Start);
-        hbox.append(&lbl);
-        let row = gtk::ListBoxRow::new();
-        row.set_child(Some(&hbox));
-        row.set_widget_name(route_id);
-        nav_list.append(&row);
-        nav_labels.push(lbl);
+    let mut section_labels: Vec<(&'static str, gtk::Label)> = Vec::new();
+    let mut nav_items: Vec<(&'static str, &'static str, gtk::ListBoxRow, gtk::Label)> = Vec::new();
+
+    for (sec_key, items) in SECTIONS {
+        let sec_lbl = gtk::Label::new(Some(sec_key));
+        sec_lbl.set_halign(gtk::Align::Start);
+        sec_lbl.add_css_class("achroma-nav-section");
+        let hdr_row = gtk::ListBoxRow::new();
+        hdr_row.set_selectable(false);
+        hdr_row.set_activatable(false);
+        hdr_row.add_css_class("achroma-nav-hdr-row");
+        hdr_row.set_child(Some(&sec_lbl));
+        nav_list.append(&hdr_row);
+        section_labels.push((sec_key, sec_lbl));
+
+        for (route_id, ftl_key, icon_name) in *items {
+            let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            hbox.set_margin_top(7);
+            hbox.set_margin_bottom(7);
+            hbox.set_margin_start(8);
+            hbox.set_margin_end(8);
+            hbox.append(&gtk::Image::from_icon_name(icon_name));
+            let lbl = gtk::Label::new(Some(route_id));
+            lbl.set_halign(gtk::Align::Start);
+            hbox.append(&lbl);
+            let row = gtk::ListBoxRow::new();
+            row.set_child(Some(&hbox));
+            row.set_widget_name(route_id);
+            nav_list.append(&row);
+            nav_items.push((route_id, ftl_key, row, lbl));
+        }
     }
 
+    // Sleek live Runtime / Meter footer pill at bottom of sidebar
+    let footer_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    footer_box.add_css_class("achroma-sidebar-footer");
+    let footer_top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let footer_dot = gtk::Label::new(Some("●"));
+    footer_dot.add_css_class("status-dot-ok");
+    let footer_rt = gtk::Label::new(Some("ArgyllCMS"));
+    footer_rt.set_halign(gtk::Align::Start);
+    footer_rt.set_ellipsize(pango::EllipsizeMode::End);
+    footer_rt.add_css_class("caption");
+    footer_top.append(&footer_dot);
+    footer_top.append(&footer_rt);
+
+    let footer_dev = gtk::Label::new(Some(""));
+    footer_dev.set_halign(gtk::Align::Start);
+    footer_dev.set_ellipsize(pango::EllipsizeMode::End);
+    footer_dev.add_css_class("caption");
+    footer_dev.add_css_class("dim-label");
+    footer_box.append(&footer_top);
+    footer_box.append(&footer_dev);
+
+    let sidebar_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    sidebar_body.append(&nav_list);
+    sidebar_body.append(&footer_box);
+
     let sidebar_view = adw::ToolbarView::new();
+    sidebar_view.add_css_class("achroma-sidebar-shell");
     sidebar_view.add_top_bar(&sidebar_header);
-    sidebar_view.set_content(Some(&nav_list));
+    sidebar_view.set_content(Some(&sidebar_body));
     let sidebar_page = adw::NavigationPage::builder()
         .title("Achroma")
         .child(&sidebar_view)
@@ -269,6 +781,9 @@ fn build_ui(app: &adw::Application) {
     let theme_dd_c = theme_dropdown.clone();
     let locale_btn_c = locale_btn.clone();
     let prefs_btn_c = prefs_btn.clone();
+    let footer_dot_c = footer_dot.clone();
+    let footer_rt_c = footer_rt.clone();
+    let footer_dev_c = footer_dev.clone();
     let last_page_c = Rc::clone(&last_page_key);
     let last_loc_c = Rc::clone(&last_locale);
     let updating_nav_c = Rc::clone(&updating_nav);
@@ -278,28 +793,11 @@ fn build_ui(app: &adw::Application) {
     let refresh_fn: views::RefreshFn = Rc::new(move || {
         let snap = ctrl_c.borrow().snapshot();
 
-        // Apply explicit 4-mode theme (NEVER auto-flips when switching tabs)
+        // Apply bespoke Studio Optical Palette for the active explicit mode
         let style_mgr = adw::StyleManager::default();
-        match snap.theme_mode.as_str() {
-            "light" => {
-                style_mgr.set_color_scheme(adw::ColorScheme::ForceLight);
-                win_c.remove_css_class("achroma-neutral");
-            }
-            "dark" => {
-                style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
-                win_c.remove_css_class("achroma-neutral");
-            }
-            "neutral_gray" => {
-                style_mgr.set_color_scheme(adw::ColorScheme::ForceDark);
-                win_c.add_css_class("achroma-neutral");
-            }
-            _ => {
-                style_mgr.set_color_scheme(adw::ColorScheme::Default);
-                win_c.remove_css_class("achroma-neutral");
-            }
-        }
+        apply_studio_window_classes(&win_c, &style_mgr, &snap.theme_mode);
 
-        // Update theme dropdown strings ONLY when locale actually changes (never kills active popover!)
+        // Update theme dropdown & sidebar labels ONLY when locale actually changes
         let locale_changed = *last_loc_c.borrow() != snap.locale;
         if locale_changed {
             *last_loc_c.borrow_mut() = snap.locale.clone();
@@ -313,10 +811,11 @@ fn build_ui(app: &adw::Application) {
             theme_dd_c.set_model(Some(&theme_model));
             *updating_theme_c.borrow_mut() = false;
 
-            for (idx, (_, ftl_key, _)) in routes.iter().enumerate() {
-                if let Some(lbl) = nav_labels.get(idx) {
-                    lbl.set_label(s(&snap, ftl_key));
-                }
+            for (sec_key, sec_lbl) in &section_labels {
+                sec_lbl.set_label(s(&snap, sec_key));
+            }
+            for (_, ftl_key, _, lbl) in &nav_items {
+                lbl.set_label(s(&snap, ftl_key));
             }
             locale_btn_c.set_label(s(&snap, "locale-switch"));
             prefs_btn_c.set_tooltip_text(Some(s(&snap, "settings-title")));
@@ -334,17 +833,30 @@ fn build_ui(app: &adw::Application) {
             *updating_theme_c.borrow_mut() = false;
         }
 
+        // Update sidebar live status footer
+        footer_dot_c.remove_css_class("status-dot-ok");
+        footer_dot_c.remove_css_class("status-dot-warn");
+        footer_dot_c.add_css_class(if snap.argyll_ready {
+            "status-dot-ok"
+        } else {
+            "status-dot-warn"
+        });
+        footer_rt_c.set_label(&snap.argyll_status);
+        footer_rt_c.set_tooltip_text(Some(&snap.argyll_status));
+        let dev_txt = snap
+            .connected_instrument
+            .as_deref()
+            .unwrap_or(&snap.primary_display);
+        footer_dev_c.set_label(dev_txt);
+        footer_dev_c.set_tooltip_text(Some(dev_txt));
+
         // Sync active sidebar row without destroying rows
         *updating_nav_c.borrow_mut() = true;
-        let mut active_idx: i32 = 0;
-        for (i, (route_id, ftl_key, _)) in routes.iter().enumerate() {
+        for (route_id, ftl_key, row, _) in &nav_items {
             if snap.route == *route_id {
-                active_idx = i as i32;
                 content_page_c.set_title(s(&snap, ftl_key));
+                nav_list_c.select_row(Some(row));
             }
-        }
-        if let Some(row) = nav_list_c.row_at_index(active_idx) {
-            nav_list_c.select_row(Some(&row));
         }
         *updating_nav_c.borrow_mut() = false;
 
@@ -442,7 +954,7 @@ fn build_ui(app: &adw::Application) {
             }
             if let Some(row) = opt_row {
                 let route = row.widget_name().to_string();
-                if c.borrow().route_slug() != route {
+                if !route.is_empty() && c.borrow().route_slug() != route {
                     c.borrow_mut().dispatch(UiCommand::Navigate { route });
                     let rf2 = Rc::clone(&rf);
                     glib::idle_add_local_once(move || rf2());

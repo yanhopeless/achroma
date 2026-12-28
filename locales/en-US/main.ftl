@@ -1,11 +1,12 @@
 # Achroma English engineering copy (concise, instrument-grade)
 
 app-name = Achroma
-app-version = Achroma v1.1.1 · Apache-2.0
+app-version = Achroma v1.2.0 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
 group-tools = Tools
+group-devices = Devices
 group-connected = Connected Instruments
 
 nav-display = Display
@@ -62,6 +63,13 @@ wizard-stage-profcheck = Verifying ΔE2000 accuracy (profcheck)
 wizard-stage-deploying = Deploying ICC profile
 wizard-stage-completed = Closed-loop calibration complete
 wizard-stage-failed = Failed
+wizard-step-1 = 1. White
+wizard-step-2 = 2. OSD
+wizard-step-3 = 3. Read
+wizard-step-4 = 4. Profile
+wizard-step-5 = 5. Verify
+display-section-advanced = Advanced Manual Pipeline & PTY
+spot-section-telemetry = Chromaticity & Ambient Advisor
 
 # General status
 status-no-instrument = No supported color instrument detected. Connect via USB and choose Rescan.
@@ -295,7 +303,7 @@ settings-vcgt-guard = Tray VCGT Guard (Reapply Gamma LUT after games/wake)
 settings-argyll-path = Custom ArgyllCMS bin Directory
 settings-jobs-path = Session Jobs Directory
 settings-dweb-port = Wayland -dweb Bridge Port
-settings-about-body = Achroma v1.1.1 (Apache-2.0) pairs a pure-Rust color science core with five true OS-native UI shells (Linux, macOS, Windows, Android, iOS). Desktop Standard releases aggregate official standalone ArgyllCMS 3.5.0 external binaries (AGPL-3.0; see bundled License.txt).
+settings-about-body = Achroma v1.2.0 (Apache-2.0) pairs a pure-Rust color science core with five true OS-native UI shells (Linux, macOS, Windows, Android, iOS). Desktop Standard releases aggregate official standalone ArgyllCMS 3.5.0 external binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active

@@ -50,6 +50,24 @@ struct MainSplitShell: View {
     @ObservedObject var store: AchromaStore
     @Environment(\.colorScheme) private var colorScheme
 
+    private func studioTint(for s: UiSnapshotDTO) -> Color {
+        if s.effective_neutral_gray {
+            return Color(white: 0.84)
+        }
+        return s.chart_dark_mode
+            ? Color(red: 0.302, green: 0.553, blue: 0.965)
+            : Color(red: 0.145, green: 0.388, blue: 0.922)
+    }
+
+    private func studioCanvasBg(for s: UiSnapshotDTO) -> Color {
+        if s.effective_neutral_gray {
+            return Color(red: 0.11, green: 0.11, blue: 0.11)
+        }
+        return s.chart_dark_mode
+            ? Color(red: 0.075, green: 0.086, blue: 0.106)
+            : Color(red: 0.957, green: 0.965, blue: 0.976)
+    }
+
     private func preferredScheme(for mode: String) -> ColorScheme? {
         switch mode {
         case "light": return .light
@@ -119,12 +137,13 @@ struct MainSplitShell: View {
                     }
                 }
             }
-            .background(s.effective_neutral_gray ? Color(red: 0.11, green: 0.11, blue: 0.11) : Color.clear)
+            .background(studioCanvasBg(for: s))
             .inspector(isPresented: $store.showInspector) {
                 InspectorPane(store: store)
                     .inspectorColumnWidth(min: 248, ideal: 280, max: 330)
             }
         }
+        .tint(studioTint(for: s))
         .sheet(isPresented: $store.showTuningHud) {
             TuningHudSheet(store: store)
         }

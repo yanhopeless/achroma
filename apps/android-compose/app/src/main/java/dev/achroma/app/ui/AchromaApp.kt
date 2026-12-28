@@ -304,10 +304,6 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
     val measColor = jsonRgbColor(snap.optJSONArray("spot_swatch_rgb"))
     val hasRef = !snap.isNull("spot_ref_swatch_rgb") && snap.optJSONArray("spot_ref_swatch_rgb") != null
     val refColor = if (hasRef) jsonRgbColor(snap.optJSONArray("spot_ref_swatch_rgb")) else Color(0xFF36363A)
-    fun contrastText(c: Color): Color {
-        val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
-        return if (lum > 0.55f) Color(0xFF18181C) else Color.White
-    }
 
     // Localized neutral surround ONLY for visual color swatch comparison
     Surface(
@@ -317,25 +313,46 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(10.dp))) {
+            Row(modifier = Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(10.dp))) {
+                val mArr = snap.optJSONArray("spot_swatch_rgb")
+                val mHex = if (mArr != null && mArr.length() >= 3)
+                    String.format("#%02X%02X%02X", mArr.optInt(0), mArr.optInt(1), mArr.optInt(2))
+                else ""
+                val rArr = snap.optJSONArray("spot_ref_swatch_rgb")
+                val rHex = if (hasRef && rArr != null && rArr.length() >= 3)
+                    String.format("#%02X%02X%02X", rArr.optInt(0), rArr.optInt(1), rArr.optInt(2))
+                else ""
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(measColor).padding(8.dp)) {
-                    Text(
-                        snap.str("spot-swatch-measured", "Measured"),
-                        color = contrastText(measColor),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                    Surface(
+                        color = Color(0xB80F1218),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.align(Alignment.BottomStart)
-                    )
+                    ) {
+                        Text(
+                            "${snap.str("spot-swatch-measured", "Measured")} $mHex".trim(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(2.dp))
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(refColor).padding(8.dp)) {
-                    Text(
-                        if (hasRef) snap.str("spot-swatch-reference", "Reference") else snap.str("spot-no-ref", "No Ref"),
-                        color = contrastText(refColor),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
+                    Surface(
+                        color = Color(0xB80F1218),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.align(Alignment.BottomStart)
-                    )
+                    ) {
+                        Text(
+                            if (hasRef) "${snap.str("spot-swatch-reference", "Reference")} $rHex".trim()
+                            else snap.str("spot-no-ref", "No Ref"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
             Text(

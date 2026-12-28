@@ -1,11 +1,12 @@
 # Achroma 中文工程化文案（严禁营销腔、拟人鼓励与中英混杂）
 
 app-name = Achroma
-app-version = Achroma v1.1.1 · Apache-2.0
+app-version = Achroma v1.2.0 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
 group-tools = 工具
+group-devices = 设备
 group-connected = 已连接仪器
 
 nav-display = 显示器
@@ -62,6 +63,13 @@ wizard-stage-profcheck = 正在验证 ΔE2000 精度 (profcheck)
 wizard-stage-deploying = 正在部署 ICC 至系统
 wizard-stage-completed = 闭环校准已完成
 wizard-stage-failed = 执行异常
+wizard-step-1 = 1. 白点
+wizard-step-2 = 2. OSD
+wizard-step-3 = 3. 采样
+wizard-step-4 = 4. 建档
+wizard-step-5 = 5. 验证
+display-section-advanced = 高级手动管线与 PTY 终端
+spot-section-telemetry = 色度坐标与环境光参考
 
 # 通用状态
 status-no-instrument = 未检测到支持的测色仪器。通过 USB 连接仪器后点击「重新扫描」。
@@ -295,7 +303,7 @@ settings-vcgt-guard = 托盘 VCGT 守护（防游戏/唤醒重置 Gamma LUT）
 settings-argyll-path = 自定义 ArgyllCMS bin 目录
 settings-jobs-path = 校准会话工作目录 (jobs)
 settings-dweb-port = Wayland -dweb 桥接端口
-settings-about-body = Achroma v1.1.1（Apache-2.0）采用纯 Rust 色彩科学核心 + 五端真原生系统外壳（Linux、macOS、Windows、Android、iOS）。桌面 Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
+settings-about-body = Achroma v1.2.0（Apache-2.0）采用纯 Rust 色彩科学核心 + 五端真原生系统外壳（Linux、macOS、Windows、Android、iOS）。桌面 Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：保持加载

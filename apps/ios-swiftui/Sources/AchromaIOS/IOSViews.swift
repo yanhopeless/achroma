@@ -59,21 +59,36 @@ struct IOSSpotView: View {
                     HStack(spacing: 2) {
                         ZStack(alignment: .bottomLeading) {
                             swatchColor(s.spot_swatch_rgb)
-                            Text(s.t("spot-swatch-measured"))
-                                .font(.caption2.weight(.semibold))
-                                .padding(6)
-                                .foregroundStyle(contrastForeground(s.spot_swatch_rgb))
+                            let mHex = s.spot_swatch_rgb.count >= 3
+                                ? String(format: "#%02X%02X%02X", s.spot_swatch_rgb[0], s.spot_swatch_rgb[1], s.spot_swatch_rgb[2])
+                                : ""
+                            Text("\(s.t("spot-swatch-measured")) \(mHex)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5))
+                                .foregroundStyle(.white)
+                                .padding(7)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 74)
+                        .frame(maxWidth: .infinity, minHeight: 88)
 
                         ZStack(alignment: .bottomLeading) {
                             s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.22)
-                            Text(s.spot_ref_swatch_rgb == nil ? s.t("spot-no-ref") : s.t("spot-swatch-reference"))
-                                .font(.caption2.weight(.semibold))
-                                .padding(6)
-                                .foregroundStyle(contrastForeground(s.spot_ref_swatch_rgb))
+                            let rText: String = {
+                                if let r = s.spot_ref_swatch_rgb, r.count >= 3 {
+                                    return String(format: "%@ #%02X%02X%02X", s.t("spot-swatch-reference"), r[0], r[1], r[2])
+                                }
+                                return s.t("spot-no-ref")
+                            }()
+                            Text(rText)
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5))
+                                .foregroundStyle(.white)
+                                .padding(7)
                         }
-                        .frame(maxWidth: .infinity, minHeight: 74)
+                        .frame(maxWidth: .infinity, minHeight: 88)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 

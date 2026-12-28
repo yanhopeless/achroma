@@ -182,12 +182,12 @@ public sealed partial class MainWindow : Window
             case "light":
                 RootGrid.RequestedTheme = ElementTheme.Light;
                 SystemBackdrop = _mica;
-                RootGrid.Background = null;
+                RootGrid.Background = new SolidColorBrush(Color.FromArgb(0xF0, 0xF4, 0xF6, 0xF9));
                 break;
             case "dark":
                 RootGrid.RequestedTheme = ElementTheme.Dark;
                 SystemBackdrop = _mica;
-                RootGrid.Background = null;
+                RootGrid.Background = new SolidColorBrush(Color.FromArgb(0xF2, 0x13, 0x16, 0x1B));
                 break;
             case "neutral_gray":
                 RootGrid.RequestedTheme = ElementTheme.Dark;
@@ -197,7 +197,9 @@ public sealed partial class MainWindow : Window
             default:
                 RootGrid.RequestedTheme = ElementTheme.Default;
                 SystemBackdrop = _mica;
-                RootGrid.Background = null;
+                RootGrid.Background = s.ChartDarkMode
+                    ? new SolidColorBrush(Color.FromArgb(0xF2, 0x13, 0x16, 0x1B))
+                    : new SolidColorBrush(Color.FromArgb(0xF0, 0xF4, 0xF6, 0xF9));
                 break;
         }
 
@@ -263,15 +265,32 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() => MainScroller.ChangeView(null, targetOffset, null, true));
     }
 
+    private static (Brush Bg, Brush Stroke) StudioCardBrushes(UiSnapshotDto s)
+    {
+        if (s.EffectiveNeutralGray)
+        {
+            return (
+                new SolidColorBrush(Color.FromArgb(0xFF, 0x24, 0x24, 0x24)),
+                new SolidColorBrush(Color.FromArgb(0xFF, 0x35, 0x35, 0x35))
+            );
+        }
+        if (s.ChartDarkMode)
+        {
+            return (
+                new SolidColorBrush(Color.FromArgb(0xFF, 0x1B, 0x1F, 0x27)),
+                new SolidColorBrush(Color.FromArgb(0xFF, 0x2A, 0x30, 0x3D))
+            );
+        }
+        return (
+            new SolidColorBrush(Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF)),
+            new SolidColorBrush(Color.FromArgb(0xFF, 0xE2, 0xE8, 0xF0))
+        );
+    }
+
     private Grid MakeKpiGrid(UiSnapshotDto s, params (string Label, string Value, bool? Passed)[] items)
     {
-        var grid = new Grid { ColumnSpacing = 10, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var bg = s.EffectiveNeutralGray
-            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x26, 0x26, 0x26))
-            : (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
-        var stroke = s.EffectiveNeutralGray
-            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x3D, 0x3D, 0x3D))
-            : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+        var grid = new Grid { ColumnSpacing = 12, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var (bg, stroke) = StudioCardBrushes(s);
 
         for (var i = 0; i < items.Length; i++)
         {
@@ -282,27 +301,28 @@ public sealed partial class MainWindow : Window
             {
                 Text = label,
                 FontSize = 11,
-                Opacity = 0.72,
+                FontWeight = FontWeights.SemiBold,
+                Opacity = 0.68,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
             var valTb = new TextBlock
             {
                 Text = value,
-                FontSize = 15,
-                FontWeight = FontWeights.SemiBold,
+                FontSize = 16,
+                FontWeight = FontWeights.Bold,
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
             if (passed.HasValue)
             {
                 valTb.Foreground = new SolidColorBrush(passed.Value
-                    ? Color.FromArgb(0xFF, 0x2B, 0x8A, 0x4E)
-                    : Color.FromArgb(0xFF, 0xD1, 0x43, 0x43));
+                    ? Color.FromArgb(0xFF, 0x16, 0xA3, 0x4A)
+                    : Color.FromArgb(0xFF, 0xDC, 0x26, 0x26));
             }
             sp.Children.Add(valTb);
             var card = new Border
             {
-                Padding = new Thickness(12, 10, 12, 10),
-                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 11, 14, 11),
+                CornerRadius = new CornerRadius(10),
                 BorderThickness = new Thickness(1),
                 BorderBrush = stroke,
                 Background = bg,
@@ -366,17 +386,12 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 15 });
         foreach (var child in children) panel.Children.Add(child);
 
-        var bg = s.EffectiveNeutralGray
-            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x26, 0x26, 0x26))
-            : (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
-        var stroke = s.EffectiveNeutralGray
-            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x3D, 0x3D, 0x3D))
-            : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
+        var (bg, stroke) = StudioCardBrushes(s);
 
         return new Border
         {
             Padding = new Thickness(16),
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = new CornerRadius(12),
             BorderThickness = new Thickness(1),
             BorderBrush = stroke,
             Background = bg,
@@ -388,7 +403,23 @@ public sealed partial class MainWindow : Window
     private Button MakeButton(string label, bool accent, Action onClick)
     {
         var btn = new Button { Content = label };
-        if (accent) btn.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        if (accent)
+        {
+            if (_session.Snapshot.EffectiveNeutralGray)
+            {
+                btn.Background = new SolidColorBrush(Color.FromArgb(0xFF, 0xDA, 0xDA, 0xDA));
+                btn.Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0x14, 0x14, 0x14));
+                btn.FontWeight = FontWeights.SemiBold;
+            }
+            else
+            {
+                btn.Background = new SolidColorBrush(_session.Snapshot.ChartDarkMode
+                    ? Color.FromArgb(0xFF, 0x3B, 0x82, 0xF6)
+                    : Color.FromArgb(0xFF, 0x25, 0x63, 0xEB));
+                btn.Foreground = new SolidColorBrush(Colors.White);
+                btn.FontWeight = FontWeights.SemiBold;
+            }
+        }
         btn.Click += (_, _) => onClick();
         return btn;
     }
@@ -396,7 +427,23 @@ public sealed partial class MainWindow : Window
     private Button MakeAsyncButton(string label, bool accent, Func<Task> onClick)
     {
         var btn = new Button { Content = label };
-        if (accent) btn.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        if (accent)
+        {
+            if (_session.Snapshot.EffectiveNeutralGray)
+            {
+                btn.Background = new SolidColorBrush(Color.FromArgb(0xFF, 0xDA, 0xDA, 0xDA));
+                btn.Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0x14, 0x14, 0x14));
+                btn.FontWeight = FontWeights.SemiBold;
+            }
+            else
+            {
+                btn.Background = new SolidColorBrush(_session.Snapshot.ChartDarkMode
+                    ? Color.FromArgb(0xFF, 0x3B, 0x82, 0xF6)
+                    : Color.FromArgb(0xFF, 0x25, 0x63, 0xEB));
+                btn.Foreground = new SolidColorBrush(Colors.White);
+                btn.FontWeight = FontWeights.SemiBold;
+            }
+        }
         btn.Click += async (_, _) =>
         {
             try { await onClick(); }
@@ -463,12 +510,18 @@ public sealed partial class MainWindow : Window
         var autoDep = new ToggleSwitch { Header = s.T("display-wizard-auto-deploy"), IsOn = s.AutoDeployOnPass };
         autoDep.Toggled += (_, _) => { if (autoDep.IsOn != s.AutoDeployOnPass) Dispatch(new { type = "set_auto_deploy_on_pass", enabled = autoDep.IsOn }); };
 
-        ContentHost.Children.Add(MakeCard(s, s.T("display-section-wizard"),
+        var wizCard = MakeCard(s, s.T("display-section-wizard"),
             new TextBlock { Text = $"{s.PrimaryDisplay} · {s.ConnectedInstrument ?? s.T("status-no-instrument")}", FontSize = 12, Opacity = 0.78 },
             new ProgressBar { Minimum = 0, Maximum = 5, Value = s.AutoCalStepIndex },
             new TextBlock { Text = $"{s.AutoCalStepIndex}/5 · {WizardStageLabel(s)}", FontSize = 12, Opacity = 0.78 },
             wizRow,
-            MakeTwoColGrid(skipOsd, autoDep)));
+            MakeTwoColGrid(skipOsd, autoDep));
+
+        var cieHeroCard = MakeCard(s, s.CieUseUv1976 ? "CIE 1976 u'v'" : "CIE 1931 xy",
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_cie", 420, 224), 420, 224));
+
+        // 2-Column Hero Bento Deck: Wizard + Live CIE Gamut ABOVE THE FOLD
+        ContentHost.Children.Add(MakeTwoColGrid(wizCard, cieHeroCard));
 
         // Targets card (clean 2-column responsive layout, zero overflow!)
         var presetCombo = new ComboBox { Header = s.T("display-target-preset"), HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -598,12 +651,10 @@ public sealed partial class MainWindow : Window
         }
         ContentHost.Children.Add(MakeCard(s, s.T("display-section-pipeline"), pipeRow));
 
-        // Side-by-side Chart Cards in responsive 2-column Grid
-        var cieCard = MakeCard(s, s.CieUseUv1976 ? "CIE 1976 u'v'" : "CIE 1931 xy",
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_cie", 420, 230), 420, 230));
+        // 1D VCGT / TRC Card
         var trcCard = MakeCard(s, "1D VCGT / TRC",
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_trc", 420, 230), 420, 230));
-        ContentHost.Children.Add(MakeTwoColGrid(cieCard, trcCard));
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_trc", 820, 220), 820, 220));
+        ContentHost.Children.Add(trcCard);
 
         // Verification & History
         var exports = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -973,10 +1024,36 @@ public sealed partial class MainWindow : Window
             ? Color.FromArgb(0xFF, rgb[0], rgb[1], rgb[2])
             : Color.FromArgb(0xFF, fallback, fallback, (byte)(fallback + 4));
 
-    private static Brush ContrastForeground(Color c)
+    private static Border MakeSwatchPillTile(Color col, string text, CornerRadius radii)
     {
-        var lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
-        return new SolidColorBrush(lum > 140.0 ? Color.FromArgb(0xFF, 0x18, 0x18, 0x1C) : Colors.White);
+        var lum = 0.299 * col.R + 0.587 * col.G + 0.114 * col.B;
+        var pill = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(10),
+            Padding = new Thickness(8, 4, 8, 4),
+            CornerRadius = new CornerRadius(6),
+            Background = new SolidColorBrush(lum > 140.0
+                ? Color.FromArgb(0xC0, 0x0F, 0x12, 0x18)
+                : Color.FromArgb(0xD8, 0xFF, 0xFF, 0xFF)),
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(lum > 140.0
+                    ? Colors.White
+                    : Color.FromArgb(0xFF, 0x0F, 0x17, 0x2A))
+            }
+        };
+        return new Border
+        {
+            Height = 108,
+            CornerRadius = radii,
+            Background = new SolidColorBrush(col),
+            Child = pill
+        };
     }
 
     private void BuildSpotPage(UiSnapshotDto s)
@@ -992,38 +1069,16 @@ public sealed partial class MainWindow : Window
 
         var mCol = ByteRgb(s.SpotSwatchRgb, 0xBE);
         var hasRef = s.SpotRefSwatchRgb is not null && s.SpotRefSwatchRgb.Length >= 3;
-        var rCol = ByteRgb(s.SpotRefSwatchRgb, 0x36);
+        var rCol = ByteRgb(s.SpotRefSwatchRgb, 0x32);
 
-        var measuredTile = new Border
-        {
-            Height = 76,
-            CornerRadius = new CornerRadius(6, 0, 0, 6),
-            Background = new SolidColorBrush(mCol),
-            Child = new TextBlock
-            {
-                Text = $"{s.T("spot-swatch-measured")}  #{mCol.R:X2}{mCol.G:X2}{mCol.B:X2}",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(12, 8, 12, 10),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Foreground = ContrastForeground(mCol)
-            }
-        };
-        var refTile = new Border
-        {
-            Height = 76,
-            CornerRadius = new CornerRadius(0, 6, 6, 0),
-            Background = new SolidColorBrush(rCol),
-            Child = new TextBlock
-            {
-                Text = hasRef ? $"{s.T("spot-swatch-reference")}  #{rCol.R:X2}{rCol.G:X2}{rCol.B:X2}" : s.T("spot-no-ref"),
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(12, 8, 12, 10),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Foreground = ContrastForeground(rCol)
-            }
-        };
+        var measuredTile = MakeSwatchPillTile(
+            mCol,
+            $"{s.T("spot-swatch-measured")}  #{mCol.R:X2}{mCol.G:X2}{mCol.B:X2}",
+            new CornerRadius(8, 0, 0, 8));
+        var refTile = MakeSwatchPillTile(
+            rCol,
+            hasRef ? $"{s.T("spot-swatch-reference")}  #{rCol.R:X2}{rCol.G:X2}{rCol.B:X2}" : s.T("spot-no-ref"),
+            new CornerRadius(0, 8, 8, 0));
 
         var swatchGrid = new Grid { ColumnSpacing = 2, HorizontalAlignment = HorizontalAlignment.Stretch };
         swatchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1035,48 +1090,62 @@ public sealed partial class MainWindow : Window
 
         var xyStr = s.SpotXy.Length >= 2 ? $"{s.SpotXy[0]:F4}, {s.SpotXy[1]:F4}" : "—";
         var uvStr = s.SpotUv.Length >= 2 ? $"{s.SpotUv[0]:F4}, {s.SpotUv[1]:F4}" : "—";
-        var labStr = s.SpotLab.Length >= 3 ? $"Lab ({s.SpotLab[0]:F1}, {s.SpotLab[1]:+0.0;-0.0;0.0}, {s.SpotLab[2]:+0.0;-0.0;0.0})" : "";
+        var labStr = s.SpotLab.Length >= 3 ? $"{s.SpotLab[0]:F1}, {s.SpotLab[1]:+0.0;-0.0;0.0}, {s.SpotLab[2]:+0.0;-0.0;0.0}" : "—";
+        var xyzStr = s.SpotXyz.Length >= 3 ? $"{s.SpotXyz[0]:F1}, {s.SpotXyz[1]:F1}, {s.SpotXyz[2]:F1} · {s.SpotLux:F0} lx" : "—";
 
-        var adviceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        adviceRow.Children.Add(new TextBlock
-        {
-            Text = $"{s.T("spot-ambient-advice")}: {s.SpotRecommendedNits:F0} cd/m²  ·  {labStr}  ·  {s.SpotLux:F0} lx",
-            VerticalAlignment = VerticalAlignment.Center,
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Colors.LightGray)
-        });
-        adviceRow.Children.Add(MakeButton(s.T("spot-apply-recommended"), false,
-            () => Dispatch(new { type = "apply_recommended_luminance" })));
+        var swBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        swBtns.Children.Add(MakeButton(s.T("spot-action-measure"), true, () => Dispatch(new { type = "spot_simulate_reading" })));
+        swBtns.Children.Add(MakeButton(s.T("spot-action-set-ref"), false, () => Dispatch(new { type = "spot_set_reference" })));
 
         var stageStack = new StackPanel { Spacing = 10 };
         stageStack.Children.Add(new TextBlock
         {
-            Text = $"{s.T("spot-swatch-stage-title")}  ·  xy ({xyStr})  ·  u'v' ({uvStr})",
+            Text = s.T("spot-swatch-stage-title"),
             FontWeight = FontWeights.SemiBold,
+            FontSize = 14,
             Foreground = new SolidColorBrush(Colors.White)
         });
         stageStack.Children.Add(swatchGrid);
-        stageStack.Children.Add(adviceRow);
-        ContentHost.Children.Add(new Border
+        stageStack.Children.Add(swBtns);
+
+        var leftStage = new Border
         {
-            Padding = new Thickness(14),
-            CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1E, 0x1E, 0x1E)),
+            Padding = new Thickness(16),
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1A, 0x1A, 0x1A)),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0xFF, 0x30, 0x30, 0x34)),
             RequestedTheme = ElementTheme.Dark,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Child = stageStack
-        });
+        };
 
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        btns.Children.Add(MakeButton(s.T("spot-action-measure"), true, () => Dispatch(new { type = "spot_simulate_reading" })));
-        btns.Children.Add(MakeButton(s.T("spot-action-set-ref"), false, () => Dispatch(new { type = "spot_set_reference" })));
-        btns.Children.Add(MakeButton(s.SpotAmbientMode ? s.T("spot-mode-ambient") : s.T("spot-mode-emissive"), false, () => Dispatch(new { type = "spot_toggle_ambient" })));
-        btns.Children.Add(MakeButton(s.T("spot-continuous"), s.SpotContinuousMode, () => Dispatch(new { type = "spot_toggle_continuous" })));
-        btns.Children.Add(MakeButton(s.T("spot-action-run-live"), false, () => Dispatch(new { type = "start_live_spotread" })));
+        var adviceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        adviceRow.Children.Add(new TextBlock
+        {
+            Text = $"{s.T("spot-ambient-advice")}: {s.SpotRecommendedNits:F0} cd/m²",
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 12,
+            Opacity = 0.82
+        });
+        adviceRow.Children.Add(MakeButton(s.T("spot-apply-recommended"), false,
+            () => Dispatch(new { type = "apply_recommended_luminance" })));
+
+        var modeBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        modeBtns.Children.Add(MakeButton(s.SpotAmbientMode ? s.T("spot-mode-ambient") : s.T("spot-mode-emissive"), false, () => Dispatch(new { type = "spot_toggle_ambient" })));
+        modeBtns.Children.Add(MakeButton(s.T("spot-continuous"), s.SpotContinuousMode, () => Dispatch(new { type = "spot_toggle_continuous" })));
+        modeBtns.Children.Add(MakeButton(s.T("spot-action-run-live"), false, () => Dispatch(new { type = "start_live_spotread" })));
+
+        var rightCard = MakeCard(s, s.T("spot-section-telemetry"),
+            new TextBlock { Text = $"CIE 1931 xy: {xyStr}   ·   CIE 1976 u'v': {uvStr}", FontSize = 13, FontWeight = FontWeights.SemiBold },
+            new TextBlock { Text = $"CIE L*a*b*: {labStr}   ·   XYZ: {xyzStr}", FontSize = 12, Opacity = 0.78 },
+            adviceRow,
+            modeBtns);
+
+        ContentHost.Children.Add(MakeTwoColGrid(leftStage, rightCard));
 
         ContentHost.Children.Add(MakeCard(s, s.T("spot-section-live"),
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("spot_spd", 820, 204), 820, 204),
-            btns));
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("spot_spd", 820, 224), 820, 224)));
     }
 
     private void BuildProfilesPage(UiSnapshotDto s)

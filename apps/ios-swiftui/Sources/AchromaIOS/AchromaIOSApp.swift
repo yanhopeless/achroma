@@ -17,6 +17,15 @@ struct AchromaIOSRootView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
 
+    private func studioTint(for s: UiSnapshotDTO) -> Color {
+        if s.effective_neutral_gray {
+            return Color(white: 0.84)
+        }
+        return s.chart_dark_mode
+            ? Color(red: 0.302, green: 0.553, blue: 0.965)
+            : Color(red: 0.145, green: 0.388, blue: 0.922)
+    }
+
     private func preferredScheme(for mode: String) -> ColorScheme? {
         switch mode {
         case "light": return .light
@@ -44,6 +53,7 @@ struct AchromaIOSRootView: View {
                 iPhoneTabShell(s)
             }
         }
+        .tint(studioTint(for: s))
         .preferredColorScheme(s.wireless_receiver_active ? .dark : preferredScheme(for: s.theme_mode))
         .onAppear { syncSystemTheme() }
         .onChange(of: colorScheme) { _, _ in syncSystemTheme() }

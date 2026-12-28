@@ -22,13 +22,24 @@ pub fn build_spd_plot_themed(
     let pal = theme.palette();
     let mut dl = DrawList::new(width, height);
     let pad_l = 16.0_f32;
-    let pad_r = 14.0_f32;
-    let pad_t = 14.0_f32;
-    let pad_b = 22.0_f32;
+    let pad_r = 16.0_f32;
+    let pad_t = 22.0_f32;
+    let pad_b = 24.0_f32;
     let pw = (width - pad_l - pad_r).max(1.0);
     let ph = (height - pad_t - pad_b).max(1.0);
 
     dl.fill_background(pal);
+
+    // Subtle horizontal amplitude guides (50% and 100%)
+    for frac in [0.5_f32, 1.0_f32] {
+        let gy = (height - pad_b) - frac * ph;
+        dl.push(DrawOp::StrokePolyline {
+            points: vec![(pad_l, gy), (width - pad_r, gy)],
+            closed: false,
+            width: 1.0,
+            color: pal.grid,
+        });
+    }
 
     // Wavelength vertical grid & ticks (400, 500, 600, 700 nm)
     for nm in [400.0_f32, 500.0, 600.0, 700.0] {
@@ -42,9 +53,9 @@ pub fn build_spd_plot_themed(
         });
         dl.push(DrawOp::DrawText {
             x: gx,
-            y: height - 6.0,
-            text: format!("{}nm", nm as u32),
-            size: 9.5,
+            y: height - 7.0,
+            text: format!("{} nm", nm as u32),
+            size: 10.0,
             color: pal.text_muted,
             align: TextAlign::Center,
         });
@@ -54,14 +65,17 @@ pub fn build_spd_plot_themed(
         return dl;
     }
 
-    let max_power = samples
-        .iter()
-        .map(|s| s.relative_power)
-        .fold(1e-6_f32, f32::max);
+    let (peak_nm, max_power) = samples.iter().fold((550.0_f32, 1e-6_f32), |acc, s| {
+        if s.relative_power > acc.1 {
+            (s.wavelength_nm, s.relative_power)
+        } else {
+            acc
+        }
+    });
 
-    // Interpolate 48 narrow visible-spectrum rainbow columns under the SPD curve
+    // Interpolate 72 smooth visible-spectrum rainbow columns under the SPD curve
     let base_y = height - pad_b;
-    let cols = 48_usize;
+    let cols = 72_usize;
     let col_w = pw / cols as f32;
     for i in 0..cols {
         let t = (i as f32 + 0.5) / cols as f32;
@@ -71,19 +85,27 @@ pub fn build_spd_plot_themed(
         let c = wavelength_to_rgba(
             nm,
             if theme == ChartTheme::Light {
-                0x88
+                0x96
             } else {
-                0xAA
+                0xB6
             },
         );
         dl.push(DrawOp::FillRect {
             x: pad_l + i as f32 * col_w,
             y: base_y - bar_h,
-            w: (col_w + 0.5).max(1.0),
+            w: (col_w + 0.6).max(1.0),
             h: bar_h,
             color: c,
         });
     }
+
+    // Crisp baseline axis rule
+    dl.push(DrawOp::StrokePolyline {
+        points: vec![(pad_l, base_y), (width - pad_r, base_y)],
+        closed: false,
+        width: 1.0,
+        color: pal.axis,
+    });
 
     let pts: Vec<(f32, f32)> = samples
         .iter()
@@ -98,8 +120,18 @@ pub fn build_spd_plot_themed(
     dl.push(DrawOp::StrokePolyline {
         points: pts,
         closed: false,
-        width: 1.8,
+        width: 2.0,
         color: pal.primary_stroke,
+    });
+
+    // Top-right peak wavelength telemetry annotation
+    dl.push(DrawOp::DrawText {
+        x: width - pad_r,
+        y: 14.0,
+        text: format!("Peak {:.0} nm · 380–730 nm", peak_nm),
+        size: 10.0,
+        color: pal.text_muted,
+        align: TextAlign::Right,
     });
     dl
 }

@@ -1,13 +1,12 @@
 //! Native GTK4/Cairo vector DrawList renderer (`FillRect`, `FillPolygon`, `StrokePolyline`,
-//! `FillCircle`, `DrawText`) with 1:1 live pixel rendering (zero aspect-ratio distortion)
-//! and zero-copy `gdk::MemoryTexture` bridge for 16-bit viewports.
+//! `FillCircle`, `DrawText`) with 1:1 live pixel rendering (zero aspect-ratio distortion),
+//! full PangoCairo Unicode/CJK/Greek font fallback (zero mojibake), and zero-copy
+//! `gdk::MemoryTexture` bridge for 16-bit viewports.
 
 use achroma_charts::{DrawList, DrawOp, Rgba8, TextAlign};
 use achroma_ffi::{AchromaController, ChartKind};
-use gtk::cairo;
-use gtk::gdk;
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{cairo, gdk, glib, pango};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -77,19 +76,26 @@ pub fn draw_list_on_cairo(cr: &cairo::Context, dl: &DrawList) {
                 color,
                 align,
             } => {
+                // Full PangoCairo text shaping + Unicode/CJK/Greek font fallback (never toy Cairo API!)
+                let layout = pangocairo::functions::create_layout(cr);
+                let mut desc = pango::FontDescription::new();
+                desc.set_family("sans-serif");
+                desc.set_absolute_size(f64::from(*size) * f64::from(pango::SCALE));
+                layout.set_font_description(Some(&desc));
+                layout.set_text(text);
+
+                let (w_px, _h_px) = layout.pixel_size();
+                let baseline_px = f64::from(layout.baseline()) / f64::from(pango::SCALE);
+                let tx = match align {
+                    TextAlign::Left => f64::from(*x),
+                    TextAlign::Center => f64::from(*x) - f64::from(w_px) * 0.5,
+                    TextAlign::Right => f64::from(*x) - f64::from(w_px),
+                };
+                let ty = f64::from(*y) - baseline_px;
+
                 set_color(cr, *color);
-                cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-                cr.set_font_size(f64::from(*size));
-                let mut tx = f64::from(*x);
-                if let Ok(ext) = cr.text_extents(text) {
-                    match align {
-                        TextAlign::Left => {}
-                        TextAlign::Center => tx -= ext.width() * 0.5 + ext.x_bearing(),
-                        TextAlign::Right => tx -= ext.width() + ext.x_bearing(),
-                    }
-                }
-                cr.move_to(tx, f64::from(*y));
-                let _ = cr.show_text(text);
+                cr.move_to(tx, ty);
+                pangocairo::functions::show_layout(cr, &layout);
             }
         }
     }

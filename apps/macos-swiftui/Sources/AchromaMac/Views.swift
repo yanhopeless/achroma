@@ -161,71 +161,82 @@ struct DisplayDetailView: View {
 
     @ViewBuilder
     private func calibrateContent(_ s: UiSnapshotDTO) -> some View {
-        // 1. Device & Panel Guard
-        GroupBox(s.t("display-section-device")) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(s.primary_display).font(.headline)
-                        Text(s.connected_instrument ?? s.t("status-no-instrument"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        // 1. Hero Bento Deck: 1-Click Auto Calibration Wizard + Live CIE Gamut ABOVE THE FOLD
+        HStack(alignment: .top, spacing: 14) {
+            GroupBox(s.t("display-section-wizard")) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.primary_display).font(.headline)
+                            Text(s.connected_instrument ?? s.t("status-no-instrument"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(s.t("display-action-hud")) { store.showTuningHud = true }
                     }
-                    Spacer()
-                    Button(s.t("display-action-hud")) { store.showTuningHud = true }
-                }
-                if s.displays.count > 1 {
-                    Picker(s.t("display-select-monitor"), selection: Binding(
-                        get: { s.selected_display_index },
-                        set: { idx in store.send(["type": "select_display", "index": idx]) }
-                    )) {
-                        ForEach(Array(s.displays.enumerated()), id: \.offset) { idx, d in
-                            Text("\(d.model_name) (\(d.connector))").tag(idx)
+                    if s.displays.count > 1 {
+                        Picker(s.t("display-select-monitor"), selection: Binding(
+                            get: { s.selected_display_index },
+                            set: { idx in store.send(["type": "select_display", "index": idx]) }
+                        )) {
+                            ForEach(Array(s.displays.enumerated()), id: \.offset) { idx, d in
+                                Text("\(d.model_name) (\(d.connector))").tag(idx)
+                            }
                         }
                     }
-                }
-                Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
-                    get: { s.oled_panel_guard },
-                    set: { _ in store.send("toggle_oled_guard") }
-                ))
-            }
-            .padding(6)
-        }
-
-        // 2. 1-Click Auto Closed-Loop Calibration Wizard
-        GroupBox(s.t("display-section-wizard")) {
-            VStack(alignment: .leading, spacing: 10) {
-                ProgressView(value: Double(s.auto_cal_step_index), total: 5.0)
-                HStack(spacing: 10) {
-                    Button(s.t("display-wizard-start")) { store.send("start_auto_calibration") }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(s.live_job_running && s.auto_cal_stage != "osd_confirm")
-
-                    if s.auto_cal_stage == "osd_confirm" {
-                        Button(s.t("display-wizard-osd-done")) { store.send("confirm_osd_tuning_done") }
+                    ProgressView(value: Double(s.auto_cal_step_index), total: 5.0)
+                    HStack(spacing: 10) {
+                        Button(s.t("display-wizard-start")) { store.send("start_auto_calibration") }
                             .buttonStyle(.borderedProminent)
-                            .tint(.green)
+                            .disabled(s.live_job_running && s.auto_cal_stage != "osd_confirm")
+
+                        if s.auto_cal_stage == "osd_confirm" {
+                            Button(s.t("display-wizard-osd-done")) { store.send("confirm_osd_tuning_done") }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                        }
+                        if s.auto_cal_stage != "idle" && s.auto_cal_stage != "completed" {
+                            Button(s.t("display-wizard-cancel"), role: .destructive) { store.send("cancel_auto_calibration") }
+                        }
+                        Spacer()
+                        Text("\(s.auto_cal_step_index) / 5 · \(s.auto_cal_stage)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    if s.auto_cal_stage != "idle" && s.auto_cal_stage != "completed" {
-                        Button(s.t("display-wizard-cancel"), role: .destructive) { store.send("cancel_auto_calibration") }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(s.t("display-wizard-skip-osd"), isOn: Binding(
+                            get: { s.skip_osd_tuning },
+                            set: { v in store.send(["type": "set_skip_osd_tuning", "skip": v]) }
+                        ))
+                        Toggle(s.t("display-wizard-auto-deploy"), isOn: Binding(
+                            get: { s.auto_deploy_on_pass },
+                            set: { v in store.send(["type": "set_auto_deploy_on_pass", "enabled": v]) }
+                        ))
+                        Toggle(s.oled_panel_guard ? s.t("display-oled-on") : s.t("display-oled-off"), isOn: Binding(
+                            get: { s.oled_panel_guard },
+                            set: { _ in store.send("toggle_oled_guard") }
+                        ))
                     }
-                    Spacer()
-                    Text("\(s.auto_cal_step_index) / 5 · \(s.auto_cal_stage)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 18) {
-                    Toggle(s.t("display-wizard-skip-osd"), isOn: Binding(
-                        get: { s.skip_osd_tuning },
-                        set: { v in store.send(["type": "set_skip_osd_tuning", "skip": v]) }
-                    ))
-                    Toggle(s.t("display-wizard-auto-deploy"), isOn: Binding(
-                        get: { s.auto_deploy_on_pass },
-                        set: { v in store.send(["type": "set_auto_deploy_on_pass", "enabled": v]) }
-                    ))
-                }
+                .padding(6)
             }
-            .padding(6)
+
+            GroupBox(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(String(format: "%.1f%% sRGB · %.1f%% P3", s.srgb_coverage_pct, s.p3_coverage_pct))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(s.cie_use_uv_1976 ? "u'v'" : "xy") { store.send("toggle_cie_mode") }
+                            .controlSize(.small)
+                    }
+                    LiveChartView(store: store, kind: "display_cie", height: 214)
+                }
+                .padding(6)
+            }
+            .frame(maxWidth: 380)
         }
 
         // 3. Target Parameters (Native Pickers + Exact Custom K / CIE xy / nits / Gamma)
@@ -363,16 +374,10 @@ struct DisplayDetailView: View {
             .padding(6)
         }
 
-        // 5. Adaptive Light/Dark Scientific Charts (1:1 live pixel aspect ratio)
-        HStack(spacing: 14) {
-            GroupBox(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") {
-                LiveChartView(store: store, kind: "display_cie", height: 225)
-                    .padding(4)
-            }
-            GroupBox("1D VCGT / TRC") {
-                LiveChartView(store: store, kind: "display_trc", height: 225)
-                    .padding(4)
-            }
+        // 5. 1D VCGT / TRC Curve (CIE Gamut is already elevated in the Hero Bento Deck above!)
+        GroupBox("1D VCGT / TRC") {
+            LiveChartView(store: store, kind: "display_trc", height: 220)
+                .padding(4)
         }
 
         // 6. Verification & History Drift
@@ -785,26 +790,37 @@ struct SpotDetailView: View {
                     HStack(spacing: 2) {
                         VStack {
                             Spacer()
-                            Text(s.t("spot-swatch-measured"))
-                                .font(.caption2.weight(.semibold))
-                                .padding(4)
-                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                            let mHex = s.spot_swatch_rgb.count >= 3
+                                ? String(format: "#%02X%02X%02X", s.spot_swatch_rgb[0], s.spot_swatch_rgb[1], s.spot_swatch_rgb[2])
+                                : ""
+                            Text("\(s.t("spot-swatch-measured")) \(mHex)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5))
                                 .foregroundStyle(.white)
                         }
                         .padding(6)
-                        .frame(width: 110, height: 84)
+                        .frame(width: 146, height: 96)
                         .background(swatchColor(s.spot_swatch_rgb))
 
                         VStack {
                             Spacer()
-                            Text(s.spot_ref_swatch_rgb == nil ? s.t("spot-no-ref") : s.t("spot-swatch-reference"))
-                                .font(.caption2.weight(.semibold))
-                                .padding(4)
-                                .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
+                            let rText: String = {
+                                if let r = s.spot_ref_swatch_rgb, r.count >= 3 {
+                                    return String(format: "%@ #%02X%02X%02X", s.t("spot-swatch-reference"), r[0], r[1], r[2])
+                                }
+                                return s.t("spot-no-ref")
+                            }()
+                            Text(rText)
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: 5))
                                 .foregroundStyle(.white)
                         }
                         .padding(6)
-                        .frame(width: 110, height: 84)
+                        .frame(width: 146, height: 96)
                         .background(s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.22))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
