@@ -151,7 +151,7 @@ fn visual_card(title: &str, subtitle: Option<&str>) -> gtk::Box {
     card
 }
 
-fn wizard_stage_label<'a>(snap: &'a UiSnapshot) -> &'a str {
+fn wizard_stage_label(snap: &UiSnapshot) -> &str {
     let key = match snap.auto_cal_stage.as_str() {
         "dispcal" => "wizard-stage-dispcal",
         "osd_confirm" => "wizard-stage-osd-confirm",
