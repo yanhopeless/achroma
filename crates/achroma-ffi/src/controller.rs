@@ -2010,7 +2010,7 @@ impl AchromaController {
 
     pub fn render_scanner_loupe_rgba(&self, size: u32) -> Option<Vec<u8>> {
         let sc = &self.state.scanner;
-        let idx = sc.active_corner?;
+        let idx = sc.active_corner.unwrap_or(0);
         let (cu, cv) = sc.corners_norm[idx.min(3)];
         let s = size.clamp(32, 1024);
         Some(
@@ -2299,6 +2299,7 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "app-version",
     "group-calibration",
     "group-tools",
+    "group-devices",
     "nav-display",
     "nav-printer",
     "nav-scanner",
@@ -2347,6 +2348,13 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "wizard-stage-deploying",
     "wizard-stage-completed",
     "wizard-stage-failed",
+    "wizard-step-1",
+    "wizard-step-2",
+    "wizard-step-3",
+    "wizard-step-4",
+    "wizard-step-5",
+    "display-section-advanced",
+    "spot-section-telemetry",
     "status-no-instrument",
     "status-downloading",
     "display-title",

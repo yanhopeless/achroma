@@ -99,6 +99,14 @@ window.achroma-light button.suggested-action:hover {
 window.achroma-light switch:checked {
     background-color: #2563EB;
 }
+window.achroma-light checkbutton check:checked {
+    background-color: #2563EB;
+    border-color: #1D4ED8;
+    color: #FFFFFF;
+}
+window.achroma-light checkbutton check:checked:hover {
+    background-color: #1D4ED8;
+}
 window.achroma-light progressbar > trough {
     background-color: #E2E8F0;
 }
@@ -209,6 +217,14 @@ window.achroma-dark button.suggested-action:hover {
     background-color: #4D8DF6;
 }
 window.achroma-dark switch:checked {
+    background-color: #4D8DF6;
+}
+window.achroma-dark checkbutton check:checked {
+    background-color: #3B82F6;
+    border-color: #5294FF;
+    color: #FFFFFF;
+}
+window.achroma-dark checkbutton check:checked:hover {
     background-color: #4D8DF6;
 }
 window.achroma-dark progressbar > trough {
@@ -322,6 +338,14 @@ window.achroma-neutral button.suggested-action:hover {
 }
 window.achroma-neutral switch:checked {
     background-color: #CCCCCC;
+}
+window.achroma-neutral checkbutton check:checked {
+    background-color: #DADADA;
+    border-color: #EAEAEA;
+    color: #141414;
+}
+window.achroma-neutral checkbutton check:checked:hover {
+    background-color: #EAEAEA;
 }
 window.achroma-neutral progressbar > trough {
     background-color: #303030;
@@ -457,7 +481,8 @@ progressbar > trough > progress {
     color: #E6E6E6;
 }
 .achroma-stage-dark .dim-label {
-    color: #9E9EA4;
+    color: #B6B6BE;
+    opacity: 1.0;
 }
 .achroma-stage-dark button {
     background-color: #2B2B2E;
@@ -485,20 +510,23 @@ progressbar > trough > progress {
     border: 1px solid #343438;
     background-color: #141414;
 }
+.achroma-stage-dark label.achroma-swatch-pill-dark,
 .achroma-swatch-pill-dark {
-    background-color: rgba(15, 18, 24, 0.72);
+    background-color: rgba(15, 18, 24, 0.78);
     color: #F8FAFC;
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 4px 9px;
     font-size: 11.5px;
     font-weight: 600;
     font-feature-settings: "tnum";
 }
+.achroma-stage-dark label.achroma-swatch-pill-light,
 .achroma-swatch-pill-light {
-    background-color: rgba(255, 255, 255, 0.82);
-    color: #0F172A;
+    background-color: rgba(12, 12, 14, 0.72);
+    color: #F4F4F6;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 6px;
-    padding: 4px 8px;
+    padding: 4px 9px;
     font-size: 11.5px;
     font-weight: 600;
     font-feature-settings: "tnum";

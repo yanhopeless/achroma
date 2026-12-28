@@ -144,7 +144,7 @@ fn kpi_grid(items: &[(&str, String, Option<bool>)]) -> gtk::Grid {
         let lbl_t = gtk::Label::new(Some(title));
         lbl_t.set_halign(gtk::Align::Start);
         lbl_t.set_ellipsize(pango::EllipsizeMode::End);
-        lbl_t.set_max_width_chars(18);
+        lbl_t.set_max_width_chars(26);
         lbl_t.add_css_class("achroma-kpi-label");
         lbl_t.add_css_class("dim-label");
 
@@ -1938,7 +1938,7 @@ fn build_scanner_view(
             refresh,
             UiCommand::ScannerSelectCorner { index: Some(idx) },
         );
-        if snap.scanner_active_corner == Some(idx) {
+        if snap.scanner_active_corner.unwrap_or(0) == idx {
             btn.add_css_class("stage-active");
         }
         corner_btns.append(&btn);
