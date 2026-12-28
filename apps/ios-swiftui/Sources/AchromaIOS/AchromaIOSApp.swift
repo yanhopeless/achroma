@@ -16,6 +16,8 @@ struct AchromaIOSRootView: View {
     @ObservedObject var store: AchromaIOSStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var showInstrumentsSheet: Bool = false
+    @State private var showSettingsSheet: Bool = false
 
     private func studioTint(for s: UiSnapshotDTO) -> Color {
         if s.effective_neutral_gray {
@@ -53,6 +55,34 @@ struct AchromaIOSRootView: View {
                 iPhoneTabShell(s)
             }
         }
+        .sheet(isPresented: $showInstrumentsSheet) {
+            NavigationStack {
+                IOSInstrumentsView(store: store)
+                    .navigationTitle(s.t("nav-instruments"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(s.t("action-close")) { showInstrumentsSheet = false }
+                        }
+                    }
+            }
+            .tint(studioTint(for: s))
+            .preferredColorScheme(preferredScheme(for: s.theme_mode))
+        }
+        .sheet(isPresented: $showSettingsSheet) {
+            NavigationStack {
+                IOSSettingsView(store: store)
+                    .navigationTitle(s.t("nav-settings"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(s.t("action-close")) { showSettingsSheet = false }
+                        }
+                    }
+            }
+            .tint(studioTint(for: s))
+            .preferredColorScheme(preferredScheme(for: s.theme_mode))
+        }
         .tint(studioTint(for: s))
         .preferredColorScheme(s.wireless_receiver_active ? .dark : preferredScheme(for: s.theme_mode))
         .onAppear { syncSystemTheme() }
@@ -62,38 +92,32 @@ struct AchromaIOSRootView: View {
 
     @ViewBuilder
     private func iPhoneTabShell(_ s: UiSnapshotDTO) -> some View {
+        // iOS HIG: keep iPhone TabView strictly <= 5 top-level destinations (no legacy "More" overflow tab)
+        let primaryRoutes = Set(["spot", "display", "profiles", "scanner", "printer"])
         let routeBinding = Binding<String>(
-            get: { s.route },
+            get: { primaryRoutes.contains(s.route) ? s.route : "spot" },
             set: { r in store.send(["type": "navigate", "route": r]) }
         )
         TabView(selection: routeBinding) {
-            navTab(title: s.t("nav-spot"), s: s) { IOSSpotView(store: store) }
+            navTab(title: s.t("nav-spot"), s: s, compactTools: true) { IOSSpotView(store: store) }
                 .tabItem { Label(s.t("nav-spot"), systemImage: "eyedropper.halffull") }
                 .tag("spot")
 
-            navTab(title: s.t("nav-display"), s: s) { IOSDisplayView(store: store) }
+            navTab(title: s.t("nav-display"), s: s, compactTools: true) { IOSDisplayView(store: store) }
                 .tabItem { Label(s.t("nav-display"), systemImage: "display") }
                 .tag("display")
 
-            navTab(title: s.t("nav-profiles"), s: s) { IOSProfilesView(store: store) }
+            navTab(title: s.t("nav-profiles"), s: s, compactTools: true) { IOSProfilesView(store: store) }
                 .tabItem { Label(s.t("nav-profiles"), systemImage: "paintpalette") }
                 .tag("profiles")
 
-            navTab(title: s.t("nav-scanner"), s: s) { IOSScannerView(store: store) }
+            navTab(title: s.t("nav-scanner"), s: s, compactTools: true) { IOSScannerView(store: store) }
                 .tabItem { Label(s.t("nav-scanner"), systemImage: "scanner") }
                 .tag("scanner")
 
-            navTab(title: s.t("nav-printer"), s: s) { IOSPrinterView(store: store) }
+            navTab(title: s.t("nav-printer"), s: s, compactTools: true) { IOSPrinterView(store: store) }
                 .tabItem { Label(s.t("nav-printer"), systemImage: "printer") }
                 .tag("printer")
-
-            navTab(title: s.t("nav-instruments"), s: s) { IOSInstrumentsView(store: store) }
-                .tabItem { Label(s.t("nav-instruments"), systemImage: "antenna.radiowaves.left.and.right") }
-                .tag("instruments")
-
-            navTab(title: s.t("nav-settings"), s: s) { IOSSettingsView(store: store) }
-                .tabItem { Label(s.t("nav-settings"), systemImage: "gearshape") }
-                .tag("settings")
         }
     }
 
@@ -140,7 +164,12 @@ struct AchromaIOSRootView: View {
     }
 
     @ViewBuilder
-    private func navTab<Content: View>(title: String, s: UiSnapshotDTO, @ViewBuilder content: () -> Content) -> some View {
+    private func navTab<Content: View>(
+        title: String,
+        s: UiSnapshotDTO,
+        compactTools: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let notice = s.notice {
@@ -161,6 +190,23 @@ struct AchromaIOSRootView: View {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if compactTools {
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        Button {
+                            showInstrumentsSheet = true
+                        } label: {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                        }
+                        .accessibilityLabel(s.t("nav-instruments"))
+
+                        Button {
+                            showSettingsSheet = true
+                        } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .accessibilityLabel(s.t("nav-settings"))
+                    }
+                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
                         ForEach([
@@ -182,6 +228,8 @@ struct AchromaIOSRootView: View {
                     } label: {
                         Image(systemName: "circle.lefthalf.filled")
                     }
+                    .accessibilityLabel(s.t("theme-label"))
+
                     Button(s.t("locale-switch")) { store.send("toggle_locale") }
                         .font(.caption)
                 }

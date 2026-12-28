@@ -96,6 +96,14 @@ window.achroma-light button.suggested-action {
 window.achroma-light button.suggested-action:hover {
     background-color: #1D4ED8;
 }
+window.achroma-light button.suggested-action:disabled {
+    opacity: 0.48;
+}
+window.achroma-light .achroma-segbar button:focus-visible,
+window.achroma-light .achroma-sidebar-footer:focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+}
 window.achroma-light switch:checked {
     background-color: #2563EB;
 }
@@ -220,6 +228,14 @@ window.achroma-dark button.suggested-action {
 window.achroma-dark button.suggested-action:hover {
     background-color: #4D8DF6;
 }
+window.achroma-dark button.suggested-action:disabled {
+    opacity: 0.45;
+}
+window.achroma-dark .achroma-segbar button:focus-visible,
+window.achroma-dark .achroma-sidebar-footer:focus-visible {
+    outline: 2px solid #4D8DF6;
+    outline-offset: 2px;
+}
 window.achroma-dark switch:checked {
     background-color: #4D8DF6;
 }
@@ -343,6 +359,14 @@ window.achroma-neutral button.suggested-action {
 }
 window.achroma-neutral button.suggested-action:hover {
     background-color: #EAEAEA;
+}
+window.achroma-neutral button.suggested-action:disabled {
+    opacity: 0.42;
+}
+window.achroma-neutral .achroma-segbar button:focus-visible,
+window.achroma-neutral .achroma-sidebar-footer:focus-visible {
+    outline: 2px solid #DADADA;
+    outline-offset: 2px;
 }
 window.achroma-neutral switch:checked {
     background-color: #CCCCCC;

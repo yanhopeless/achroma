@@ -617,13 +617,15 @@ fn build_display_view(
     wiz_card.append(&prog_row);
 
     let wiz_btns = button_bar();
-    wiz_btns.append(&action_btn(
+    let start_wiz_btn = action_btn(
         s(snap, "display-wizard-start"),
         !snap.live_job_running,
         ctrl,
         refresh,
         UiCommand::StartAutoCalibration,
-    ));
+    );
+    start_wiz_btn.set_sensitive(!snap.live_job_running);
+    wiz_btns.append(&start_wiz_btn);
     if snap.auto_cal_stage == "osd_confirm" {
         wiz_btns.append(&action_btn(
             s(snap, "display-wizard-osd-done"),
@@ -1945,8 +1947,19 @@ fn build_scanner_view(
         let r = Rc::clone(refresh);
         let ds = Rc::clone(&drag_state);
         drag.connect_drag_end(move |_, _, _| {
-            *ds.borrow_mut() = None;
-            if !pan_mode {
+            let was_active = ds.borrow_mut().take().is_some();
+            if was_active && !pan_mode {
+                dispatch_deferred(&c, &r, UiCommand::ScannerEndDrag);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        let ds = Rc::clone(&drag_state);
+        drag.connect_cancel(move |_, _| {
+            let was_active = ds.borrow_mut().take().is_some();
+            if was_active && !pan_mode {
                 dispatch_deferred(&c, &r, UiCommand::ScannerEndDrag);
             }
         });
@@ -2591,13 +2604,15 @@ fn build_instruments_view(
     rt_card.append(&rt_hint);
 
     let rt_bar = button_bar();
-    rt_bar.append(&action_btn(
+    let dl_btn = action_btn(
         s(snap, "instruments-action-download"),
         !snap.argyll_ready,
         ctrl,
         refresh,
         UiCommand::DownloadOfficialArgyll,
-    ));
+    );
+    dl_btn.set_sensitive(!snap.installing_argyll);
+    rt_bar.append(&dl_btn);
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);

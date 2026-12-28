@@ -159,6 +159,20 @@ struct DisplayDetailView: View {
         }
     }
 
+    private func wizardStageLabel(_ s: UiSnapshotDTO) -> String {
+        switch s.auto_cal_stage {
+        case "dispcal": return s.t("wizard-stage-dispcal")
+        case "osd_confirm": return s.t("wizard-stage-osd-confirm")
+        case "dispread": return s.t("wizard-stage-dispread")
+        case "colprof": return s.t("wizard-stage-colprof")
+        case "profcheck": return s.t("wizard-stage-profcheck")
+        case "deploying": return s.t("wizard-stage-deploying")
+        case "completed": return s.t("wizard-stage-completed")
+        case "failed": return s.t("wizard-stage-failed")
+        default: return s.t("wizard-stage-idle")
+        }
+    }
+
     @ViewBuilder
     private func calibrateContent(_ s: UiSnapshotDTO) -> some View {
         // 1. Hero Bento Deck: 1-Click Auto Calibration Wizard + Live CIE Gamut ABOVE THE FOLD
@@ -200,7 +214,7 @@ struct DisplayDetailView: View {
                             Button(s.t("display-wizard-cancel"), role: .destructive) { store.send("cancel_auto_calibration") }
                         }
                         Spacer()
-                        Text("\(s.auto_cal_step_index) / 5 · \(s.auto_cal_stage)")
+                        Text("\(s.auto_cal_step_index) / 5 · \(wizardStageLabel(s))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -465,9 +479,9 @@ struct PrinterDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 12) {
                     KpiTile(label: s.t("printer-paper-size"), value: "\(s.printer_paper_size) · \(s.printer_pages)p")
-                    KpiTile(label: "Patches", value: "\(s.printer_total_patches) (\(s.printer_rows_per_page)×\(s.printer_cols_per_row))")
-                    KpiTile(label: "Active Row", value: "Row \(s.printer_active_row_label)")
-                    KpiTile(label: "Progress", value: "\(s.printer_completed_rows) / \(s.printer_rows_per_page)")
+                    KpiTile(label: s.t("kpi-patches"), value: "\(s.printer_total_patches) (\(s.printer_rows_per_page)×\(s.printer_cols_per_row))")
+                    KpiTile(label: s.t("kpi-space"), value: s.printer_color_space.uppercased())
+                    KpiTile(label: s.t("kpi-progress"), value: "\(s.printer_active_row_label) (\(s.printer_completed_rows)/\(s.printer_rows_per_page))")
                 }
 
                 GroupBox(s.t("printer-section-chart")) {
@@ -485,7 +499,7 @@ struct PrinterDetailView: View {
                         .onAppear { projectNameDraft = s.printer_project_name }
 
                         HStack(spacing: 14) {
-                            Picker("Color", selection: Binding(
+                            Picker(s.t("printer-color-space"), selection: Binding(
                                 get: { s.printer_color_space.lowercased() },
                                 set: { code in store.send(["type": "set_printer_color_space", "space": code]) }
                             )) {
@@ -505,7 +519,7 @@ struct PrinterDetailView: View {
                             }
                             .frame(width: 140)
 
-                            Picker("Instrument", selection: Binding(
+                            Picker(s.t("printer-instrument"), selection: Binding(
                                 get: { s.printer_instrument_code },
                                 set: { code in store.send(["type": "set_printer_instrument", "instrument": code]) }
                             )) {
@@ -517,7 +531,7 @@ struct PrinterDetailView: View {
                         }
 
                         HStack(spacing: 14) {
-                            Picker("Patches", selection: Binding(
+                            Picker(s.t("printer-patches"), selection: Binding(
                                 get: { Int(s.printer_total_patches) },
                                 set: { n in store.send(["type": "set_printer_patch_count", "count": n]) }
                             )) {
@@ -527,7 +541,7 @@ struct PrinterDetailView: View {
                             }
                             .frame(width: 140)
 
-                            Picker("Illuminant", selection: Binding(
+                            Picker(s.t("printer-illuminant"), selection: Binding(
                                 get: { s.printer_illuminant },
                                 set: { ill in store.send(["type": "set_printer_illuminant", "illuminant": ill]) }
                             )) {
@@ -735,7 +749,12 @@ struct ScannerDetailView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
                             ForEach(Array(["TL", "TR", "BR", "BL"].enumerated()), id: \.offset) { idx, lbl in
-                                Button(lbl) { store.send(["type": "scanner_select_corner", "index": idx]) }
+                                if (s.scanner_active_corner ?? 0) == idx {
+                                    Button(lbl) { store.send(["type": "scanner_select_corner", "index": idx]) }
+                                        .buttonStyle(.borderedProminent)
+                                } else {
+                                    Button(lbl) { store.send(["type": "scanner_select_corner", "index": idx]) }
+                                }
                             }
                         }
                         if let loupe = store.fetchLoupeImage(size: 148) {
@@ -969,9 +988,29 @@ struct ProfilesDetailView: View {
                                         store.send(["type": "import_compare_profile", "path": p])
                                     }
                                 }
-                                Button(s.t("profiles-action-compare-p3")) { store.send("set_compare_builtin_p3") }
-                                Button(s.t("profiles-action-compare-srgb")) { store.send("set_compare_builtin_srgb") }
-                                Button(s.t("profiles-action-clear-compare")) { store.send("clear_compare_profile") }
+                                Spacer()
+                                let cmpSel: String = {
+                                    guard let lbl = s.profile_compare_label else { return "none" }
+                                    if lbl.contains("sRGB") { return "srgb" }
+                                    if lbl.contains("P3") { return "p3" }
+                                    return "custom"
+                                }()
+                                Picker("", selection: Binding(
+                                    get: { cmpSel },
+                                    set: { next in
+                                        switch next {
+                                        case "srgb": store.send("set_compare_builtin_srgb")
+                                        case "p3": store.send("set_compare_builtin_p3")
+                                        default: store.send("clear_compare_profile")
+                                        }
+                                    }
+                                )) {
+                                    Text(s.t("profiles-action-clear-compare")).tag("none")
+                                    Text("sRGB").tag("srgb")
+                                    Text("Display P3").tag("p3")
+                                }
+                                .pickerStyle(.segmented)
+                                .frame(width: 240)
                             }
                         }
                         .padding(6)

@@ -354,7 +354,10 @@ public sealed partial class MainWindow : Window
                 FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
                 Padding = new Thickness(14, 6, 14, 6)
             };
-            btn.Click += (_, _) => onClick();
+            if (!active)
+            {
+                btn.Click += (_, _) => onClick();
+            }
             panel.Children.Add(btn);
         }
 
@@ -491,8 +494,10 @@ public sealed partial class MainWindow : Window
 
         // 1-Click Auto Closed-Loop Calibration Wizard
         var wizRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        wizRow.Children.Add(MakeButton(s.T("display-wizard-start"), !s.LiveJobRunning,
-            () => Dispatch(new { type = "start_auto_calibration" })));
+        var startWizBtn = MakeButton(s.T("display-wizard-start"), !s.LiveJobRunning,
+            () => Dispatch(new { type = "start_auto_calibration" }));
+        startWizBtn.IsEnabled = !s.LiveJobRunning;
+        wizRow.Children.Add(startWizBtn);
         if (s.AutoCalStage == "osd_confirm")
         {
             wizRow.Children.Add(MakeButton(s.T("display-wizard-osd-done"), true,
@@ -980,16 +985,26 @@ public sealed partial class MainWindow : Window
                 RefreshStageInPlace(false);
             }
         };
-        stage.PointerReleased += (_, e) =>
+        void EndActiveStageGesture()
         {
-            stage.ReleasePointerCapture(e.Pointer);
             _lastPanPoint = null;
             if (_draggingCorner.HasValue)
             {
                 _draggingCorner = null;
                 Dispatch(new { type = "scanner_end_drag" });
             }
+        }
+        stage.PointerReleased += (_, e) =>
+        {
+            stage.ReleasePointerCapture(e.Pointer);
+            EndActiveStageGesture();
         };
+        stage.PointerCanceled += (_, e) =>
+        {
+            stage.ReleasePointerCapture(e.Pointer);
+            EndActiveStageGesture();
+        };
+        stage.PointerCaptureLost += (_, _) => EndActiveStageGesture();
 
         var loupePanel = new StackPanel { Spacing = 8 };
         var cRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -997,7 +1012,7 @@ public sealed partial class MainWindow : Window
         for (var i = 0; i < 4; i++)
         {
             var idx = i;
-            cRow.Children.Add(MakeButton(names[i], s.ScannerActiveCorner == idx, () => Dispatch(new { type = "scanner_select_corner", index = idx })));
+            cRow.Children.Add(MakeButton(names[i], (s.ScannerActiveCorner ?? 0) == idx, () => Dispatch(new { type = "scanner_select_corner", index = idx })));
         }
         loupePanel.Children.Add(cRow);
         loupePanel.Children.Add(new TextBlock { Text = s.T("scanner-loupe-label"), FontSize = 12, Foreground = new SolidColorBrush(Colors.WhiteSmoke) });
@@ -1211,9 +1226,12 @@ public sealed partial class MainWindow : Window
             var p = await PickOpenFileAsync(".icc", ".icm");
             if (p is not null) Dispatch(new { type = "import_compare_profile", path = p });
         }));
-        btns.Children.Add(MakeButton(s.T("profiles-action-compare-p3"), false, () => Dispatch(new { type = "set_compare_builtin_p3" })));
-        btns.Children.Add(MakeButton(s.T("profiles-action-compare-srgb"), false, () => Dispatch(new { type = "set_compare_builtin_srgb" })));
-        btns.Children.Add(MakeButton(s.T("profiles-action-clear-compare"), false, () => Dispatch(new { type = "clear_compare_profile" })));
+        var cmpLbl = s.ProfileCompareLabel ?? "";
+        var hasCmp = !string.IsNullOrEmpty(cmpLbl);
+        btns.Children.Add(MakeSegmentedBar(s,
+            (s.T("profiles-action-clear-compare"), !hasCmp, () => Dispatch(new { type = "clear_compare_profile" })),
+            ("sRGB", hasCmp && cmpLbl.Contains("sRGB"), () => Dispatch(new { type = "set_compare_builtin_srgb" })),
+            ("Display P3", hasCmp && cmpLbl.Contains("P3"), () => Dispatch(new { type = "set_compare_builtin_p3" }))));
 
         ContentHost.Children.Add(MakeCard(s, s.T("profiles-section-inspector"),
             new TextBlock { Text = $"{s.ProfileSelectedLabel} · {s.ProfileClass}/{s.ProfileColorSpace} · {s.ProfileSizeBytes} B · VCGT {(s.ProfileHasVcgt ? "✓" : "—")} · MHC2 {(s.ProfileHasMhc2 ? "✓" : "—")}" },
@@ -1257,7 +1275,9 @@ public sealed partial class MainWindow : Window
     private void BuildInstrumentsPage(UiSnapshotDto s)
     {
         var rtBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        rtBtns.Children.Add(MakeButton(s.T("instruments-action-download"), !s.ArgyllReady, () => Dispatch(new { type = "download_official_argyll" })));
+        var dlArgyllBtn = MakeButton(s.T("instruments-action-download"), !s.ArgyllReady, () => Dispatch(new { type = "download_official_argyll" }));
+        dlArgyllBtn.IsEnabled = !s.InstallingArgyll;
+        rtBtns.Children.Add(dlArgyllBtn);
         rtBtns.Children.Add(MakeAsyncButton(s.T("instruments-action-import-archive"), false, async () =>
         {
             var p = await PickOpenFileAsync(".zip", ".tgz", ".gz");

@@ -6,12 +6,6 @@ struct IOSKpiChip: View {
     let label: String
     let value: String
 
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
@@ -29,12 +23,6 @@ struct IOSSpotView: View {
     private func swatchColor(_ rgb: [UInt8]) -> Color {
         guard rgb.count >= 3 else { return Color(white: 0.28) }
         return Color(.sRGB, red: Double(rgb[0]) / 255.0, green: Double(rgb[1]) / 255.0, blue: Double(rgb[2]) / 255.0, opacity: 1.0)
-    }
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
     }
 
     var body: some View {
@@ -117,11 +105,15 @@ struct IOSSpotView: View {
                             .buttonStyle(.borderedProminent)
                         Button(s.t("spot-action-set-ref")) { store.send("spot_set_reference") }
                             .buttonStyle(.bordered)
-                        Button(s.spot_ambient_mode ? s.t("spot-mode-ambient") : s.t("spot-mode-emissive")) {
-                            store.send("spot_toggle_ambient")
-                        }
-                        .buttonStyle(.bordered)
                     }
+                    Picker("", selection: Binding(
+                        get: { s.spot_ambient_mode },
+                        set: { next in if next != s.spot_ambient_mode { store.send("spot_toggle_ambient") } }
+                    )) {
+                        Text(s.t("spot-mode-emissive")).tag(false)
+                        Text(s.t("spot-mode-ambient")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
                     Toggle(s.t("spot-continuous"), isOn: Binding(
                         get: { s.spot_continuous_mode },
                         set: { _ in store.send("spot_toggle_continuous") }
@@ -141,12 +133,6 @@ struct IOSDisplayView: View {
     @State private var exportFilename: String = "achroma-report.html"
     @State private var exportType: UTType = .html
     @State private var showExporter: Bool = false
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
 
     var body: some View {
         let s = store.snapshot
@@ -281,8 +267,15 @@ struct IOSDisplayView: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                Button(s.cie_use_uv_1976 ? "u'v'" : "xy") { store.send("toggle_cie_mode") }
-                    .buttonStyle(.bordered)
+                Picker("", selection: Binding(
+                    get: { s.cie_use_uv_1976 },
+                    set: { next in if next != s.cie_use_uv_1976 { store.send("toggle_cie_mode") } }
+                )) {
+                    Text("xy").tag(false)
+                    Text("u'v'").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 96)
             }
         }
         .padding(14)
@@ -296,12 +289,6 @@ struct IOSProfilesView: View {
     @State private var showImporter: Bool = false
     @State private var lutDoc: AchromaExportDocument? = nil
     @State private var showLutExporter: Bool = false
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
 
     var body: some View {
         let s = store.snapshot
@@ -379,11 +366,27 @@ struct IOSProfilesView: View {
                             }
                             .buttonStyle(.bordered)
                         }
-                        HStack(spacing: 8) {
-                            Button("P3") { store.send("set_compare_builtin_p3") }.buttonStyle(.bordered)
-                            Button("sRGB") { store.send("set_compare_builtin_srgb") }.buttonStyle(.bordered)
-                            Button(s.t("profiles-action-clear-compare")) { store.send("clear_compare_profile") }.buttonStyle(.bordered)
+                        let cmpSel: String = {
+                            guard let lbl = s.profile_compare_label else { return "none" }
+                            if lbl.contains("sRGB") { return "srgb" }
+                            if lbl.contains("P3") { return "p3" }
+                            return "custom"
+                        }()
+                        Picker("", selection: Binding(
+                            get: { cmpSel },
+                            set: { next in
+                                switch next {
+                                case "srgb": store.send("set_compare_builtin_srgb")
+                                case "p3": store.send("set_compare_builtin_p3")
+                                default: store.send("clear_compare_profile")
+                                }
+                            }
+                        )) {
+                            Text(s.t("profiles-action-clear-compare")).tag("none")
+                            Text("sRGB").tag("srgb")
+                            Text("Display P3").tag("p3")
                         }
+                        .pickerStyle(.segmented)
                         IOSLiveChartView(store: store, kind: "profile_dual_cie", height: 210)
                         IOSLiveChartView(store: store, kind: "profile_trc", height: 174)
                     }
@@ -415,12 +418,6 @@ struct IOSScannerView: View {
     @State private var lastPan: CGPoint? = nil
     @State private var importType: String = "tiff"
     @State private var showImporter: Bool = false
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
 
     var body: some View {
         let s = store.snapshot
@@ -470,7 +467,7 @@ struct IOSScannerView: View {
                                 .frame(width: w, height: h)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .gesture(
+                        .highPriorityGesture(
                             DragGesture(minimumDistance: 0)
                                 .onChanged { val in
                                     let span = max(0.15, min(1.0, 1.0 / max(1.0, Double(s.scanner_zoom))))
@@ -506,7 +503,7 @@ struct IOSScannerView: View {
                         ForEach(Array(["TL", "TR", "BR", "BL"].enumerated()), id: \.offset) { idx, lbl in
                             Button(lbl) { store.send(["type": "scanner_select_corner", "index": idx]) }
                                 .buttonStyle(.bordered)
-                                .tint(s.scanner_active_corner == idx ? .accentColor : .gray)
+                                .tint((s.scanner_active_corner ?? 0) == idx ? .accentColor : .gray)
                         }
                         Spacer()
                         if let loupe = store.fetchLoupeImage(size: 120) {
@@ -550,12 +547,6 @@ struct IOSPrinterView: View {
     @State private var projDoc: AchromaExportDocument? = nil
     @State private var showExportProj: Bool = false
 
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
-
     var body: some View {
         let s = store.snapshot
         ScrollView {
@@ -577,7 +568,8 @@ struct IOSPrinterView: View {
                                 DragGesture(minimumDistance: 0)
                                     .onEnded { val in
                                         let rows = max(Int(s.printer_rows_per_page), 1)
-                                        let frac = min(max(val.location.y / h, 0), 0.999)
+                                        let pad: CGFloat = 10.0
+                                        let frac = min(max((val.location.y - pad) / max(h - pad * 2.0, 1.0), 0), 0.999)
                                         let rowIdx = Int(frac * CGFloat(rows))
                                         store.send(["type": "printer_select_row_for_rescan", "row": rowIdx])
                                     }
@@ -629,12 +621,6 @@ struct IOSPrinterView: View {
 struct IOSInstrumentsView: View {
     @ObservedObject var store: AchromaIOSStore
     @State private var receiverUrl: String = ""
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
 
     var body: some View {
         let s = store.snapshot
@@ -693,12 +679,6 @@ struct IOSInstrumentsView: View {
 
 struct IOSSettingsView: View {
     @ObservedObject var store: AchromaIOSStore
-
-    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
-        guard let rgb, rgb.count >= 3 else { return .white }
-        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
-        return lum > 140.0 ? Color(white: 0.1) : .white
-    }
 
     var body: some View {
         let s = store.snapshot

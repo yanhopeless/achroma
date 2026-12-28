@@ -1,7 +1,7 @@
 # Achroma English UI copy (concise, instrument-grade)
 
 app-name = Achroma
-app-version = Achroma v1.3.0 · Apache-2.0
+app-version = Achroma v1.3.1 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
@@ -307,7 +307,7 @@ settings-vcgt-guard = VCGT Guard (Reapply LUT after wake or fullscreen apps)
 settings-argyll-path = ArgyllCMS bin Directory
 settings-jobs-path = Session Jobs Directory
 settings-dweb-port = Wayland Bridge Port
-settings-about-body = Achroma v1.3.0 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
+settings-about-body = Achroma v1.3.1 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active

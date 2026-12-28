@@ -1,7 +1,7 @@
 # Achroma 中文界面文案（克制、精准、专业工具风格）
 
 app-name = Achroma
-app-version = Achroma v1.3.0 · Apache-2.0
+app-version = Achroma v1.3.1 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
@@ -307,7 +307,7 @@ settings-vcgt-guard = VCGT 守护（防休眠或全屏应用重置 LUT）
 settings-argyll-path = ArgyllCMS bin 目录
 settings-jobs-path = 校准工作目录
 settings-dweb-port = Wayland 桥接端口
-settings-about-body = Achroma v1.3.0（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
+settings-about-body = Achroma v1.3.1（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：运行中

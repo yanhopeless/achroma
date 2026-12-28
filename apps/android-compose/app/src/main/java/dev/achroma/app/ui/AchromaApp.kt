@@ -193,13 +193,13 @@ fun AchromaApp(
                         NavigationRailItem(
                             selected = route == "instruments",
                             onClick = { sendObj(JSONObject().put("type", "navigate").put("route", "instruments")) },
-                            icon = { Icon(Icons.Outlined.Usb, contentDescription = null) },
+                            icon = { Icon(Icons.Outlined.Usb, contentDescription = snap.str("nav-instruments", "Instruments")) },
                             label = { Text(snap.str("nav-instruments", "Instruments"), maxLines = 1) }
                         )
                         NavigationRailItem(
                             selected = route == "settings",
                             onClick = { sendObj(JSONObject().put("type", "navigate").put("route", "settings")) },
-                            icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = snap.str("nav-settings", "Settings")) },
                             label = { Text(snap.str("nav-settings", "Settings"), maxLines = 1) }
                         )
                     }
@@ -208,6 +208,7 @@ fun AchromaApp(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -266,6 +267,7 @@ private fun FullscreenPatchReceiverOverlay(snap: JSONObject, onExit: () -> Unit)
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(24.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -395,7 +397,7 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
                 MetricColumn(snap.str("spot-de", "ΔE2000"), de)
             }
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("spot_spd", 640f, 190f) },
+                drawListJson = remember(snap.optLong("snapshot_version")) { session.chartJson("spot_spd", 640f, 190f) },
                 modifier = Modifier.fillMaxWidth().height(190.dp)
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -405,14 +407,17 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
                 FilledTonalButton(onClick = { send("spot_set_reference") }) {
                     Text(snap.str("spot-action-set-ref", "Set Ref"))
                 }
-                OutlinedButton(onClick = { send("spot_toggle_ambient") }) {
-                    Text(
-                        if (snap.optBoolean("spot_ambient_mode"))
-                            snap.str("spot-mode-ambient", "Ambient")
-                        else
-                            snap.str("spot-mode-emissive", "Emissive")
-                    )
-                }
+                val isAmb = snap.optBoolean("spot_ambient_mode")
+                FilterChip(
+                    selected = !isAmb,
+                    onClick = { if (isAmb) send("spot_toggle_ambient") },
+                    label = { Text(snap.str("spot-mode-emissive", "Display")) }
+                )
+                FilterChip(
+                    selected = isAmb,
+                    onClick = { if (!isAmb) send("spot_toggle_ambient") },
+                    label = { Text(snap.str("spot-mode-ambient", "Ambient")) }
+                )
                 FilterChip(
                     selected = snap.optBoolean("spot_continuous_mode", false),
                     onClick = { send("spot_toggle_continuous") },
@@ -480,7 +485,7 @@ private fun DisplayScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 DrawListCanvas(
-                    drawListJson = remember(snap) { session.chartJson("display_uniformity", 560f, 300f) },
+                    drawListJson = remember(snap.optLong("snapshot_version")) { session.chartJson("display_uniformity", 560f, 300f) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(270.dp)
@@ -539,7 +544,11 @@ private fun DisplayScreen(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("low" to "-ql", "medium" to "-qm", "high" to "-qh").forEach { (q, lbl) ->
+                listOf(
+                    "low" to snap.str("display-quality-low", "Fast"),
+                    "medium" to snap.str("display-quality-medium", "Standard"),
+                    "high" to snap.str("display-quality-high", "High")
+                ).forEach { (q, lbl) ->
                     FilterChip(
                         selected = snap.optString("display_quality") == q,
                         onClick = { sendObj(JSONObject().put("type", "set_display_quality").put("quality", q)) },
@@ -547,18 +556,18 @@ private fun DisplayScreen(
                     )
                 }
                 OutlinedButton(onClick = { send("generate_ccmx_wizard") }) {
-                    Text("CCMX 3×3")
+                    Text(snap.str("display-ccmx-wizard", "Build CCMX"))
                 }
             }
-            Text(snap.optString("dispcal_cli"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
         }
     }
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val snapVer = snap.optLong("snapshot_version")
             Text(
                 String.format(
-                    "CIE · %.1f%% sRGB · %.1f%% P3 · ΔE %.2f",
+                    "CIE · %.0f%% / %.0f%% · ΔE %.2f",
                     snap.optDouble("srgb_coverage_pct"),
                     snap.optDouble("p3_coverage_pct"),
                     snap.optDouble("verify_mean_de")
@@ -566,15 +575,15 @@ private fun DisplayScreen(
                 style = MaterialTheme.typography.titleMedium
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("display_cie", 600f, 220f) },
+                drawListJson = remember(snapVer) { session.chartJson("display_cie", 600f, 220f) },
                 modifier = Modifier.fillMaxWidth().height(210.dp)
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("delta_e_heatmap", 600f, 108f) },
+                drawListJson = remember(snapVer) { session.chartJson("delta_e_heatmap", 600f, 108f) },
                 modifier = Modifier.fillMaxWidth().height(104.dp)
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("history_trend", 600f, 130f) },
+                drawListJson = remember(snapVer) { session.chartJson("history_trend", 600f, 130f) },
                 modifier = Modifier.fillMaxWidth().height(126.dp)
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -583,9 +592,17 @@ private fun DisplayScreen(
                 }
                 OutlinedButton(onClick = onExportHtml) { Text("HTML") }
                 OutlinedButton(onClick = onExportCsv) { Text("CSV") }
-                OutlinedButton(onClick = { send("toggle_cie_mode") }) {
-                    Text(if (snap.optBoolean("cie_use_uv_1976")) "u'v'" else "xy")
-                }
+                val isUv = snap.optBoolean("cie_use_uv_1976")
+                FilterChip(
+                    selected = !isUv,
+                    onClick = { if (isUv) send("toggle_cie_mode") },
+                    label = { Text("xy") }
+                )
+                FilterChip(
+                    selected = isUv,
+                    onClick = { if (!isUv) send("toggle_cie_mode") },
+                    label = { Text("u'v'") }
+                )
             }
         }
     }
@@ -613,14 +630,16 @@ private fun PrinterScreen(
             )
             Text(snap.str("printer-rescan-row-hint", "Tap any row to rescan"), style = MaterialTheme.typography.labelSmall)
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("printer_strips", 640f, 210f) },
+                drawListJson = remember(snap.optLong("snapshot_version")) { session.chartJson("printer_strips", 640f, 210f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(210.dp)
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val rows = latestSnap.optInt("printer_rows_per_page", 1).coerceAtLeast(1)
-                            val frac = ((offset.y / size.height).coerceIn(0f, 0.999f))
+                            val padPx = 10.dp.toPx()
+                            val usableH = (size.height - padPx * 2f).coerceAtLeast(1f)
+                            val frac = ((offset.y - padPx) / usableH).coerceIn(0f, 0.999f)
                             val rowIdx = (frac * rows).toInt()
                             latestSendObj(JSONObject().put("type", "printer_select_row_for_rescan").put("row", rowIdx))
                         }
@@ -803,16 +822,22 @@ private fun ScannerScreen(
                         }
                 ) {
                     bgBitmap?.let {
-                        Image(bitmap = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                        Image(
+                            bitmap = it,
+                            contentDescription = snap.str("scanner-section-canvas", "16-bit target"),
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.FillBounds
+                        )
                     }
                     DrawListCanvas(drawListJson = overlayJson, modifier = Modifier.fillMaxSize())
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val activeIdx = if (snap.isNull("scanner_active_corner")) 0 else snap.optInt("scanner_active_corner", 0)
                 listOf("TL", "TR", "BR", "BL").forEachIndexed { idx, lbl ->
                     FilterChip(
-                        selected = !snap.isNull("scanner_active_corner") && snap.optInt("scanner_active_corner") == idx,
+                        selected = activeIdx == idx,
                         onClick = { sendObj(JSONObject().put("type", "scanner_select_corner").put("index", idx)) },
                         label = { Text(lbl) }
                     )
@@ -820,7 +845,11 @@ private fun ScannerScreen(
                 loupeBitmap?.let {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(snap.str("scanner-loupe-label", "2.5x Loupe"), style = MaterialTheme.typography.labelSmall)
-                        Image(bitmap = it, contentDescription = null, modifier = Modifier.size(84.dp).clip(RoundedCornerShape(8.dp)))
+                        Image(
+                            bitmap = it,
+                            contentDescription = snap.str("scanner-loupe-label", "2.5x Loupe"),
+                            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(8.dp))
+                        )
                     }
                 }
             }
@@ -898,19 +927,34 @@ private fun ProfilesScreen(
                 "${snap.optString("profile_selected_label")} · ${snap.optString("profile_class")}/${snap.optString("profile_color_space")} · ${snap.optInt("profile_size_bytes")} B",
                 style = MaterialTheme.typography.bodySmall
             )
+            val cmpLbl = snap.optString("profile_compare_label", "")
+            val hasCmp = !snap.isNull("profile_compare_label") && cmpLbl.isNotEmpty()
+            val snapVer = snap.optLong("snapshot_version")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = onPickProfile) { Text(snap.str("profiles-action-import", "Import ICC")) }
-                OutlinedButton(onClick = onPickCompareProfile) { Text(snap.str("profiles-action-import-compare", "2nd ICC")) }
-                FilledTonalButton(onClick = { send("set_compare_builtin_p3") }) { Text("P3") }
-                FilledTonalButton(onClick = { send("set_compare_builtin_srgb") }) { Text("sRGB") }
-                OutlinedButton(onClick = { send("clear_compare_profile") }) { Text(snap.str("profiles-action-clear-compare", "Clear")) }
+                OutlinedButton(onClick = onPickCompareProfile) { Text(snap.str("profiles-action-import-compare", "Import Compare")) }
+                FilterChip(
+                    selected = !hasCmp,
+                    onClick = { if (hasCmp) send("clear_compare_profile") },
+                    label = { Text(snap.str("profiles-action-clear-compare", "None")) }
+                )
+                FilterChip(
+                    selected = hasCmp && cmpLbl.contains("sRGB"),
+                    onClick = { send("set_compare_builtin_srgb") },
+                    label = { Text("sRGB") }
+                )
+                FilterChip(
+                    selected = hasCmp && cmpLbl.contains("P3"),
+                    onClick = { send("set_compare_builtin_p3") },
+                    label = { Text("Display P3") }
+                )
             }
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("profile_dual_cie", 600f, 220f) },
+                drawListJson = remember(snapVer) { session.chartJson("profile_dual_cie", 600f, 220f) },
                 modifier = Modifier.fillMaxWidth().height(210.dp)
             )
             DrawListCanvas(
-                drawListJson = remember(snap) { session.chartJson("profile_trc", 600f, 180f) },
+                drawListJson = remember(snapVer) { session.chartJson("profile_trc", 600f, 180f) },
                 modifier = Modifier.fillMaxWidth().height(170.dp)
             )
         }
