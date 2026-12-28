@@ -497,6 +497,9 @@ progressbar > trough > progress {
     color: #FFFFFF;
     border-color: #3B82F6;
 }
+.achroma-stage-dark button.suggested-action label {
+    color: #FFFFFF;
+}
 .achroma-stage-dark button.suggested-action:hover {
     background-color: #1D4ED8;
 }
@@ -504,6 +507,22 @@ progressbar > trough > progress {
     background-color: #2563EB;
     color: #FFFFFF;
     border-color: transparent;
+}
+.achroma-stage-dark button.stage-active label {
+    color: #FFFFFF;
+}
+window.achroma-neutral .achroma-stage-dark button.suggested-action,
+window.achroma-neutral .achroma-stage-dark button.stage-active {
+    background-color: #DADADA;
+    color: #141414;
+    border-color: #EAEAEA;
+}
+window.achroma-neutral .achroma-stage-dark button.suggested-action label,
+window.achroma-neutral .achroma-stage-dark button.stage-active label {
+    color: #141414;
+}
+window.achroma-neutral .achroma-stage-dark button.suggested-action:hover {
+    background-color: #EAEAEA;
 }
 .achroma-swatch-frame {
     border-radius: 10px;

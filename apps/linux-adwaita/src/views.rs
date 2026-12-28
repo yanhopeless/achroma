@@ -142,16 +142,18 @@ fn kpi_grid(items: &[(&str, String, Option<bool>)]) -> gtk::Grid {
         card.set_hexpand(true);
 
         let lbl_t = gtk::Label::new(Some(title));
-        lbl_t.set_halign(gtk::Align::Start);
+        lbl_t.set_xalign(0.0);
+        lbl_t.set_hexpand(true);
         lbl_t.set_ellipsize(pango::EllipsizeMode::End);
-        lbl_t.set_max_width_chars(26);
+        lbl_t.set_width_chars(1);
         lbl_t.add_css_class("achroma-kpi-label");
         lbl_t.add_css_class("dim-label");
 
         let lbl_v = gtk::Label::new(Some(value));
-        lbl_v.set_halign(gtk::Align::Start);
+        lbl_v.set_xalign(0.0);
+        lbl_v.set_hexpand(true);
         lbl_v.set_ellipsize(pango::EllipsizeMode::End);
-        lbl_v.set_max_width_chars(20);
+        lbl_v.set_width_chars(1);
         lbl_v.set_tooltip_text(Some(value));
         lbl_v.add_css_class("achroma-kpi-value");
         if let Some(passed) = status {
