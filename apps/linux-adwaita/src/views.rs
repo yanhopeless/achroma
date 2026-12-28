@@ -718,7 +718,7 @@ fn build_display_view(
             "CIE 1931 xy"
         },
         Some(&format!(
-            "sRGB {:.1}% · P3 {:.1}% · Adobe {:.1}%",
+            "sRGB {:.0}% · P3 {:.0}% · Adobe {:.0}%",
             snap.srgb_coverage_pct, snap.p3_coverage_pct, snap.adobe_rgb_coverage_pct
         )),
         Some(&cie_switch),
@@ -2157,7 +2157,7 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
         &metric_tile(
             "CIE XYZ · Lux",
             &format!(
-                "{:.1}, {:.1}, {:.1} · {:.0} lx",
+                "{:.0}, {:.0}, {:.0} · {:.0} lx",
                 snap.spot_xyz[0], snap.spot_xyz[1], snap.spot_xyz[2], snap.spot_lux
             ),
         ),
@@ -2562,11 +2562,11 @@ fn build_instruments_view(
 
     let rt_badge = pill_badge(
         if snap.argyll_ready {
-            "Ready"
+            s(snap, "sidebar-argyll-ready")
         } else if snap.installing_argyll {
             "…"
         } else {
-            "Missing"
+            s(snap, "sidebar-argyll-missing")
         },
         Some(if snap.argyll_ready {
             "status-pass"
