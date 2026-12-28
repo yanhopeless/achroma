@@ -1,6 +1,7 @@
 //! True native Linux GNOME HIG / Libadwaita 1.5 + native Wayland desktop application.
 //! Supports 4 explicit appearance modes (`System | Light | Dark | NeutralGray`) without
-//! ever flipping the window theme unexpectedly when switching tabs.
+//! ever flipping the window theme unexpectedly when switching tabs, and preserves live
+//! sidebar / dropdown / popover widgets cleanly across state updates.
 
 mod canvas;
 mod views;
@@ -23,18 +24,93 @@ window.achroma-neutral headerbar {
     color: #E2E2E2;
 }
 window.achroma-neutral .boxed-list,
-window.achroma-neutral list.boxed-list > row {
+window.achroma-neutral list.boxed-list > row,
+window.achroma-neutral .achroma-card,
+window.achroma-neutral .achroma-kpi {
     background-color: #262626;
     color: #E2E2E2;
+    border-color: #363636;
 }
-.kpi-card {
+.achroma-card {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border-radius: 12px;
+    padding: 14px 16px;
+    border: 1px solid alpha(@window_fg_color, 0.08);
+}
+.achroma-kpi {
+    background-color: @card_bg_color;
+    color: @card_fg_color;
+    border-radius: 10px;
     padding: 10px 14px;
-    border-radius: 10px;
+    border: 1px solid alpha(@window_fg_color, 0.08);
 }
-.neutral-stage {
-    background-color: #202020;
+.achroma-kpi-value {
+    font-size: 15px;
+    font-weight: 700;
+    font-feature-settings: "tnum";
+}
+.achroma-segbar {
+    background-color: alpha(@window_fg_color, 0.06);
     border-radius: 10px;
-    padding: 10px;
+    padding: 3px;
+}
+.achroma-segbar button {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 7px;
+    padding: 6px 14px;
+    font-weight: 500;
+    min-height: 28px;
+}
+.achroma-segbar button.seg-active {
+    background-color: @card_bg_color;
+    color: @window_fg_color;
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.achroma-stage-dark {
+    background-color: #1E1E1E;
+    color: #EAEAEA;
+    border-radius: 12px;
+    padding: 14px 16px;
+    border: 1px solid #323232;
+}
+.achroma-stage-dark label {
+    color: #E2E2E2;
+}
+.achroma-stage-dark .dim-label {
+    color: #A4A4A8;
+}
+.achroma-stage-dark button {
+    background-color: #2E2E32;
+    color: #F0F0F2;
+    border: 1px solid #44444A;
+}
+.achroma-stage-dark button:hover {
+    background-color: #3A3A40;
+}
+.achroma-stage-dark button.stage-active {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+    border-color: transparent;
+}
+.achroma-mono {
+    font-family: monospace;
+    font-size: 11px;
+    opacity: 0.78;
+}
+.achroma-chart {
+    border-radius: 8px;
+}
+.status-pass {
+    color: #2B8A4E;
+    font-weight: 600;
+}
+.status-fail {
+    color: #D14343;
+    font-weight: 600;
 }
 "#;
 
@@ -70,14 +146,16 @@ fn build_ui(app: &adw::Application) {
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title("Achroma")
-        .default_width(1240)
-        .default_height(820)
+        .default_width(1160)
+        .default_height(780)
+        .width_request(920)
+        .height_request(640)
         .build();
 
     let toast_overlay = adw::ToastOverlay::new();
     let split = adw::NavigationSplitView::new();
-    split.set_min_sidebar_width(220.0);
-    split.set_max_sidebar_width(272.0);
+    split.set_min_sidebar_width(208.0);
+    split.set_max_sidebar_width(248.0);
 
     // Sidebar HeaderBar + primary menu
     let sidebar_header = adw::HeaderBar::new();
@@ -111,6 +189,25 @@ fn build_ui(app: &adw::Application) {
         ),
     ];
 
+    // Build persistent sidebar rows ONCE (never destroyed on clicks!)
+    let mut nav_labels: Vec<gtk::Label> = Vec::with_capacity(routes.len());
+    for (route_id, _ftl_key, icon_name) in routes {
+        let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        hbox.set_margin_top(7);
+        hbox.set_margin_bottom(7);
+        hbox.set_margin_start(8);
+        hbox.set_margin_end(8);
+        hbox.append(&gtk::Image::from_icon_name(icon_name));
+        let lbl = gtk::Label::new(Some(route_id));
+        lbl.set_halign(gtk::Align::Start);
+        hbox.append(&lbl);
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&hbox));
+        row.set_widget_name(route_id);
+        nav_list.append(&row);
+        nav_labels.push(lbl);
+    }
+
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_top_bar(&sidebar_header);
     sidebar_view.set_content(Some(&nav_list));
@@ -119,7 +216,7 @@ fn build_ui(app: &adw::Application) {
         .child(&sidebar_view)
         .build();
 
-    // Content HeaderBar with explicit 4-mode Appearance dropdown (System/Light/Dark/NeutralGray)
+    // Content HeaderBar with persistent 4-mode Appearance dropdown
     let content_header = adw::HeaderBar::new();
     let prefs_btn = gtk::Button::from_icon_name("preferences-system-symbolic");
     let locale_btn = gtk::Button::with_label("中文 / EN");
@@ -153,7 +250,9 @@ fn build_ui(app: &adw::Application) {
     toast_overlay.set_child(Some(&split));
     win.set_content(Some(&toast_overlay));
 
-    let last_route: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let last_page_key: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let last_locale: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let updating_nav: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let updating_theme_ui: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let refresh_slot: Rc<RefCell<Option<views::RefreshFn>>> = Rc::new(RefCell::new(None));
 
@@ -166,7 +265,9 @@ fn build_ui(app: &adw::Application) {
     let theme_dd_c = theme_dropdown.clone();
     let locale_btn_c = locale_btn.clone();
     let prefs_btn_c = prefs_btn.clone();
-    let last_route_c = Rc::clone(&last_route);
+    let last_page_c = Rc::clone(&last_page_key);
+    let last_loc_c = Rc::clone(&last_locale);
+    let updating_nav_c = Rc::clone(&updating_nav);
     let updating_theme_c = Rc::clone(&updating_theme_ui);
     let refresh_slot_c = Rc::clone(&refresh_slot);
 
@@ -194,52 +295,54 @@ fn build_ui(app: &adw::Application) {
             }
         }
 
-        // Sync localized theme dropdown model & selection without triggering callback recursion
-        *updating_theme_c.borrow_mut() = true;
-        let theme_model = gtk::StringList::new(&[
-            s(&snap, "theme-system"),
-            s(&snap, "theme-light"),
-            s(&snap, "theme-dark"),
-            s(&snap, "theme-neutral-gray"),
-        ]);
-        theme_dd_c.set_model(Some(&theme_model));
+        // Update theme dropdown strings ONLY when locale actually changes (never kills active popover!)
+        let locale_changed = *last_loc_c.borrow() != snap.locale;
+        if locale_changed {
+            *last_loc_c.borrow_mut() = snap.locale.clone();
+            *updating_theme_c.borrow_mut() = true;
+            let theme_model = gtk::StringList::new(&[
+                s(&snap, "theme-system"),
+                s(&snap, "theme-light"),
+                s(&snap, "theme-dark"),
+                s(&snap, "theme-neutral-gray"),
+            ]);
+            theme_dd_c.set_model(Some(&theme_model));
+            *updating_theme_c.borrow_mut() = false;
+
+            for (idx, (_, ftl_key, _)) in routes.iter().enumerate() {
+                if let Some(lbl) = nav_labels.get(idx) {
+                    lbl.set_label(s(&snap, ftl_key));
+                }
+            }
+            locale_btn_c.set_label(s(&snap, "locale-switch"));
+            prefs_btn_c.set_tooltip_text(Some(s(&snap, "settings-title")));
+        }
+
         let theme_idx = match snap.theme_mode.as_str() {
             "light" => 1,
             "dark" => 2,
             "neutral_gray" => 3,
             _ => 0,
         };
-        theme_dd_c.set_selected(theme_idx);
-        *updating_theme_c.borrow_mut() = false;
-
-        locale_btn_c.set_label(s(&snap, "locale-switch"));
-        prefs_btn_c.set_tooltip_text(Some(s(&snap, "settings-title")));
-
-        while let Some(child) = nav_list_c.first_child() {
-            nav_list_c.remove(&child);
+        if theme_dd_c.selected() != theme_idx {
+            *updating_theme_c.borrow_mut() = true;
+            theme_dd_c.set_selected(theme_idx);
+            *updating_theme_c.borrow_mut() = false;
         }
+
+        // Sync active sidebar row without destroying rows
+        *updating_nav_c.borrow_mut() = true;
         let mut active_idx: i32 = 0;
-        for (i, (route_id, ftl_key, icon_name)) in routes.iter().enumerate() {
-            let label = s(&snap, ftl_key);
-            let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            hbox.set_margin_top(6);
-            hbox.set_margin_bottom(6);
-            hbox.set_margin_start(6);
-            hbox.set_margin_end(6);
-            hbox.append(&gtk::Image::from_icon_name(icon_name));
-            hbox.append(&gtk::Label::new(Some(label)));
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&hbox));
-            row.set_widget_name(route_id);
-            nav_list_c.append(&row);
+        for (i, (route_id, ftl_key, _)) in routes.iter().enumerate() {
             if snap.route == *route_id {
                 active_idx = i as i32;
-                content_page_c.set_title(label);
+                content_page_c.set_title(s(&snap, ftl_key));
             }
         }
         if let Some(row) = nav_list_c.row_at_index(active_idx) {
             nav_list_c.select_row(Some(&row));
         }
+        *updating_nav_c.borrow_mut() = false;
 
         if let Some(notice) = &snap.notice {
             banner_c.set_title(notice);
@@ -249,9 +352,13 @@ fn build_ui(app: &adw::Application) {
             banner_c.set_revealed(false);
         }
 
-        let route_changed = *last_route_c.borrow() != snap.route;
-        let saved_v = if route_changed {
-            *last_route_c.borrow_mut() = snap.route.clone();
+        let page_key = format!(
+            "{}:{}:{}",
+            snap.route, snap.display_subtab, snap.profiles_subtab
+        );
+        let page_changed = *last_page_c.borrow() != page_key;
+        let target_v = if page_changed {
+            *last_page_c.borrow_mut() = page_key;
             0.0
         } else {
             content_scroll_c.vadjustment().value()
@@ -260,12 +367,10 @@ fn build_ui(app: &adw::Application) {
         if let Some(rf) = refresh_slot_c.borrow().as_ref() {
             let clamp = build_active_page_content(&win_c, &ctrl_c, rf, &snap);
             content_scroll_c.set_child(Some(&clamp));
-            if saved_v > 0.0 {
-                let sc = content_scroll_c.clone();
-                glib::idle_add_local_once(move || {
-                    sc.vadjustment().set_value(saved_v);
-                });
-            }
+            let sc = content_scroll_c.clone();
+            glib::idle_add_local_once(move || {
+                sc.vadjustment().set_value(target_v);
+            });
         }
     });
 
@@ -281,12 +386,13 @@ fn build_ui(app: &adw::Application) {
                 c.borrow_mut().dispatch(UiCommand::SetSystemDarkMode {
                     dark: mgr.is_dark(),
                 });
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
 
-    // Appearance dropdown handler
+    // Appearance dropdown handler (deferred refresh so GTK finishes closing popover cleanly)
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
@@ -305,7 +411,8 @@ fn build_ui(app: &adw::Application) {
                 c.borrow_mut().dispatch(UiCommand::SetThemeMode {
                     mode: mode.to_owned(),
                 });
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -315,18 +422,27 @@ fn build_ui(app: &adw::Application) {
         let rf = Rc::clone(&refresh_fn);
         banner.connect_button_clicked(move |_| {
             c.borrow_mut().dispatch(UiCommand::ClearNotice);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
 
+    // Immediate single-click sidebar selection (persistent rows, zero rebuild)
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
-        nav_list.connect_row_activated(move |_, row| {
-            let route = row.widget_name().to_string();
-            if c.borrow().route_slug() != route {
-                c.borrow_mut().dispatch(UiCommand::Navigate { route });
-                rf();
+        let guard = Rc::clone(&updating_nav);
+        nav_list.connect_row_selected(move |_, opt_row| {
+            if *guard.borrow() {
+                return;
+            }
+            if let Some(row) = opt_row {
+                let route = row.widget_name().to_string();
+                if c.borrow().route_slug() != route {
+                    c.borrow_mut().dispatch(UiCommand::Navigate { route });
+                    let rf2 = Rc::clone(&rf);
+                    glib::idle_add_local_once(move || rf2());
+                }
             }
         });
     }
@@ -336,7 +452,8 @@ fn build_ui(app: &adw::Application) {
         let rf = Rc::clone(&refresh_fn);
         locale_btn.connect_clicked(move |_| {
             c.borrow_mut().dispatch(UiCommand::ToggleLocale);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     {
@@ -377,7 +494,8 @@ fn build_ui(app: &adw::Application) {
         let rf = Rc::clone(&refresh_fn);
         act_loc.connect_activate(move |_, _| {
             c.borrow_mut().dispatch(UiCommand::ToggleLocale);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
         win.add_action(&act_loc);
     }
@@ -389,7 +507,8 @@ fn build_ui(app: &adw::Application) {
         act_rescan.connect_activate(move |_, _| {
             let snap = c.borrow_mut().dispatch(UiCommand::RescanEnvironment);
             toast_o.add_toast(adw::Toast::new(s(&snap, "action-rescan")));
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
         win.add_action(&act_rescan);
         app.set_accels_for_action("win.rescan", &["<Primary>r"]);
@@ -470,7 +589,8 @@ pub fn show_preferences_dialog(
                 c.borrow_mut().dispatch(UiCommand::SetThemeMode {
                     mode: mode.to_owned(),
                 });
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -492,7 +612,8 @@ pub fn show_preferences_dialog(
             let live = c.borrow().state().oled_panel_guard;
             if sw.is_active() != live {
                 c.borrow_mut().dispatch(UiCommand::ToggleOledGuard);
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -509,7 +630,8 @@ pub fn show_preferences_dialog(
             let live = c.borrow().state().vcgt_tray_guard_active;
             if sw.is_active() != live {
                 c.borrow_mut().dispatch(UiCommand::ToggleVcgtGuard);
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -526,7 +648,8 @@ pub fn show_preferences_dialog(
         let rf = Rc::clone(refresh);
         loc_btn.connect_clicked(move |_| {
             c.borrow_mut().dispatch(UiCommand::ToggleLocale);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     locale_row.add_suffix(&loc_btn);
@@ -558,7 +681,8 @@ pub fn show_preferences_dialog(
             c.borrow_mut().dispatch(UiCommand::SetCustomArgyllDir {
                 path: (!txt.trim().is_empty()).then_some(txt),
             });
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     paths_group.add(&argyll_entry);
@@ -576,7 +700,8 @@ pub fn show_preferences_dialog(
             c.borrow_mut().dispatch(UiCommand::SetCustomJobsDir {
                 path: (!txt.trim().is_empty()).then_some(txt),
             });
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     paths_group.add(&jobs_entry);
@@ -593,7 +718,8 @@ pub fn show_preferences_dialog(
             let live = c.borrow().state().display_args.web_port.is_some();
             if sw.is_active() != live {
                 c.borrow_mut().dispatch(UiCommand::ToggleWaylandWebBridge);
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -611,7 +737,8 @@ pub fn show_preferences_dialog(
             if let Ok(port) = entry.text().trim().parse::<u16>() {
                 c.borrow_mut()
                     .dispatch(UiCommand::SetWaylandDwebPort { port });
-                rf();
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
             }
         });
     }
@@ -628,7 +755,8 @@ pub fn show_preferences_dialog(
         let rf = Rc::clone(refresh);
         save_def_btn.connect_clicked(move |_| {
             c.borrow_mut().dispatch(UiCommand::SaveDefaultTargets);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     let reset_btn = gtk::Button::with_label(s(&snap, "action-reset-defaults"));
@@ -639,7 +767,8 @@ pub fn show_preferences_dialog(
         let rf = Rc::clone(refresh);
         reset_btn.connect_clicked(move |_| {
             c.borrow_mut().dispatch(UiCommand::ResetConfigToDefaults);
-            rf();
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
         });
     }
     reset_row.add_suffix(&save_def_btn);

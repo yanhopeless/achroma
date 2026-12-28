@@ -1,7 +1,7 @@
 # Achroma 中文工程化文案（严禁营销腔、拟人鼓励与中英混杂）
 
 app-name = Achroma
-app-version = Achroma v1.1.0 · Apache-2.0
+app-version = Achroma v1.1.1 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
@@ -33,6 +33,35 @@ shell-collapse-nav = 折叠侧栏
 action-dismiss = 关闭提示
 action-reset-defaults = 恢复默认设置
 action-browse = 选择路径
+action-inspect = 检视
+action-active = 当前
+
+# KPI 摘要标签与向导阶段
+kpi-gamut = 色域覆盖
+kpi-space = 色彩空间
+kpi-patches = 色块总数
+kpi-progress = 扫描进度
+kpi-file = 当前图像
+kpi-resolution = 分辨率与位深
+kpi-zoom = 缩放 / 内缩
+kpi-outliers = 异常色块
+display-target-preset = 校准预设
+printer-color-space = 色彩空间
+printer-instrument = 测色仪器
+printer-patches = 色块数量
+printer-illuminant = 观察光源
+scanner-target-label = 色卡模板
+spot-swatch-stage-title = 中性灰比色视窗
+instruments-runtime-hint = 在外部独立 PTY 进程中调用 ArgyllCMS 命令行工具（AGPL-3.0 隔离运行）
+wizard-stage-idle = 待命
+wizard-stage-dispcal = 正在校准白点与灰阶 (dispcal)
+wizard-stage-osd-confirm = 等待 OSD 硬件调校确认
+wizard-stage-dispread = 正在采集特性化色块 (dispread)
+wizard-stage-colprof = 正在构建 ICC 配置文件 (colprof)
+wizard-stage-profcheck = 正在验证 ΔE2000 精度 (profcheck)
+wizard-stage-deploying = 正在部署 ICC 至系统
+wizard-stage-completed = 闭环校准已完成
+wizard-stage-failed = 执行异常
 
 # 通用状态
 status-no-instrument = 未检测到支持的测色仪器。通过 USB 连接仪器后点击「重新扫描」。
@@ -266,7 +295,7 @@ settings-vcgt-guard = 托盘 VCGT 守护（防游戏/唤醒重置 Gamma LUT）
 settings-argyll-path = 自定义 ArgyllCMS bin 目录
 settings-jobs-path = 校准会话工作目录 (jobs)
 settings-dweb-port = Wayland -dweb 桥接端口
-settings-about-body = Achroma v1.1.0（Apache-2.0）采用纯 Rust 色彩科学核心 + 五端真原生系统外壳（Linux、macOS、Windows、Android、iOS）。桌面 Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
+settings-about-body = Achroma v1.1.1（Apache-2.0）采用纯 Rust 色彩科学核心 + 五端真原生系统外壳（Linux、macOS、Windows、Android、iOS）。桌面 Standard 发行包内聚合官方 ArgyllCMS 3.5.0 独立外部进程（AGPL-3.0 协议，源码与授权见内置 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：保持加载

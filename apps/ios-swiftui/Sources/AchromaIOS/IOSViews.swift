@@ -6,6 +6,12 @@ struct IOSKpiChip: View {
     let label: String
     let value: String
 
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(label).font(.caption2).foregroundStyle(.secondary)
@@ -23,6 +29,12 @@ struct IOSSpotView: View {
     private func swatchColor(_ rgb: [UInt8]) -> Color {
         guard rgb.count >= 3 else { return Color(white: 0.28) }
         return Color(.sRGB, red: Double(rgb[0]) / 255.0, green: Double(rgb[1]) / 255.0, blue: Double(rgb[2]) / 255.0, opacity: 1.0)
+    }
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
     }
 
     var body: some View {
@@ -50,16 +62,16 @@ struct IOSSpotView: View {
                             Text(s.t("spot-swatch-measured"))
                                 .font(.caption2.weight(.semibold))
                                 .padding(6)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(contrastForeground(s.spot_swatch_rgb))
                         }
                         .frame(maxWidth: .infinity, minHeight: 74)
 
                         ZStack(alignment: .bottomLeading) {
-                            s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.25)
-                            Text(s.t("spot-swatch-reference"))
+                            s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.22)
+                            Text(s.spot_ref_swatch_rgb == nil ? s.t("spot-no-ref") : s.t("spot-swatch-reference"))
                                 .font(.caption2.weight(.semibold))
                                 .padding(6)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(contrastForeground(s.spot_ref_swatch_rgb))
                         }
                         .frame(maxWidth: .infinity, minHeight: 74)
                     }
@@ -84,8 +96,7 @@ struct IOSSpotView: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text(s.t("spot-section-live")).font(.headline)
-                    IOSDrawListCanvas(drawList: store.fetchChart("spot_spd", width: 560, height: 185))
-                        .frame(height: 185)
+                    IOSLiveChartView(store: store, kind: "spot_spd", height: 190)
                     HStack(spacing: 8) {
                         Button(s.t("spot-action-measure")) { store.send("spot_simulate_reading") }
                             .buttonStyle(.borderedProminent)
@@ -115,6 +126,12 @@ struct IOSDisplayView: View {
     @State private var exportFilename: String = "achroma-report.html"
     @State private var exportType: UTType = .html
     @State private var showExporter: Bool = false
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
 
     var body: some View {
         let s = store.snapshot
@@ -225,12 +242,9 @@ struct IOSDisplayView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(String(format: "CIE · %.1f%% sRGB · %.1f%% P3 · ΔE %.2f", s.srgb_coverage_pct, s.p3_coverage_pct, s.verify_mean_de))
                 .font(.headline.monospacedDigit())
-            IOSDrawListCanvas(drawList: store.fetchChart("display_cie", width: 560, height: 210))
-                .frame(height: 210)
-            IOSDrawListCanvas(drawList: store.fetchChart("delta_e_heatmap", width: 560, height: 104))
-                .frame(height: 104)
-            IOSDrawListCanvas(drawList: store.fetchChart("history_trend", width: 560, height: 126))
-                .frame(height: 126)
+            IOSLiveChartView(store: store, kind: "display_cie", height: 210)
+            IOSLiveChartView(store: store, kind: "delta_e_heatmap", height: 108)
+            IOSLiveChartView(store: store, kind: "history_trend", height: 130)
             HStack(spacing: 8) {
                 Button(s.t("display-action-record-history")) { store.send("record_calibration_snapshot") }
                     .buttonStyle(.borderedProminent)
@@ -267,6 +281,12 @@ struct IOSProfilesView: View {
     @State private var showImporter: Bool = false
     @State private var lutDoc: AchromaExportDocument? = nil
     @State private var showLutExporter: Bool = false
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
 
     var body: some View {
         let s = store.snapshot
@@ -349,10 +369,8 @@ struct IOSProfilesView: View {
                             Button("sRGB") { store.send("set_compare_builtin_srgb") }.buttonStyle(.bordered)
                             Button(s.t("profiles-action-clear-compare")) { store.send("clear_compare_profile") }.buttonStyle(.bordered)
                         }
-                        IOSDrawListCanvas(drawList: store.fetchChart("profile_dual_cie", width: 560, height: 210))
-                            .frame(height: 210)
-                        IOSDrawListCanvas(drawList: store.fetchChart("profile_trc", width: 560, height: 170))
-                            .frame(height: 170)
+                        IOSLiveChartView(store: store, kind: "profile_dual_cie", height: 210)
+                        IOSLiveChartView(store: store, kind: "profile_trc", height: 174)
                     }
                     .padding(14)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
@@ -382,6 +400,12 @@ struct IOSScannerView: View {
     @State private var lastPan: CGPoint? = nil
     @State private var importType: String = "tiff"
     @State private var showImporter: Bool = false
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
 
     var body: some View {
         let s = store.snapshot
@@ -443,8 +467,8 @@ struct IOSScannerView: View {
                                         }
                                         lastPan = val.location
                                     } else {
-                                        let u0 = 0.5 - span * 0.5
-                                        let v0 = 0.5 - span * 0.5
+                                        let u0 = min(max(Double(s.scanner_pan_u) - span * 0.5, 0), 1 - span)
+                                        let v0 = min(max(Double(s.scanner_pan_v) - span * 0.5, 0), 1 - span)
                                         let u = Float(min(max(u0 + (val.location.x / w) * span, 0), 1))
                                         let v = Float(min(max(v0 + (val.location.y / h) * span, 0), 1))
                                         let idx = activeCorner ?? nearestCorner(u: u, v: v, corners: s.scanner_corners_norm)
@@ -510,6 +534,12 @@ struct IOSPrinterView: View {
     @State private var showImportProj: Bool = false
     @State private var projDoc: AchromaExportDocument? = nil
     @State private var showExportProj: Bool = false
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
 
     var body: some View {
         let s = store.snapshot
@@ -585,6 +615,12 @@ struct IOSInstrumentsView: View {
     @ObservedObject var store: AchromaIOSStore
     @State private var receiverUrl: String = ""
 
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
+
     var body: some View {
         let s = store.snapshot
         ScrollView {
@@ -642,6 +678,12 @@ struct IOSInstrumentsView: View {
 
 struct IOSSettingsView: View {
     @ObservedObject var store: AchromaIOSStore
+
+    private func contrastForeground(_ rgb: [UInt8]?) -> Color {
+        guard let rgb, rgb.count >= 3 else { return .white }
+        let lum = 0.299 * Double(rgb[0]) + 0.587 * Double(rgb[1]) + 0.114 * Double(rgb[2])
+        return lum > 140.0 ? Color(white: 0.1) : .white
+    }
 
     var body: some View {
         let s = store.snapshot

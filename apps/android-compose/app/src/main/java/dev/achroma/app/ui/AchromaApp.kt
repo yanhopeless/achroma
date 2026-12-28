@@ -302,11 +302,16 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
     val de = if (snap.isNull("spot_delta_e_ref")) "—" else String.format("%.2f", snap.optDouble("spot_delta_e_ref", 0.0))
 
     val measColor = jsonRgbColor(snap.optJSONArray("spot_swatch_rgb"))
-    val refColor = jsonRgbColor(snap.optJSONArray("spot_ref_swatch_rgb"))
+    val hasRef = !snap.isNull("spot_ref_swatch_rgb") && snap.optJSONArray("spot_ref_swatch_rgb") != null
+    val refColor = if (hasRef) jsonRgbColor(snap.optJSONArray("spot_ref_swatch_rgb")) else Color(0xFF36363A)
+    fun contrastText(c: Color): Color {
+        val lum = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+        return if (lum > 0.55f) Color(0xFF18181C) else Color.White
+    }
 
     // Localized neutral surround ONLY for visual color swatch comparison
     Surface(
-        color = Color(0xFF1C1C1C),
+        color = Color(0xFF1E1E1E),
         contentColor = Color(0xFFEAEAEA),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth()
@@ -316,17 +321,19 @@ private fun SpotScreen(session: AchromaSession, snap: JSONObject, send: (String)
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(measColor).padding(8.dp)) {
                     Text(
                         snap.str("spot-swatch-measured", "Measured"),
-                        color = Color.White,
+                        color = contrastText(measColor),
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.align(Alignment.BottomStart)
                     )
                 }
                 Spacer(modifier = Modifier.width(2.dp))
                 Box(modifier = Modifier.weight(1f).fillMaxHeight().background(refColor).padding(8.dp)) {
                     Text(
-                        snap.str("spot-swatch-reference", "Reference"),
-                        color = Color.White,
+                        if (hasRef) snap.str("spot-swatch-reference", "Reference") else snap.str("spot-no-ref", "No Ref"),
+                        color = contrastText(refColor),
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.align(Alignment.BottomStart)
                     )
                 }
@@ -720,8 +727,10 @@ private fun ScannerScreen(
                                     }
                                     val zoom = s.optDouble("scanner_zoom", 1.0).toFloat().coerceAtLeast(1f)
                                     val span = (1f / zoom).coerceIn(0.15f, 1f)
-                                    val u0 = 0.5f - span * 0.5f
-                                    val v0 = 0.5f - span * 0.5f
+                                    val panU = s.optDouble("scanner_pan_u", 0.5).toFloat()
+                                    val panV = s.optDouble("scanner_pan_v", 0.5).toFloat()
+                                    val u0 = (panU - span * 0.5f).coerceIn(0f, 1f - span)
+                                    val v0 = (panV - span * 0.5f).coerceIn(0f, 1f - span)
                                     val u = (u0 + (startOffset.x / size.width) * span).coerceIn(0f, 1f)
                                     val v = (v0 + (startOffset.y / size.height) * span).coerceIn(0f, 1f)
                                     val corners = s.optJSONArray("scanner_corners_norm")
@@ -759,8 +768,10 @@ private fun ScannerScreen(
                                     return@detectDragGestures
                                 }
                                 val idx = activeCorner ?: return@detectDragGestures
-                                val u0 = 0.5f - span * 0.5f
-                                val v0 = 0.5f - span * 0.5f
+                                val panU = s.optDouble("scanner_pan_u", 0.5).toFloat()
+                                val panV = s.optDouble("scanner_pan_v", 0.5).toFloat()
+                                val u0 = (panU - span * 0.5f).coerceIn(0f, 1f - span)
+                                val v0 = (panV - span * 0.5f).coerceIn(0f, 1f - span)
                                 val u = (u0 + (change.position.x / size.width) * span).coerceIn(0f, 1f)
                                 val v = (v0 + (change.position.y / size.height) * span).coerceIn(0f, 1f)
                                 latestSendObj(

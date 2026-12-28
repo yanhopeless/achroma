@@ -78,3 +78,20 @@ struct DrawListCanvas: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
+
+/// Live-sized chart wrapper fetching the Rust DrawList at the exact rendered width/height (1:1 text).
+struct LiveChartView: View {
+    @ObservedObject var store: AchromaStore
+    let kind: String
+    let height: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(Float(geo.size.width), 64)
+            let h = max(Float(height), 48)
+            DrawListCanvas(drawList: store.fetchChart(kind, width: w, height: h))
+                .frame(width: geo.size.width, height: height)
+        }
+        .frame(height: height)
+    }
+}

@@ -1,15 +1,16 @@
-//! Genuine GNOME HIG / Libadwaita 1.5 views featuring:
-//! - Top KPI Summary Strips & native `AdwComboRow` / `AdwSpinRow` / `AdwSwitchRow` form controls
-//! - Display segmented sub-tabs (`Calibrate & Verify` | `Uniformity 9/25-pt`) + 1-Click Auto Wizard
-//! - Profiles segmented sub-tabs (`ICC Inspector & Compare` | `3D LUT .cube Export`)
-//! - Spot Measured|Reference split color swatch, xy/u'v', CRI Ra/R9, ambient lux advice
-//! - Scanner Drag-Corners vs Pan-Canvas toggle inside a localized neutral surround
-//! - Printer click-any-row-to-rescan strip workbench
+//! Genuine GNOME HIG / Libadwaita 1.5 views redesigned for instrument-grade visual clarity
+//! and rock-solid GTK4 event handling:
+//! - Compact 4-column ellipsizing KPI Grid (zero horizontal overflow at any window width)
+//! - Deferred idle UI rebuilds for ComboRow/SwitchRow/EntryRow (never tears down popovers mid-click)
+//! - Non-destructive SpinRow live updates (type or hold +/- freely without losing focus)
+//! - 60fps in-place Scanner corner drag & canvas pan (never destroys GestureDrag on move)
+//! - 1:1 pixel-native live Cairo DrawList charts (zero stretched fonts or circles)
 
-use crate::canvas::{chart_widget, draw_list_on_cairo, rgba_to_texture};
+use crate::canvas::{draw_list_on_cairo, live_chart_widget, rgba_to_texture};
+use achroma_charts::DrawList;
 use achroma_ffi::{AchromaController, ChartKind, UiCommand, UiSnapshot};
 use adw::prelude::*;
-use gtk::gio;
+use gtk::{cairo, gio, glib, pango};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -20,9 +21,12 @@ fn s<'a>(snap: &'a UiSnapshot, key: &'a str) -> &'a str {
     snap.strings.get(key).map(|v| v.as_str()).unwrap_or(key)
 }
 
-fn dispatch_and_refresh(ctrl: &SharedCtrl, refresh: &RefreshFn, cmd: UiCommand) {
+/// Dispatches a command and schedules page rebuild on the next GLib idle tick so GTK4
+/// always finishes closing popovers, switch animations, and pointer grabs cleanly first.
+fn dispatch_deferred(ctrl: &SharedCtrl, refresh: &RefreshFn, cmd: UiCommand) {
     ctrl.borrow_mut().dispatch(cmd);
-    refresh();
+    let r = Rc::clone(refresh);
+    glib::idle_add_local_once(move || r());
 }
 
 fn action_btn(
@@ -40,39 +44,126 @@ fn action_btn(
     let c = Rc::clone(ctrl);
     let r = Rc::clone(refresh);
     btn.connect_clicked(move |_| {
-        dispatch_and_refresh(&c, &r, cmd.clone());
+        dispatch_deferred(&c, &r, cmd.clone());
     });
     btn
 }
 
-fn wrap_row() -> gtk::FlowBox {
-    let fb = gtk::FlowBox::new();
-    fb.set_selection_mode(gtk::SelectionMode::None);
-    fb.set_row_spacing(8);
-    fb.set_column_spacing(8);
-    fb.set_homogeneous(false);
-    fb
+/// Clean natural-width horizontal button bar (replaces stretched GtkFlowBox bricks).
+fn button_bar() -> gtk::Box {
+    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bx.set_halign(gtk::Align::Start);
+    bx
 }
 
-fn kpi_strip(items: &[(&str, String)]) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    row.set_homogeneous(true);
-    for (title, value) in items {
+/// Sleek segmented pill bar (elevated surface active state, never harsh orange bricks).
+fn segmented_bar(
+    items: &[(&str, bool, UiCommand)],
+    ctrl: &SharedCtrl,
+    refresh: &RefreshFn,
+) -> gtk::Box {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    bar.add_css_class("achroma-segbar");
+    bar.set_halign(gtk::Align::Start);
+    for (label, active, cmd) in items {
+        let btn = gtk::Button::with_label(label);
+        if *active {
+            btn.add_css_class("seg-active");
+        }
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        let cmd_c = cmd.clone();
+        btn.connect_clicked(move |_| {
+            dispatch_deferred(&c, &r, cmd_c.clone());
+        });
+        bar.append(&btn);
+    }
+    bar
+}
+
+/// Compact 4-column responsive KPI grid with guaranteed ellipsizing so long text NEVER
+/// forces the window minimum width wider than the screen.
+fn kpi_grid(items: &[(&str, String, Option<bool>)]) -> gtk::Grid {
+    let grid = gtk::Grid::new();
+    grid.set_column_homogeneous(true);
+    grid.set_column_spacing(10);
+    grid.set_row_spacing(10);
+    grid.set_hexpand(true);
+
+    for (idx, (title, value, status)) in items.iter().enumerate() {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        card.add_css_class("card");
-        card.add_css_class("kpi-card");
+        card.add_css_class("achroma-kpi");
+        card.set_hexpand(true);
+
         let lbl_t = gtk::Label::new(Some(title));
         lbl_t.set_halign(gtk::Align::Start);
+        lbl_t.set_ellipsize(pango::EllipsizeMode::End);
+        lbl_t.set_max_width_chars(18);
         lbl_t.add_css_class("caption");
         lbl_t.add_css_class("dim-label");
+
         let lbl_v = gtk::Label::new(Some(value));
         lbl_v.set_halign(gtk::Align::Start);
-        lbl_v.add_css_class("title-3");
+        lbl_v.set_ellipsize(pango::EllipsizeMode::End);
+        lbl_v.set_max_width_chars(20);
+        lbl_v.set_tooltip_text(Some(value));
+        lbl_v.add_css_class("achroma-kpi-value");
+        if let Some(passed) = status {
+            lbl_v.add_css_class(if *passed {
+                "status-pass"
+            } else {
+                "status-fail"
+            });
+        }
+
         card.append(&lbl_t);
         card.append(&lbl_v);
-        row.append(&card);
+        grid.attach(&card, idx as i32, 0, 1, 1);
     }
-    row
+    grid
+}
+
+/// Framed visual card for charts, heatmaps, and workflows (never stuffed inside ListBoxRows).
+fn visual_card(title: &str, subtitle: Option<&str>) -> gtk::Box {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    card.add_css_class("achroma-card");
+    card.set_hexpand(true);
+
+    let head = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let lbl_t = gtk::Label::new(Some(title));
+    lbl_t.set_halign(gtk::Align::Start);
+    lbl_t.set_ellipsize(pango::EllipsizeMode::End);
+    lbl_t.add_css_class("heading");
+    head.append(&lbl_t);
+
+    if let Some(sub) = subtitle
+        && !sub.is_empty()
+    {
+        let lbl_s = gtk::Label::new(Some(sub));
+        lbl_s.set_halign(gtk::Align::Start);
+        lbl_s.set_ellipsize(pango::EllipsizeMode::End);
+        lbl_s.set_tooltip_text(Some(sub));
+        lbl_s.add_css_class("caption");
+        lbl_s.add_css_class("dim-label");
+        head.append(&lbl_s);
+    }
+    card.append(&head);
+    card
+}
+
+fn wizard_stage_label<'a>(snap: &'a UiSnapshot) -> &'a str {
+    let key = match snap.auto_cal_stage.as_str() {
+        "dispcal" => "wizard-stage-dispcal",
+        "osd_confirm" => "wizard-stage-osd-confirm",
+        "dispread" => "wizard-stage-dispread",
+        "colprof" => "wizard-stage-colprof",
+        "profcheck" => "wizard-stage-profcheck",
+        "deploying" => "wizard-stage-deploying",
+        "completed" => "wizard-stage-completed",
+        "failed" => "wizard-stage-failed",
+        _ => "wizard-stage-idle",
+    };
+    s(snap, key)
 }
 
 fn open_file_button(
@@ -155,39 +246,40 @@ pub fn show_tuning_hud_dialog(
     body.set_margin_bottom(16);
     body.set_margin_start(18);
     body.set_margin_end(18);
-    body.add_css_class("neutral-stage");
+    body.add_css_class("achroma-stage-dark");
 
-    let metrics_group = adw::PreferencesGroup::builder()
-        .title(s(&snap, "hud-rgb-gain"))
-        .description(format!(
-            "{}: {:.1} cd/m² · {}: {:.0} K · {}: {:.2}",
-            s(&snap, "hud-luminance"),
-            snap.tuning_luminance_nits,
-            s(&snap, "hud-cct"),
-            snap.tuning_cct_k,
-            s(&snap, "hud-de"),
-            snap.tuning_delta_e,
-        ))
-        .build();
+    let summary = gtk::Label::new(Some(&format!(
+        "{}: {:.1} cd/m²  ·  {}: {:.0} K  ·  {}: {:.2}",
+        s(&snap, "hud-luminance"),
+        snap.tuning_luminance_nits,
+        s(&snap, "hud-cct"),
+        snap.tuning_cct_k,
+        s(&snap, "hud-de"),
+        snap.tuning_delta_e,
+    )));
+    summary.set_halign(gtk::Align::Start);
+    summary.add_css_class("heading");
+    body.append(&summary);
 
     for (ch, offset) in [
         ("R", snap.tuning_r_pct),
         ("G", snap.tuning_g_pct),
         ("B", snap.tuning_b_pct),
     ] {
+        let rbox = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let lbl = gtk::Label::new(Some(&format!("{ch}  {:+.1}%", offset)));
+        lbl.set_width_chars(9);
+        lbl.set_halign(gtk::Align::Start);
         let bar = gtk::ProgressBar::new();
         bar.set_fraction(((offset + 5.0) / 10.0).clamp(0.0, 1.0));
         bar.set_valign(gtk::Align::Center);
-        bar.set_width_request(160);
-        let row = adw::ActionRow::builder()
-            .title(format!("{ch}: {:+.1}%", offset))
-            .build();
-        row.add_suffix(&bar);
-        metrics_group.add(&row);
+        bar.set_hexpand(true);
+        rbox.append(&lbl);
+        rbox.append(&bar);
+        body.append(&rbox);
     }
-    body.append(&metrics_group);
 
-    let pty_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let pty_row = button_bar();
     pty_row.append(&action_btn(
         s(&snap, "pty-key-space"),
         true,
@@ -227,10 +319,10 @@ pub fn build_active_page_content(
     snap: &UiSnapshot,
 ) -> adw::Clamp {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    container.set_margin_top(18);
+    container.set_margin_top(16);
     container.set_margin_bottom(28);
-    container.set_margin_start(16);
-    container.set_margin_end(16);
+    container.set_margin_start(20);
+    container.set_margin_end(20);
 
     match snap.route.as_str() {
         "printer" => build_printer_view(&container, win, ctrl, refresh, snap),
@@ -242,8 +334,8 @@ pub fn build_active_page_content(
     }
 
     adw::Clamp::builder()
-        .maximum_size(1020)
-        .tightening_threshold(640)
+        .maximum_size(940)
+        .tightening_threshold(620)
         .child(&container)
         .build()
 }
@@ -255,45 +347,60 @@ fn build_display_view(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
-    // Segmented Sub-Tab Bar: [Calibrate & Verify | Uniformity Test]
-    let sub_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    sub_bar.add_css_class("linked");
-    sub_bar.set_halign(gtk::Align::Start);
-    sub_bar.append(&action_btn(
-        s(snap, "display-subtab-calibrate"),
-        snap.display_subtab != "uniformity",
+    // Top row: sleek segmented sub-tabs on left, active monitor pill on right
+    let header_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    header_bar.append(&segmented_bar(
+        &[
+            (
+                s(snap, "display-subtab-calibrate"),
+                snap.display_subtab != "uniformity",
+                UiCommand::SetDisplaySubtab {
+                    tab: "calibrate".into(),
+                },
+            ),
+            (
+                s(snap, "display-subtab-uniformity"),
+                snap.display_subtab == "uniformity",
+                UiCommand::SetDisplaySubtab {
+                    tab: "uniformity".into(),
+                },
+            ),
+        ],
         ctrl,
         refresh,
-        UiCommand::SetDisplaySubtab {
-            tab: "calibrate".into(),
-        },
     ));
-    sub_bar.append(&action_btn(
-        s(snap, "display-subtab-uniformity"),
-        snap.display_subtab == "uniformity",
-        ctrl,
-        refresh,
-        UiCommand::SetDisplaySubtab {
-            tab: "uniformity".into(),
-        },
-    ));
-    root.append(&sub_bar);
 
-    // Top KPI Summary Strip
-    root.append(&kpi_strip(&[
-        (
-            s(snap, "display-select-monitor"),
-            snap.primary_display.clone(),
-        ),
+    let mon_lbl = gtk::Label::new(Some(&format!(
+        "{} · {}",
+        snap.primary_display,
+        snap.connected_instrument
+            .as_deref()
+            .unwrap_or(s(snap, "wizard-stage-idle"))
+    )));
+    mon_lbl.set_hexpand(true);
+    mon_lbl.set_halign(gtk::Align::End);
+    mon_lbl.set_ellipsize(pango::EllipsizeMode::End);
+    mon_lbl.add_css_class("caption");
+    mon_lbl.add_css_class("dim-label");
+    header_bar.append(&mon_lbl);
+    root.append(&header_bar);
+
+    // Compact 4-Column KPI Summary Strip
+    root.append(&kpi_grid(&[
         (
             s(snap, "hud-luminance"),
             format!("{:.1} cd/m²", snap.tuning_luminance_nits),
+            None,
         ),
-        (s(snap, "hud-cct"), format!("{:.0} K", snap.tuning_cct_k)),
+        (
+            s(snap, "hud-cct"),
+            format!("{:.0} K", snap.tuning_cct_k),
+            None,
+        ),
         (
             "ΔE2000",
             format!(
-                "{:.2} ({})",
+                "{:.2} · {}",
                 snap.verify_mean_de,
                 if snap.verify_passed {
                     s(snap, "verify-pass")
@@ -301,13 +408,15 @@ fn build_display_view(
                     s(snap, "verify-fail")
                 }
             ),
+            Some(snap.verify_passed),
         ),
         (
-            "Gamut",
+            s(snap, "kpi-gamut"),
             format!(
-                "{:.1}% sRGB / {:.1}% P3",
+                "{:.0}% sRGB · {:.0}% P3",
                 snap.srgb_coverage_pct, snap.p3_coverage_pct
             ),
+            None,
         ),
     ]));
 
@@ -316,26 +425,73 @@ fn build_display_view(
         return;
     }
 
-    // 1. One-Click Auto Closed-Loop Calibration Wizard
-    let wiz_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "display-section-wizard"))
-        .description(
+    // 1. One-Click Auto Closed-Loop Calibration Card
+    let wiz_card = visual_card(
+        s(snap, "display-section-wizard"),
+        Some(
             snap.active_prompt
                 .as_deref()
                 .or(snap.active_job_dir.as_deref())
                 .unwrap_or(s(snap, "display-breadcrumb")),
-        )
-        .build();
+        ),
+    );
 
+    let prog_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     let prog = gtk::ProgressBar::new();
     prog.set_fraction(f64::from(snap.auto_cal_step_index) / 5.0);
-    prog.set_show_text(true);
-    prog.set_text(Some(&format!(
-        "Step {} / 5 · {}",
-        snap.auto_cal_step_index, snap.auto_cal_stage
+    prog.set_hexpand(true);
+    prog.set_valign(gtk::Align::Center);
+    let stage_lbl = gtk::Label::new(Some(&format!(
+        "{}/5 · {}",
+        snap.auto_cal_step_index,
+        wizard_stage_label(snap)
     )));
-    wiz_group.add(&prog);
+    stage_lbl.add_css_class("caption");
+    stage_lbl.add_css_class("dim-label");
+    prog_row.append(&prog);
+    prog_row.append(&stage_lbl);
+    wiz_card.append(&prog_row);
 
+    let wiz_btns = button_bar();
+    wiz_btns.append(&action_btn(
+        s(snap, "display-wizard-start"),
+        !snap.live_job_running,
+        ctrl,
+        refresh,
+        UiCommand::StartAutoCalibration,
+    ));
+    if snap.auto_cal_stage == "osd_confirm" {
+        wiz_btns.append(&action_btn(
+            s(snap, "display-wizard-osd-done"),
+            true,
+            ctrl,
+            refresh,
+            UiCommand::ConfirmOsdTuningDone,
+        ));
+    }
+    let hud_btn = gtk::Button::with_label(s(snap, "display-action-hud"));
+    {
+        let win_h = win.clone();
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        hud_btn.connect_clicked(move |_| show_tuning_hud_dialog(&win_h, &c, &r));
+    }
+    wiz_btns.append(&hud_btn);
+    if snap.live_job_running {
+        let cancel_btn = action_btn(
+            s(snap, "display-wizard-cancel"),
+            false,
+            ctrl,
+            refresh,
+            UiCommand::CancelAutoCalibration,
+        );
+        cancel_btn.add_css_class("destructive-action");
+        wiz_btns.append(&cancel_btn);
+    }
+    wiz_card.append(&wiz_btns);
+    root.append(&wiz_card);
+
+    let wiz_opts = adw::PreferencesGroup::new();
     let skip_osd_row = adw::SwitchRow::builder()
         .title(s(snap, "display-wizard-skip-osd"))
         .active(snap.skip_osd_tuning)
@@ -346,7 +502,7 @@ fn build_display_view(
         skip_osd_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().skip_osd_tuning;
             if sw.is_active() != live {
-                dispatch_and_refresh(
+                dispatch_deferred(
                     &c,
                     &r,
                     UiCommand::SetSkipOsdTuning {
@@ -356,7 +512,7 @@ fn build_display_view(
             }
         });
     }
-    wiz_group.add(&skip_osd_row);
+    wiz_opts.add(&skip_osd_row);
 
     let auto_dep_row = adw::SwitchRow::builder()
         .title(s(snap, "display-wizard-auto-deploy"))
@@ -368,7 +524,7 @@ fn build_display_view(
         auto_dep_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().auto_deploy_on_pass;
             if sw.is_active() != live {
-                dispatch_and_refresh(
+                dispatch_deferred(
                     &c,
                     &r,
                     UiCommand::SetAutoDeployOnPass {
@@ -378,59 +534,20 @@ fn build_display_view(
             }
         });
     }
-    wiz_group.add(&auto_dep_row);
+    wiz_opts.add(&auto_dep_row);
+    root.append(&wiz_opts);
 
-    let wiz_btns = wrap_row();
-    wiz_btns.set_margin_top(8);
-    wiz_btns.insert(
-        &action_btn(
-            s(snap, "display-wizard-start"),
-            !snap.live_job_running,
-            ctrl,
-            refresh,
-            UiCommand::StartAutoCalibration,
-        ),
-        -1,
-    );
-    if snap.auto_cal_stage == "osd_confirm" {
-        wiz_btns.insert(
-            &action_btn(
-                s(snap, "display-wizard-osd-done"),
-                true,
-                ctrl,
-                refresh,
-                UiCommand::ConfirmOsdTuningDone,
-            ),
-            -1,
-        );
-    }
-    let hud_btn = gtk::Button::with_label(s(snap, "display-action-hud"));
-    {
-        let win_h = win.clone();
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        hud_btn.connect_clicked(move |_| show_tuning_hud_dialog(&win_h, &c, &r));
-    }
-    wiz_btns.insert(&hud_btn, -1);
-    if snap.live_job_running {
-        let cancel_btn = action_btn(
-            s(snap, "display-wizard-cancel"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::CancelAutoCalibration,
-        );
-        cancel_btn.add_css_class("destructive-action");
-        wiz_btns.insert(&cancel_btn, -1);
-    }
-    wiz_group.add(&wiz_btns);
-    root.append(&wiz_group);
-
-    // 2. Native Libadwaita Form Controls for Display & Exact Targets (`AdwComboRow`, `AdwSpinRow`)
+    // 2. Calibration Targets & Exact Numeric Parameters (live non-destructive SpinRows!)
     let target_group = adw::PreferencesGroup::builder()
         .title(s(snap, "display-section-target"))
-        .description(&snap.dispcal_cli)
         .build();
+
+    let cli_preview = gtk::Label::new(Some(&snap.dispcal_cli));
+    cli_preview.set_halign(gtk::Align::Start);
+    cli_preview.set_selectable(true);
+    cli_preview.set_ellipsize(pango::EllipsizeMode::End);
+    cli_preview.set_tooltip_text(Some(&snap.dispcal_cli));
+    cli_preview.add_css_class("achroma-mono");
 
     if snap.displays.len() > 1 {
         let mon_labels: Vec<String> = snap
@@ -450,7 +567,7 @@ fn build_display_view(
         mon_row.connect_selected_notify(move |row| {
             let idx = row.selected() as usize;
             if idx != c.borrow().state().selected_display_index {
-                dispatch_and_refresh(&c, &r, UiCommand::SelectDisplay { index: idx });
+                dispatch_deferred(&c, &r, UiCommand::SelectDisplay { index: idx });
             }
         });
         target_group.add(&mon_row);
@@ -463,7 +580,7 @@ fn build_display_view(
         s(snap, "display-preset-native"),
     ]);
     let preset_row = adw::ComboRow::builder()
-        .title(s(snap, "display-section-target"))
+        .title(s(snap, "display-target-preset"))
         .model(&preset_model)
         .selected(match snap.preset.as_str() {
             "display_p3" => 1,
@@ -483,7 +600,7 @@ fn build_display_view(
                 _ => "srgb_d65",
             };
             if c.borrow().snapshot().preset != p {
-                dispatch_and_refresh(
+                dispatch_deferred(
                     &c,
                     &r,
                     UiCommand::ApplyDisplayPreset {
@@ -495,7 +612,7 @@ fn build_display_view(
     }
     target_group.add(&preset_row);
 
-    // Exact White Point Kelvin SpinRow
+    // Non-destructive White Point Kelvin SpinRow (updates Rust & CLI preview in-place!)
     let wp_adj = gtk::Adjustment::new(
         f64::from(snap.display_white_point_k.unwrap_or(6500)),
         3000.0,
@@ -511,17 +628,20 @@ fn build_display_view(
         .build();
     {
         let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
+        let cli_lbl = cli_preview.clone();
         wp_spin.connect_value_notify(move |sp| {
             let k = sp.value().round() as u32;
             if c.borrow().state().display_args.white_point_kelvin != Some(k) {
-                dispatch_and_refresh(&c, &r, UiCommand::SetDisplayWhitePoint { kelvin: Some(k) });
+                let next = c
+                    .borrow_mut()
+                    .dispatch(UiCommand::SetDisplayWhitePoint { kelvin: Some(k) });
+                cli_lbl.set_label(&next.dispcal_cli);
             }
         });
     }
     target_group.add(&wp_spin);
 
-    // Exact Luminance SpinRow
+    // Non-destructive Luminance SpinRow
     let lum_adj = gtk::Adjustment::new(
         f64::from(snap.display_luminance_nits.unwrap_or(120.0)),
         40.0,
@@ -537,7 +657,7 @@ fn build_display_view(
         .build();
     {
         let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
+        let cli_lbl = cli_preview.clone();
         lum_spin.connect_value_notify(move |sp| {
             let n = sp.value() as f32;
             let live = c
@@ -547,7 +667,10 @@ fn build_display_view(
                 .white_level_nits
                 .unwrap_or(0.0);
             if (live - n).abs() >= 1.0 {
-                dispatch_and_refresh(&c, &r, UiCommand::SetDisplayLuminance { nits: Some(n) });
+                let next = c
+                    .borrow_mut()
+                    .dispatch(UiCommand::SetDisplayLuminance { nits: Some(n) });
+                cli_lbl.set_label(&next.dispcal_cli);
             }
         });
     }
@@ -568,7 +691,7 @@ fn build_display_view(
         .build();
     {
         let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
+        let cli_lbl = cli_preview.clone();
         curve_row.connect_selected_notify(move |row| {
             let code = match row.selected() {
                 1 => "srgb",
@@ -578,13 +701,10 @@ fn build_display_view(
                 _ => "gamma22",
             };
             if c.borrow().snapshot().display_tone_curve != code {
-                dispatch_and_refresh(
-                    &c,
-                    &r,
-                    UiCommand::SetDisplayToneCurve {
-                        curve: code.to_owned(),
-                    },
-                );
+                let next = c.borrow_mut().dispatch(UiCommand::SetDisplayToneCurve {
+                    curve: code.to_owned(),
+                });
+                cli_lbl.set_label(&next.dispcal_cli);
             }
         });
     }
@@ -607,7 +727,7 @@ fn build_display_view(
         .build();
     {
         let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
+        let cli_lbl = cli_preview.clone();
         qual_row.connect_selected_notify(move |row| {
             let code = match row.selected() {
                 0 => "low",
@@ -615,13 +735,10 @@ fn build_display_view(
                 _ => "medium",
             };
             if c.borrow().snapshot().display_quality != code {
-                dispatch_and_refresh(
-                    &c,
-                    &r,
-                    UiCommand::SetDisplayQuality {
-                        quality: code.to_owned(),
-                    },
-                );
+                let next = c.borrow_mut().dispatch(UiCommand::SetDisplayQuality {
+                    quality: code.to_owned(),
+                });
+                cli_lbl.set_label(&next.dispcal_cli);
             }
         });
     }
@@ -642,7 +759,7 @@ fn build_display_view(
         oled_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().oled_panel_guard;
             if sw.is_active() != live {
-                dispatch_and_refresh(&c, &r, UiCommand::ToggleOledGuard);
+                dispatch_deferred(&c, &r, UiCommand::ToggleOledGuard);
             }
         });
     }
@@ -661,11 +778,11 @@ fn build_display_view(
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
         ccss_row.add_suffix(&open_file_button(
-            s(snap, "display-ccss-import"),
+            s(snap, "action-browse"),
             false,
             s(snap, "display-ccss-import"),
             win,
-            move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportDisplayCcss { path }),
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportDisplayCcss { path }),
         ));
     }
     ccss_row.add_suffix(&action_btn(
@@ -687,11 +804,10 @@ fn build_display_view(
     target_group.add(&ccss_row);
     root.append(&target_group);
 
-    // Manual steps & Wayland native patch bridge
-    let pipe_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "display-section-pipeline"))
-        .build();
-    let pipe_bar = wrap_row();
+    // 3. Manual Step Commands + Live CLI Card
+    let pipe_card = visual_card(s(snap, "display-section-pipeline"), None);
+    pipe_card.append(&cli_preview);
+    let pipe_bar = button_bar();
     for (key, cmd) in [
         ("display-step-dispcal", UiCommand::StartLiveDispcal),
         ("display-step-dispread", UiCommand::StartLiveDispread),
@@ -701,12 +817,12 @@ fn build_display_view(
             UiCommand::StartLiveDisplayProfcheck,
         ),
     ] {
-        pipe_bar.insert(&action_btn(s(snap, key), false, ctrl, refresh, cmd), -1);
+        pipe_bar.append(&action_btn(s(snap, key), false, ctrl, refresh, cmd));
     }
-    pipe_group.add(&pipe_bar);
-    root.append(&pipe_group);
+    pipe_card.append(&pipe_bar);
+    root.append(&pipe_card);
 
-    // Native Wayland Color Management Group
+    // 4. Native Wayland Color Management Group
     let wl = &snap.wayland;
     let wl_desc = if wl.active && wl.has_color_management_v1 {
         format!(
@@ -739,7 +855,7 @@ fn build_display_view(
         dweb_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().display_args.web_port.is_some();
             if sw.is_active() != live {
-                dispatch_and_refresh(&c, &r, UiCommand::ToggleWaylandWebBridge);
+                dispatch_deferred(&c, &r, UiCommand::ToggleWaylandWebBridge);
             }
         });
     }
@@ -773,7 +889,7 @@ fn build_display_view(
         } else {
             s(snap, "wayland-patch-open")
         },
-        !snap.wayland_patch_open,
+        false,
         ctrl,
         refresh,
         if snap.wayland_patch_open {
@@ -785,27 +901,35 @@ fn build_display_view(
     wl_group.add(&patch_row);
     root.append(&wl_group);
 
-    // Adaptive Light/Dark CIE & TRC Charts
-    let charts_row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    charts_row.set_homogeneous(true);
-    charts_row.append(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::DisplayCie, 380.0, 240.0),
-        320,
-        230,
-    ));
-    charts_row.append(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::DisplayTrc, 380.0, 240.0),
-        320,
-        230,
-    ));
-    root.append(&charts_row);
+    // 5. Side-by-side 1:1 pixel-native CIE & TRC Chart Cards
+    let charts_grid = gtk::Grid::new();
+    charts_grid.set_column_homogeneous(true);
+    charts_grid.set_column_spacing(14);
+    charts_grid.set_hexpand(true);
 
-    // Verification & History
-    let ver_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "display-section-verify"))
-        .description(format!(
+    let cie_card = visual_card(
+        if snap.cie_use_uv_1976 {
+            "CIE 1976 u'v'"
+        } else {
+            "CIE 1931 xy"
+        },
+        Some(&format!(
+            "{:.1}% sRGB · {:.1}% P3 · {:.1}% Adobe RGB",
+            snap.srgb_coverage_pct, snap.p3_coverage_pct, snap.adobe_rgb_coverage_pct
+        )),
+    );
+    cie_card.append(&live_chart_widget(ctrl, ChartKind::DisplayCie, 300, 230));
+    charts_grid.attach(&cie_card, 0, 0, 1, 1);
+
+    let trc_card = visual_card("1D VCGT / TRC", Some("R / G / B Tone Response"));
+    trc_card.append(&live_chart_widget(ctrl, ChartKind::DisplayTrc, 300, 230));
+    charts_grid.attach(&trc_card, 1, 0, 1, 1);
+    root.append(&charts_grid);
+
+    // 6. Verification & History Drift Card (clean breathing room between charts!)
+    let ver_card = visual_card(
+        s(snap, "display-section-verify"),
+        Some(&format!(
             "ΔE2000 {:.2} · P95 {:.2} · Max {:.2} ({}) · {}",
             snap.verify_mean_de,
             snap.verify_p95_de,
@@ -816,96 +940,74 @@ fn build_display_view(
             } else {
                 s(snap, "verify-fail")
             }
-        ))
-        .build();
-    ver_group.add(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::DeltaEHeatmap, 720.0, 118.0),
-        500,
-        112,
-    ));
-    ver_group.add(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::HistoryTrend, 720.0, 140.0),
-        500,
-        132,
-    ));
+        )),
+    );
+    ver_card.append(&live_chart_widget(ctrl, ChartKind::DeltaEHeatmap, 400, 118));
+    ver_card.append(&live_chart_widget(ctrl, ChartKind::HistoryTrend, 400, 136));
 
-    let export_row = wrap_row();
-    export_row.set_margin_top(10);
-    export_row.insert(
-        &action_btn(
-            s(snap, "display-action-record-history"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::RecordCalibrationSnapshot,
-        ),
-        -1,
-    );
+    let export_row = button_bar();
+    export_row.append(&action_btn(
+        s(snap, "display-action-record-history"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::RecordCalibrationSnapshot,
+    ));
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        export_row.insert(
-            &save_file_button(
-                s(snap, "display-action-export-html"),
-                false,
-                s(snap, "display-action-export-html"),
-                "achroma-verification-report.html",
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ExportHtmlReport { path }),
-            ),
-            -1,
-        );
+        export_row.append(&save_file_button(
+            s(snap, "display-action-export-html"),
+            false,
+            s(snap, "display-action-export-html"),
+            "achroma-verification-report.html",
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ExportHtmlReport { path }),
+        ));
     }
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        export_row.insert(
-            &save_file_button(
-                s(snap, "display-action-export-csv"),
-                false,
-                s(snap, "display-action-export-csv"),
-                "achroma-history.csv",
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ExportHistoryCsv { path }),
-            ),
-            -1,
-        );
-    }
-    export_row.insert(
-        &action_btn(
-            if snap.cie_use_uv_1976 {
-                "CIE 1976 u'v'"
-            } else {
-                "CIE 1931 xy"
-            },
+        export_row.append(&save_file_button(
+            s(snap, "display-action-export-csv"),
             false,
-            ctrl,
-            refresh,
-            UiCommand::ToggleCieMode,
-        ),
-        -1,
-    );
-    export_row.insert(
-        &action_btn(
-            s(snap, "display-action-terminal"),
-            snap.show_terminal_drawer,
-            ctrl,
-            refresh,
-            UiCommand::ToggleTerminalDrawer,
-        ),
-        -1,
-    );
-    ver_group.add(&export_row);
-    root.append(&ver_group);
+            s(snap, "display-action-export-csv"),
+            "achroma-history.csv",
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ExportHistoryCsv { path }),
+        ));
+    }
+    export_row.append(&action_btn(
+        if snap.cie_use_uv_1976 {
+            "CIE 1976 u'v'"
+        } else {
+            "CIE 1931 xy"
+        },
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ToggleCieMode,
+    ));
+    export_row.append(&action_btn(
+        s(snap, "display-action-terminal"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ToggleTerminalDrawer,
+    ));
+    ver_card.append(&export_row);
+    root.append(&ver_card);
 
     if snap.show_terminal_drawer {
-        let pty_group = adw::PreferencesGroup::builder()
-            .title(s(snap, "display-section-terminal"))
-            .description(snap.raw_pty_log.join("\n"))
-            .build();
-        let keys = wrap_row();
+        let pty_card = visual_card(s(snap, "display-section-terminal"), None);
+        let log_lbl = gtk::Label::new(Some(&snap.raw_pty_log.join("\n")));
+        log_lbl.set_halign(gtk::Align::Start);
+        log_lbl.set_wrap(true);
+        log_lbl.set_selectable(true);
+        log_lbl.add_css_class("achroma-mono");
+        pty_card.append(&log_lbl);
+
+        let keys = button_bar();
         for (key_ftl, cmd) in [
             (
                 "pty-key-space",
@@ -931,10 +1033,10 @@ fn build_display_view(
                 },
             ),
         ] {
-            keys.insert(&action_btn(s(snap, key_ftl), false, ctrl, refresh, cmd), -1);
+            keys.append(&action_btn(s(snap, key_ftl), false, ctrl, refresh, cmd));
         }
-        pty_group.add(&keys);
-        root.append(&pty_group);
+        pty_card.append(&keys);
+        root.append(&pty_card);
     }
 }
 
@@ -944,10 +1046,10 @@ fn build_uniformity_subview(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
-    let group = adw::PreferencesGroup::builder()
-        .title(s(snap, "uniformity-title"))
-        .description(format!(
-            "{} · Max Lum Δ {:.1}% · Max ΔE {:.2} · {}",
+    let card = visual_card(
+        s(snap, "uniformity-title"),
+        Some(&format!(
+            "{} · Max ΔLum {:.1}% · Max ΔE {:.2} · {}",
             s(snap, "uniformity-criterion"),
             snap.uniformity_max_lum_delta_pct,
             snap.uniformity_max_de,
@@ -956,68 +1058,58 @@ fn build_uniformity_subview(
             } else {
                 s(snap, "verify-fail")
             }
-        ))
-        .build();
+        )),
+    );
 
-    let bar = wrap_row();
-    bar.insert(
-        &action_btn(
-            s(snap, "uniformity-grid-9"),
-            snap.uniformity_side == 3,
-            ctrl,
-            refresh,
-            UiCommand::SetUniformityGridSize { side: 3 },
-        ),
-        -1,
-    );
-    bar.insert(
-        &action_btn(
-            s(snap, "uniformity-grid-25"),
-            snap.uniformity_side == 5,
-            ctrl,
-            refresh,
-            UiCommand::SetUniformityGridSize { side: 5 },
-        ),
-        -1,
-    );
-    bar.insert(
-        &action_btn(
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    toolbar.append(&segmented_bar(
+        &[
+            (
+                s(snap, "uniformity-grid-9"),
+                snap.uniformity_side == 3,
+                UiCommand::SetUniformityGridSize { side: 3 },
+            ),
+            (
+                s(snap, "uniformity-grid-25"),
+                snap.uniformity_side == 5,
+                UiCommand::SetUniformityGridSize { side: 5 },
+            ),
+        ],
+        ctrl,
+        refresh,
+    ));
+
+    let act_bar = button_bar();
+    act_bar.append(&action_btn(
+        &format!(
+            "{} ({},{})",
             s(snap, "uniformity-measure-cell"),
-            true,
-            ctrl,
-            refresh,
-            UiCommand::UniformityMeasureCell,
+            snap.uniformity_selected_row + 1,
+            snap.uniformity_selected_col + 1
         ),
-        -1,
-    );
-    bar.insert(
-        &action_btn(
-            s(snap, "uniformity-measure-demo"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::UniformityPopulateDemo,
-        ),
-        -1,
-    );
-    bar.insert(
-        &action_btn(
-            s(snap, "uniformity-reset"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::UniformityReset,
-        ),
-        -1,
-    );
-    group.add(&bar);
+        true,
+        ctrl,
+        refresh,
+        UiCommand::UniformityMeasureCell,
+    ));
+    act_bar.append(&action_btn(
+        s(snap, "uniformity-measure-demo"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::UniformityPopulateDemo,
+    ));
+    act_bar.append(&action_btn(
+        s(snap, "uniformity-reset"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::UniformityReset,
+    ));
+    toolbar.append(&act_bar);
+    card.append(&toolbar);
 
-    let area = chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::DisplayUniformity, 680.0, 320.0),
-        520,
-        300,
-    );
+    let area = live_chart_widget(ctrl, ChartKind::DisplayUniformity, 480, 320);
     let side = snap.uniformity_side.max(3);
     let click = gtk::GestureClick::new();
     {
@@ -1033,12 +1125,12 @@ fn build_uniformity_subview(
             let row = ((y / h) * f64::from(side))
                 .floor()
                 .clamp(0.0, f64::from(side - 1)) as u8;
-            dispatch_and_refresh(&c, &r, UiCommand::UniformitySelectCell { row, col });
+            dispatch_deferred(&c, &r, UiCommand::UniformitySelectCell { row, col });
         });
     }
     area.add_controller(click);
-    group.add(&area);
-    root.append(&group);
+    card.append(&area);
+    root.append(&card);
 }
 
 fn build_printer_view(
@@ -1048,24 +1140,34 @@ fn build_printer_view(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
-    root.append(&kpi_strip(&[
+    root.append(&kpi_grid(&[
         (
             s(snap, "printer-paper-size"),
-            snap.printer_paper_size.clone(),
-        ),
-        ("Space", snap.printer_color_space.clone()),
-        (
-            "Patches",
-            format!("{} ({}p)", snap.printer_total_patches, snap.printer_pages),
+            format!("{} · {}p", snap.printer_paper_size, snap.printer_pages),
+            None,
         ),
         (
-            "Progress",
+            s(snap, "kpi-space"),
+            snap.printer_color_space.to_uppercase(),
+            None,
+        ),
+        (
+            s(snap, "kpi-patches"),
             format!(
-                "Row {} ({}/{})",
+                "{} ({}×{})",
+                snap.printer_total_patches, snap.printer_rows_per_page, snap.printer_cols_per_row
+            ),
+            None,
+        ),
+        (
+            s(snap, "kpi-progress"),
+            format!(
+                "{} ({}/{})",
                 snap.printer_active_row_label,
                 snap.printer_completed_rows,
                 snap.printer_rows_per_page
             ),
+            None,
         ),
     ]));
 
@@ -1082,7 +1184,7 @@ fn build_printer_view(
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
         name_entry.connect_apply(move |e| {
-            dispatch_and_refresh(
+            dispatch_deferred(
                 &c,
                 &r,
                 UiCommand::SetPrinterProjectName {
@@ -1113,7 +1215,7 @@ fn build_printer_view(
                 _ => "A4",
             };
             if c.borrow().state().printer.paper_size != p {
-                dispatch_and_refresh(&c, &r, UiCommand::SetPrinterPaperSize { paper: p.into() });
+                dispatch_deferred(&c, &r, UiCommand::SetPrinterPaperSize { paper: p.into() });
             }
         });
     }
@@ -1121,7 +1223,7 @@ fn build_printer_view(
 
     let cs_model = gtk::StringList::new(&["RGB", "CMYK", "Grayscale"]);
     let cs_row = adw::ComboRow::builder()
-        .title("Color Space")
+        .title(s(snap, "printer-color-space"))
         .model(&cs_model)
         .selected(
             match snap.printer_color_space.to_ascii_lowercase().as_str() {
@@ -1137,7 +1239,7 @@ fn build_printer_view(
         cs_row.connect_selected_notify(move |row| {
             let sp = match row.selected() {
                 1 => "cmyk",
-                2 => "gray",
+                2 => "grayscale",
                 _ => "rgb",
             };
             if !c
@@ -1146,11 +1248,69 @@ fn build_printer_view(
                 .printer_color_space
                 .eq_ignore_ascii_case(sp)
             {
-                dispatch_and_refresh(&c, &r, UiCommand::SetPrinterColorSpace { space: sp.into() });
+                dispatch_deferred(&c, &r, UiCommand::SetPrinterColorSpace { space: sp.into() });
             }
         });
     }
     chart_group.add(&cs_row);
+
+    let inst_model = gtk::StringList::new(&["i1Pro", "ColorMunki", "SpyderPrint"]);
+    let inst_row = adw::ComboRow::builder()
+        .title(s(snap, "printer-instrument"))
+        .model(&inst_model)
+        .selected(match snap.printer_instrument_code.as_str() {
+            "CM" => 1,
+            "SP" => 2,
+            _ => 0,
+        })
+        .build();
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        inst_row.connect_selected_notify(move |row| {
+            let inst = match row.selected() {
+                1 => "CM",
+                2 => "SP",
+                _ => "i1",
+            };
+            if c.borrow().state().printer.instrument_code != inst {
+                dispatch_deferred(
+                    &c,
+                    &r,
+                    UiCommand::SetPrinterInstrument {
+                        instrument: inst.into(),
+                    },
+                );
+            }
+        });
+    }
+    chart_group.add(&inst_row);
+
+    let patch_model = gtk::StringList::new(&["210", "480", "960"]);
+    let patch_row = adw::ComboRow::builder()
+        .title(s(snap, "printer-patches"))
+        .model(&patch_model)
+        .selected(match snap.printer_total_patches {
+            210 => 0,
+            960 => 2,
+            _ => 1,
+        })
+        .build();
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        patch_row.connect_selected_notify(move |row| {
+            let count = match row.selected() {
+                0 => 210,
+                2 => 960,
+                _ => 480,
+            };
+            if c.borrow().state().printer.total_patches != count {
+                dispatch_deferred(&c, &r, UiCommand::SetPrinterPatchCount { count });
+            }
+        });
+    }
+    chart_group.add(&patch_row);
 
     let fwa_row = adw::SwitchRow::builder()
         .title(s(snap, "printer-fwa-toggle"))
@@ -1163,7 +1323,7 @@ fn build_printer_view(
         fwa_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().printer.fwa_compensation;
             if sw.is_active() != live {
-                dispatch_and_refresh(
+                dispatch_deferred(
                     &c,
                     &r,
                     UiCommand::SetPrinterFwa {
@@ -1174,74 +1334,56 @@ fn build_printer_view(
         });
     }
     chart_group.add(&fwa_row);
-
-    let io_row = wrap_row();
-    io_row.set_margin_top(8);
-    {
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        io_row.insert(
-            &save_file_button(
-                s(snap, "printer-action-save-proj"),
-                false,
-                s(snap, "printer-action-save-proj"),
-                &format!("{}.colproj", snap.printer_project_name),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ExportColProj { path }),
-            ),
-            -1,
-        );
-    }
-    {
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        io_row.insert(
-            &open_file_button(
-                s(snap, "printer-action-open-proj"),
-                false,
-                s(snap, "printer-action-open-proj"),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportColProj { path }),
-            ),
-            -1,
-        );
-    }
-    {
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        io_row.insert(
-            &save_file_button(
-                s(snap, "printer-action-export-tiff"),
-                true,
-                s(snap, "printer-action-export-tiff"),
-                "printer_chart_untagged16.tif",
-                win,
-                move |path| {
-                    dispatch_and_refresh(&c, &r, UiCommand::ExportUntaggedChartTiff { path })
-                },
-            ),
-            -1,
-        );
-    }
-    chart_group.add(&io_row);
     root.append(&chart_group);
 
-    // Strip Workbench with click-any-row-to-rescan!
-    let strip_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "printer-section-workbench"))
-        .description(
+    let io_bar = button_bar();
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        io_bar.append(&save_file_button(
+            s(snap, "printer-action-export-tiff"),
+            true,
+            s(snap, "printer-action-export-tiff"),
+            "printer_chart_untagged16.tif",
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ExportUntaggedChartTiff { path }),
+        ));
+    }
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        io_bar.append(&save_file_button(
+            s(snap, "printer-action-save-proj"),
+            false,
+            s(snap, "printer-action-save-proj"),
+            &format!("{}.colproj", snap.printer_project_name),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ExportColProj { path }),
+        ));
+    }
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        io_bar.append(&open_file_button(
+            s(snap, "printer-action-open-proj"),
+            false,
+            s(snap, "printer-action-open-proj"),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportColProj { path }),
+        ));
+    }
+    root.append(&io_bar);
+
+    // Dedicated Strip Scan Workbench Card (click any row to rescan!)
+    let strip_card = visual_card(
+        s(snap, "printer-section-workbench"),
+        Some(
             snap.printer_status_note
                 .as_deref()
                 .unwrap_or(s(snap, "printer-rescan-row-hint")),
-        )
-        .build();
-
-    let strip_area = chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::PrinterStrips, 700.0, 220.0),
-        520,
-        210,
+        ),
     );
+    let strip_area = live_chart_widget(ctrl, ChartKind::PrinterStrips, 480, 240);
     let total_rows = snap.printer_rows_per_page.clamp(1, 24);
     let click = gtk::GestureClick::new();
     {
@@ -1250,58 +1392,53 @@ fn build_printer_view(
         let area_c = strip_area.clone();
         click.connect_pressed(move |_, _, _, y| {
             let h = f64::from(area_c.height().max(1));
-            let row = ((y / h) * f64::from(total_rows))
-                .floor()
-                .clamp(0.0, f64::from(total_rows - 1)) as u32;
-            dispatch_and_refresh(&c, &r, UiCommand::PrinterSelectRowForRescan { row });
+            let frac = ((y - 10.0) / (h - 20.0)).clamp(0.0, 0.999);
+            let row = (frac * f64::from(total_rows)).floor() as u32;
+            dispatch_deferred(&c, &r, UiCommand::PrinterSelectRowForRescan { row });
         });
     }
     strip_area.add_controller(click);
-    strip_group.add(&strip_area);
+    strip_card.append(&strip_area);
 
-    let act_row = wrap_row();
-    act_row.set_margin_top(8);
-    for (key, suggested, cmd) in [
+    let sim_bar = button_bar();
+    for (key, cmd) in [
         (
             "printer-action-scan-ok",
-            true,
             UiCommand::PrinterSimulateStripPass,
         ),
         (
             "printer-action-scan-err",
-            false,
             UiCommand::PrinterSimulateStripSpeedError,
         ),
         (
             "printer-action-white-tile",
-            false,
             UiCommand::PrinterCalibrateWhiteTile,
         ),
-        (
-            "printer-step-targen",
-            false,
-            UiCommand::StartLivePrinterTargen,
-        ),
+    ] {
+        sim_bar.append(&action_btn(s(snap, key), false, ctrl, refresh, cmd));
+    }
+    strip_card.append(&sim_bar);
+    root.append(&strip_card);
+
+    // Closed-Loop Argyll Printer Pipeline Card
+    let pipe_card = visual_card(
+        s(snap, "printer-section-pipeline"),
+        Some(&snap.printer_targen_cli),
+    );
+    let pipe_bar = button_bar();
+    for (key, cmd) in [
+        ("printer-step-targen", UiCommand::StartLivePrinterTargen),
         (
             "printer-step-printtarg",
-            false,
             UiCommand::StartLivePrinterPrinttarg,
         ),
-        (
-            "printer-step-chartread",
-            false,
-            UiCommand::StartLiveChartread,
-        ),
-        (
-            "printer-step-colprof",
-            false,
-            UiCommand::StartLivePrinterColprof,
-        ),
+        ("printer-step-chartread", UiCommand::StartLiveChartread),
+        ("printer-step-colprof", UiCommand::StartLivePrinterColprof),
     ] {
-        act_row.insert(&action_btn(s(snap, key), suggested, ctrl, refresh, cmd), -1);
+        pipe_bar.append(&action_btn(s(snap, key), false, ctrl, refresh, cmd));
     }
-    strip_group.add(&act_row);
-    root.append(&strip_group);
+    pipe_card.append(&pipe_bar);
+    root.append(&pipe_card);
 }
 
 fn build_scanner_view(
@@ -1311,140 +1448,176 @@ fn build_scanner_view(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
-    let outliers = if snap.scanner_flagged_patches.is_empty() {
+    let outliers_text = if snap.scanner_flagged_patches.is_empty() {
         "0".to_owned()
-    } else {
+    } else if snap.scanner_flagged_patches.len() <= 3 {
         snap.scanner_flagged_patches.join(", ")
+    } else {
+        format!(
+            "{} ({}…)",
+            snap.scanner_flagged_patches.len(),
+            snap.scanner_flagged_patches[..2].join(", ")
+        )
     };
-    root.append(&kpi_strip(&[
-        ("File", snap.scanner_image_label.clone()),
+
+    root.append(&kpi_grid(&[
+        (s(snap, "kpi-file"), snap.scanner_image_label.clone(), None),
         (
-            "Resolution",
+            s(snap, "kpi-resolution"),
             format!(
-                "{}×{} ({}-bit)",
+                "{}×{} · {}-bit",
                 snap.scanner_image_width, snap.scanner_image_height, snap.scanner_image_bpp
             ),
+            None,
         ),
         (
-            "Zoom / Margin",
+            s(snap, "kpi-zoom"),
             format!(
                 "{:.0}% / {:.0}%",
                 snap.scanner_zoom * 100.0,
                 snap.scanner_inner_shrink * 100.0
             ),
+            None,
         ),
-        ("Outliers", outliers),
+        (
+            s(snap, "kpi-outliers"),
+            outliers_text,
+            Some(snap.scanner_flagged_patches.is_empty()),
+        ),
     ]));
 
-    let target_group = adw::PreferencesGroup::builder()
+    // Target Template & Files Form
+    let cfg_group = adw::PreferencesGroup::builder()
         .title(s(snap, "scanner-section-target"))
         .build();
 
-    let ctrl_row = wrap_row();
+    let tpl_model =
+        gtk::StringList::new(&["IT8.7/2", "IT8.7/1", "ColorChecker 24", "ColorChecker SG"]);
+    let tpl_row = adw::ComboRow::builder()
+        .title(s(snap, "scanner-target-label"))
+        .subtitle(&snap.scanner_target_cht)
+        .model(&tpl_model)
+        .selected(match snap.scanner_target_kind.as_str() {
+            "It871Transmissive" => 1,
+            "ColorChecker24" => 2,
+            "ColorCheckerSg" => 3,
+            _ => 0,
+        })
+        .build();
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        ctrl_row.insert(
-            &open_file_button(
-                s(snap, "scanner-action-import-tiff"),
-                true,
-                s(snap, "scanner-action-import-tiff"),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportScannerTiff { path }),
-            ),
-            -1,
-        );
+        tpl_row.connect_selected_notify(move |row| {
+            let kind = match row.selected() {
+                1 => "it8_7_1",
+                2 => "cc24",
+                3 => "ccsg",
+                _ => "it8_7_2",
+            };
+            dispatch_deferred(&c, &r, UiCommand::SetScannerTarget { kind: kind.into() });
+        });
     }
-    {
-        let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
-        ctrl_row.insert(
-            &open_file_button(
-                s(snap, "scanner-action-import-ref"),
-                false,
-                s(snap, "scanner-action-import-ref"),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::SetScannerRefPath { path }),
-            ),
-            -1,
-        );
-    }
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-mode-corners"),
-            !snap.scanner_pan_mode,
-            ctrl,
-            refresh,
-            UiCommand::ScannerSetPanMode { pan_mode: false },
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-mode-pan"),
-            snap.scanner_pan_mode,
-            ctrl,
-            refresh,
-            UiCommand::ScannerSetPanMode { pan_mode: true },
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-zoom-in"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::ScannerZoomBy { factor: 1.25 },
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-zoom-out"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::ScannerZoomBy { factor: 0.8 },
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-action-reset-view"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::ScannerResetView,
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-step-scanin"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::StartLiveScannerScanin,
-        ),
-        -1,
-    );
-    ctrl_row.insert(
-        &action_btn(
-            s(snap, "scanner-step-colprof"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::StartLiveScannerColprof,
-        ),
-        -1,
-    );
-    target_group.add(&ctrl_row);
-    root.append(&target_group);
+    cfg_group.add(&tpl_row);
+    root.append(&cfg_group);
 
-    // Localized neutral-gray viewport stage (never forces global window dark!)
-    let stage_w: i32 = 580;
-    let stage_h: i32 = 360;
+    // Row 1: Primary file import + mode segmented toggle + Argyll steps
+    let bar1 = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        bar1.append(&open_file_button(
+            s(snap, "scanner-action-import-tiff"),
+            true,
+            s(snap, "scanner-action-import-tiff"),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportScannerTiff { path }),
+        ));
+    }
+    {
+        let c = Rc::clone(ctrl);
+        let r = Rc::clone(refresh);
+        bar1.append(&open_file_button(
+            s(snap, "scanner-action-import-ref"),
+            false,
+            s(snap, "scanner-action-import-ref"),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::SetScannerRefPath { path }),
+        ));
+    }
+    bar1.append(&segmented_bar(
+        &[
+            (
+                s(snap, "scanner-mode-corners"),
+                !snap.scanner_pan_mode,
+                UiCommand::ScannerSetPanMode { pan_mode: false },
+            ),
+            (
+                s(snap, "scanner-mode-pan"),
+                snap.scanner_pan_mode,
+                UiCommand::ScannerSetPanMode { pan_mode: true },
+            ),
+        ],
+        ctrl,
+        refresh,
+    ));
+    root.append(&bar1);
+
+    // Row 2: Zoom / Margin / Reset / Pipeline
+    let bar2 = button_bar();
+    bar2.append(&action_btn(
+        s(snap, "scanner-zoom-in"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ScannerZoomBy { factor: 1.25 },
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-zoom-out"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ScannerZoomBy { factor: 0.8 },
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-margin-down"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::AdjustScannerShrink { delta: -0.05 },
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-margin-up"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::AdjustScannerShrink { delta: 0.05 },
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-action-reset-view"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ScannerResetView,
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-step-scanin"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerScanin,
+    ));
+    bar2.append(&action_btn(
+        s(snap, "scanner-step-colprof"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerColprof,
+    ));
+    root.append(&bar2);
+
+    // Localized neutral-gray 16-bit optical stage with 60fps IN-PLACE drag & pan!
+    let stage_w: i32 = 560;
+    let stage_h: i32 = 350;
     let rgba = ctrl
         .borrow()
         .render_scanner_rgba(stage_w as u32, stage_h as u32);
@@ -1452,16 +1625,27 @@ fn build_scanner_view(
     let pic = gtk::Picture::for_paintable(&bg_tex);
     pic.set_size_request(stage_w, stage_h);
 
-    let overlay_dl =
-        ctrl.borrow()
-            .build_chart(ChartKind::ScannerOverlay, stage_w as f32, stage_h as f32);
+    let overlay_dl: Rc<RefCell<DrawList>> = Rc::new(RefCell::new(ctrl.borrow().build_chart(
+        ChartKind::ScannerOverlay,
+        stage_w as f32,
+        stage_h as f32,
+    )));
     let draw_area = gtk::DrawingArea::builder()
         .content_width(stage_w)
         .content_height(stage_h)
         .build();
-    draw_area.set_draw_func(move |_area, cr, _, _| {
-        draw_list_on_cairo(cr, &overlay_dl);
-    });
+    {
+        let dl_ref = Rc::clone(&overlay_dl);
+        draw_area.set_draw_func(move |_area, cr, _, _| {
+            draw_list_on_cairo(cr, &dl_ref.borrow());
+        });
+    }
+
+    let loupe_pic = gtk::Picture::new();
+    loupe_pic.set_size_request(148, 148);
+    if let Some(loupe_rgba) = ctrl.borrow().render_scanner_loupe_rgba(148) {
+        loupe_pic.set_paintable(Some(&rgba_to_texture(loupe_rgba, 148, 148)));
+    }
 
     type ScannerDragTuple = (usize, f64, f64, f64, f64);
     let drag = gtk::GestureDrag::new();
@@ -1470,6 +1654,9 @@ fn build_scanner_view(
     {
         let c = Rc::clone(ctrl);
         let ds = Rc::clone(&drag_state);
+        let dl_ref = Rc::clone(&overlay_dl);
+        let da_ref = draw_area.clone();
+        let lp_ref = loupe_pic.clone();
         drag.connect_drag_begin(move |_, start_x, start_y| {
             if pan_mode {
                 *ds.borrow_mut() = Some((0, start_x, start_y, 0.0, 0.0));
@@ -1503,12 +1690,22 @@ fn build_scanner_view(
                 v,
                 dragging: true,
             });
+            *dl_ref.borrow_mut() =
+                c.borrow()
+                    .build_chart(ChartKind::ScannerOverlay, stage_w as f32, stage_h as f32);
+            da_ref.queue_draw();
+            if let Some(l_rgba) = c.borrow().render_scanner_loupe_rgba(148) {
+                lp_ref.set_paintable(Some(&rgba_to_texture(l_rgba, 148, 148)));
+            }
         });
     }
     {
         let c = Rc::clone(ctrl);
-        let r = Rc::clone(refresh);
         let ds = Rc::clone(&drag_state);
+        let pic_ref = pic.clone();
+        let dl_ref = Rc::clone(&overlay_dl);
+        let da_ref = draw_area.clone();
+        let lp_ref = loupe_pic.clone();
         drag.connect_drag_update(move |_, ox, oy| {
             let mut slot = ds.borrow_mut();
             if let Some((idx, sx, sy, last_ox, last_oy)) = *slot {
@@ -1518,7 +1715,17 @@ fn build_scanner_view(
                     let dv = -((oy - last_oy) as f32 / stage_h as f32) / zoom;
                     *slot = Some((idx, sx, sy, ox, oy));
                     drop(slot);
-                    dispatch_and_refresh(&c, &r, UiCommand::ScannerPanBy { du, dv });
+                    c.borrow_mut().dispatch(UiCommand::ScannerPanBy { du, dv });
+                    let new_rgba = c
+                        .borrow()
+                        .render_scanner_rgba(stage_w as u32, stage_h as u32);
+                    pic_ref.set_paintable(Some(&rgba_to_texture(new_rgba, stage_w, stage_h)));
+                    *dl_ref.borrow_mut() = c.borrow().build_chart(
+                        ChartKind::ScannerOverlay,
+                        stage_w as f32,
+                        stage_h as f32,
+                    );
+                    da_ref.queue_draw();
                 } else {
                     let (u, v) = c.borrow().state().scanner.viewport_to_norm(
                         (sx + ox) as f32,
@@ -1527,16 +1734,21 @@ fn build_scanner_view(
                         stage_h as f32,
                     );
                     drop(slot);
-                    dispatch_and_refresh(
-                        &c,
-                        &r,
-                        UiCommand::ScannerMoveCorner {
-                            index: idx,
-                            u,
-                            v,
-                            dragging: true,
-                        },
+                    c.borrow_mut().dispatch(UiCommand::ScannerMoveCorner {
+                        index: idx,
+                        u,
+                        v,
+                        dragging: true,
+                    });
+                    *dl_ref.borrow_mut() = c.borrow().build_chart(
+                        ChartKind::ScannerOverlay,
+                        stage_w as f32,
+                        stage_h as f32,
                     );
+                    da_ref.queue_draw();
+                    if let Some(l_rgba) = c.borrow().render_scanner_loupe_rgba(148) {
+                        lp_ref.set_paintable(Some(&rgba_to_texture(l_rgba, 148, 148)));
+                    }
                 }
             }
         });
@@ -1548,7 +1760,7 @@ fn build_scanner_view(
         drag.connect_drag_end(move |_, _, _| {
             *ds.borrow_mut() = None;
             if !pan_mode {
-                dispatch_and_refresh(&c, &r, UiCommand::ScannerEndDrag);
+                dispatch_deferred(&c, &r, UiCommand::ScannerEndDrag);
             }
         });
     }
@@ -1559,28 +1771,30 @@ fn build_scanner_view(
     overlay.add_overlay(&draw_area);
 
     let canvas_box = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    canvas_box.add_css_class("neutral-stage");
+    canvas_box.add_css_class("achroma-stage-dark");
     canvas_box.append(&overlay);
 
-    let loupe_col = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let loupe_col = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let corner_btns = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     for (idx, lbl) in ["TL", "TR", "BR", "BL"].into_iter().enumerate() {
-        corner_btns.append(&action_btn(
+        let btn = action_btn(
             lbl,
-            snap.scanner_active_corner == Some(idx),
+            false,
             ctrl,
             refresh,
             UiCommand::ScannerSelectCorner { index: Some(idx) },
-        ));
+        );
+        if snap.scanner_active_corner == Some(idx) {
+            btn.add_css_class("stage-active");
+        }
+        corner_btns.append(&btn);
     }
     loupe_col.append(&corner_btns);
-    if let Some(loupe_rgba) = ctrl.borrow().render_scanner_loupe_rgba(148) {
-        let tex = rgba_to_texture(loupe_rgba, 148, 148);
-        let lp = gtk::Picture::for_paintable(&tex);
-        lp.set_size_request(148, 148);
-        loupe_col.append(&gtk::Label::new(Some(s(snap, "scanner-loupe-label"))));
-        loupe_col.append(&lp);
-    }
+    let loupe_lbl = gtk::Label::new(Some(s(snap, "scanner-loupe-label")));
+    loupe_lbl.set_halign(gtk::Align::Start);
+    loupe_lbl.add_css_class("caption");
+    loupe_col.append(&loupe_lbl);
+    loupe_col.append(&loupe_pic);
     canvas_box.append(&loupe_col);
     root.append(&canvas_box);
 }
@@ -1591,96 +1805,195 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
         .map(|d| format!("{d:.2}"))
         .unwrap_or_else(|| "—".to_owned());
 
-    // Top KPI Strip
-    root.append(&kpi_strip(&[
+    // Compact 4-column KPI strip
+    root.append(&kpi_grid(&[
         (
             s(snap, "spot-luminance"),
             format!("{:.1} cd/m²", snap.spot_xyz[1]),
+            None,
         ),
-        (s(snap, "spot-cct"), format!("{:.0} K", snap.spot_cct_k)),
-        ("Lux", format!("{:.0} lx", snap.spot_lux)),
-        (s(snap, "spot-de"), de_str),
+        (
+            s(snap, "spot-cct"),
+            format!("{:.0} K", snap.spot_cct_k),
+            None,
+        ),
+        (s(snap, "spot-de"), de_str, None),
         (
             s(snap, "spot-cri"),
             format!("Ra {:.0} · R9 {:.0}", snap.spot_cri_ra, snap.spot_cri_r9),
+            None,
         ),
     ]));
 
-    // Measured | Reference Split Color Swatch inside localized neutral surround
+    // Refined localized neutral-gray swatch comparison stage
+    let stage = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    stage.add_css_class("achroma-stage-dark");
+
+    let stage_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let stage_t = gtk::Label::new(Some(s(snap, "spot-swatch-stage-title")));
+    stage_t.add_css_class("heading");
+    stage_t.set_halign(gtk::Align::Start);
+    let coords_lbl = gtk::Label::new(Some(&format!(
+        "xy ({:.4}, {:.4}) · u'v' ({:.4}, {:.4}) · {:.0} lx",
+        snap.spot_xy[0], snap.spot_xy[1], snap.spot_uv[0], snap.spot_uv[1], snap.spot_lux
+    )));
+    coords_lbl.set_hexpand(true);
+    coords_lbl.set_halign(gtk::Align::End);
+    coords_lbl.add_css_class("caption");
+    coords_lbl.add_css_class("dim-label");
+    stage_hdr.append(&stage_t);
+    stage_hdr.append(&coords_lbl);
+    stage.append(&stage_hdr);
+
     let swatch_area = gtk::DrawingArea::builder()
-        .content_width(680)
-        .content_height(64)
+        .content_width(480)
+        .content_height(74)
         .hexpand(true)
         .build();
     let m_rgb = snap.spot_swatch_rgb;
-    let r_rgb = snap.spot_ref_swatch_rgb.unwrap_or(m_rgb);
-    let m_lbl = s(snap, "spot-swatch-measured").to_owned();
-    let r_lbl = s(snap, "spot-swatch-reference").to_owned();
+    let ref_opt = snap.spot_ref_swatch_rgb;
+    let m_lbl = format!(
+        "{}  #{:02X}{:02X}{:02X}",
+        s(snap, "spot-swatch-measured"),
+        m_rgb[0],
+        m_rgb[1],
+        m_rgb[2]
+    );
+    let r_lbl = match ref_opt {
+        Some(r) => format!(
+            "{}  #{:02X}{:02X}{:02X}",
+            s(snap, "spot-swatch-reference"),
+            r[0],
+            r[1],
+            r[2]
+        ),
+        None => s(snap, "spot-no-ref").to_owned(),
+    };
     swatch_area.set_draw_func(move |_, cr, w, h| {
         let wf = f64::from(w);
         let hf = f64::from(h);
+        let half = wf * 0.5;
+
+        // Left: Measured swatch
         cr.set_source_rgb(
             f64::from(m_rgb[0]) / 255.0,
             f64::from(m_rgb[1]) / 255.0,
             f64::from(m_rgb[2]) / 255.0,
         );
-        cr.rectangle(0.0, 0.0, wf * 0.5, hf);
+        cr.rectangle(0.0, 0.0, half - 1.0, hf);
         let _ = cr.fill();
+
+        // Right: Reference swatch (muted dark neutral when unset)
+        let r_rgb = ref_opt.unwrap_or([0x36, 0x36, 0x3A]);
         cr.set_source_rgb(
             f64::from(r_rgb[0]) / 255.0,
             f64::from(r_rgb[1]) / 255.0,
             f64::from(r_rgb[2]) / 255.0,
         );
-        cr.rectangle(wf * 0.5, 0.0, wf * 0.5, hf);
+        cr.rectangle(half + 1.0, 0.0, half - 1.0, hf);
         let _ = cr.fill();
-        cr.set_source_rgb(0.12, 0.12, 0.12);
+
+        // Center divider
+        cr.set_source_rgb(0.12, 0.12, 0.13);
+        cr.rectangle(half - 1.0, 0.0, 2.0, hf);
+        let _ = cr.fill();
+
+        // Automatic WCAG contrast text color on each half
+        let lum_m =
+            0.299 * f64::from(m_rgb[0]) + 0.587 * f64::from(m_rgb[1]) + 0.114 * f64::from(m_rgb[2]);
+        let lum_r =
+            0.299 * f64::from(r_rgb[0]) + 0.587 * f64::from(r_rgb[1]) + 0.114 * f64::from(r_rgb[2]);
+
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
         cr.set_font_size(12.0);
-        cr.move_to(12.0, hf * 0.55);
+        if lum_m > 140.0 {
+            cr.set_source_rgb(0.10, 0.10, 0.12);
+        } else {
+            cr.set_source_rgb(0.95, 0.95, 0.96);
+        }
+        cr.move_to(14.0, hf - 14.0);
         let _ = cr.show_text(&m_lbl);
-        cr.move_to(wf * 0.5 + 12.0, hf * 0.55);
+
+        if lum_r > 140.0 {
+            cr.set_source_rgb(0.10, 0.10, 0.12);
+        } else {
+            cr.set_source_rgb(0.92, 0.92, 0.94);
+        }
+        cr.move_to(half + 14.0, hf - 14.0);
         let _ = cr.show_text(&r_lbl);
     });
-    let swatch_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    swatch_frame.add_css_class("neutral-stage");
-    swatch_frame.append(&swatch_area);
-    root.append(&swatch_frame);
+    stage.append(&swatch_area);
 
-    let group = adw::PreferencesGroup::builder()
-        .title(s(snap, "spot-section-live"))
-        .description(format!(
-            "xy ({:.4}, {:.4}) · u'v' ({:.4}, {:.4}) · XYZ ({:.1}, {:.1}, {:.1}) · Lab ({:.1}, {:.1}, {:.1})",
-            snap.spot_xy[0],
-            snap.spot_xy[1],
-            snap.spot_uv[0],
-            snap.spot_uv[1],
-            snap.spot_xyz[0],
-            snap.spot_xyz[1],
-            snap.spot_xyz[2],
-            snap.spot_lab[0],
-            snap.spot_lab[1],
-            snap.spot_lab[2]
-        ))
-        .build();
-
-    group.add(&chart_widget(
-        ctrl.borrow().build_chart(ChartKind::SpotSpd, 720.0, 210.0),
-        520,
-        200,
-    ));
-
-    let advice_row = adw::ActionRow::builder()
-        .title(s(snap, "spot-ambient-advice"))
-        .subtitle(format!("{:.0} cd/m²", snap.spot_recommended_nits))
-        .build();
-    advice_row.add_suffix(&action_btn(
+    let advice_bar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let advice_lbl = gtk::Label::new(Some(&format!(
+        "{}: {:.0} cd/m²  ·  Lab ({:.1}, {:+.1}, {:+.1})",
+        s(snap, "spot-ambient-advice"),
+        snap.spot_recommended_nits,
+        snap.spot_lab[0],
+        snap.spot_lab[1],
+        snap.spot_lab[2]
+    )));
+    advice_lbl.set_hexpand(true);
+    advice_lbl.set_halign(gtk::Align::Start);
+    advice_lbl.add_css_class("caption");
+    advice_bar.append(&advice_lbl);
+    advice_bar.append(&action_btn(
         s(snap, "spot-apply-recommended"),
         false,
         ctrl,
         refresh,
         UiCommand::ApplyRecommendedLuminance,
     ));
-    group.add(&advice_row);
+    stage.append(&advice_bar);
+    root.append(&stage);
 
+    // Rainbow SPD Card + clean action controls
+    let spd_card = visual_card(
+        s(snap, "spot-section-live"),
+        Some(&format!(
+            "XYZ ({:.1}, {:.1}, {:.1}) · CLI: {}",
+            snap.spot_xyz[0], snap.spot_xyz[1], snap.spot_xyz[2], snap.spot_cli
+        )),
+    );
+    spd_card.append(&live_chart_widget(ctrl, ChartKind::SpotSpd, 480, 210));
+
+    let act_bar = button_bar();
+    act_bar.append(&action_btn(
+        s(snap, "spot-action-measure"),
+        true,
+        ctrl,
+        refresh,
+        UiCommand::SpotSimulateReading,
+    ));
+    act_bar.append(&action_btn(
+        s(snap, "spot-action-set-ref"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::SpotSetReference,
+    ));
+    act_bar.append(&action_btn(
+        if snap.spot_ambient_mode {
+            s(snap, "spot-mode-ambient")
+        } else {
+            s(snap, "spot-mode-emissive")
+        },
+        false,
+        ctrl,
+        refresh,
+        UiCommand::SpotToggleAmbient,
+    ));
+    act_bar.append(&action_btn(
+        s(snap, "spot-action-run-live"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveSpotread,
+    ));
+    spd_card.append(&act_bar);
+    root.append(&spd_card);
+
+    let opts = adw::PreferencesGroup::new();
     let cont_row = adw::SwitchRow::builder()
         .title(s(snap, "spot-continuous"))
         .active(snap.spot_continuous_mode)
@@ -1691,60 +2004,12 @@ fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap
         cont_row.connect_active_notify(move |sw| {
             let live = c.borrow().state().spot.continuous_mode;
             if sw.is_active() != live {
-                dispatch_and_refresh(&c, &r, UiCommand::SpotToggleContinuous);
+                dispatch_deferred(&c, &r, UiCommand::SpotToggleContinuous);
             }
         });
     }
-    group.add(&cont_row);
-
-    let row = wrap_row();
-    row.set_margin_top(10);
-    row.insert(
-        &action_btn(
-            s(snap, "spot-action-measure"),
-            true,
-            ctrl,
-            refresh,
-            UiCommand::SpotSimulateReading,
-        ),
-        -1,
-    );
-    row.insert(
-        &action_btn(
-            s(snap, "spot-action-set-ref"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::SpotSetReference,
-        ),
-        -1,
-    );
-    row.insert(
-        &action_btn(
-            if snap.spot_ambient_mode {
-                s(snap, "spot-mode-ambient")
-            } else {
-                s(snap, "spot-mode-emissive")
-            },
-            false,
-            ctrl,
-            refresh,
-            UiCommand::SpotToggleAmbient,
-        ),
-        -1,
-    );
-    row.insert(
-        &action_btn(
-            s(snap, "spot-action-run-live"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::StartLiveSpotread,
-        ),
-        -1,
-    );
-    group.add(&row);
-    root.append(&group);
+    opts.add(&cont_row);
+    root.append(&opts);
 }
 
 fn build_profiles_view(
@@ -1754,29 +2019,26 @@ fn build_profiles_view(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
-    // Segmented Sub-Tab Bar: [ICC Inspector & Compare | 3D LUT (.cube) Export]
-    let sub_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    sub_bar.add_css_class("linked");
-    sub_bar.set_halign(gtk::Align::Start);
-    sub_bar.append(&action_btn(
-        s(snap, "profiles-subtab-inspector"),
-        snap.profiles_subtab != "lut3d",
+    root.append(&segmented_bar(
+        &[
+            (
+                s(snap, "profiles-subtab-inspector"),
+                snap.profiles_subtab != "lut3d",
+                UiCommand::SetProfilesSubtab {
+                    tab: "inspector".into(),
+                },
+            ),
+            (
+                s(snap, "profiles-subtab-lut3d"),
+                snap.profiles_subtab == "lut3d",
+                UiCommand::SetProfilesSubtab {
+                    tab: "lut3d".into(),
+                },
+            ),
+        ],
         ctrl,
         refresh,
-        UiCommand::SetProfilesSubtab {
-            tab: "inspector".into(),
-        },
     ));
-    sub_bar.append(&action_btn(
-        s(snap, "profiles-subtab-lut3d"),
-        snap.profiles_subtab == "lut3d",
-        ctrl,
-        refresh,
-        UiCommand::SetProfilesSubtab {
-            tab: "lut3d".into(),
-        },
-    ));
-    root.append(&sub_bar);
 
     if snap.profiles_subtab == "lut3d" {
         let lut_group = adw::PreferencesGroup::builder()
@@ -1807,7 +2069,7 @@ fn build_profiles_view(
                     _ => "rec709",
                 };
                 if c.borrow().snapshot().lut_source_space != sp {
-                    dispatch_and_refresh(&c, &r, UiCommand::SetLutSourceSpace { space: sp.into() });
+                    dispatch_deferred(&c, &r, UiCommand::SetLutSourceSpace { space: sp.into() });
                 }
             });
         }
@@ -1833,7 +2095,7 @@ fn build_profiles_view(
                     _ => 33,
                 };
                 if c.borrow().state().lut3d.grid_size != sz {
-                    dispatch_and_refresh(&c, &r, UiCommand::SetLutGridSize { size: sz });
+                    dispatch_deferred(&c, &r, UiCommand::SetLutGridSize { size: sz });
                 }
             });
         }
@@ -1863,7 +2125,7 @@ fn build_profiles_view(
                     _ => "relative",
                 };
                 if c.borrow().snapshot().lut_intent != intent {
-                    dispatch_and_refresh(
+                    dispatch_deferred(
                         &c,
                         &r,
                         UiCommand::SetLutIntent {
@@ -1891,7 +2153,7 @@ fn build_profiles_view(
                     snap.lut_source_space, snap.lut_grid_size
                 ),
                 win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ExportCubeLut { path }),
+                move |path| dispatch_deferred(&c, &r, UiCommand::ExportCubeLut { path }),
             ));
         }
         lut_group.add(&exp_row);
@@ -1899,98 +2161,91 @@ fn build_profiles_view(
         return;
     }
 
-    let dir_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "profiles-section-inspector"))
-        .description(format!(
-            "{} · {} / {} · {} B · VCGT {} · MHC2 {} · {:.1}% sRGB / {:.1}% P3",
+    // Inspector Summary Card + Clean Action Bar
+    let insp_card = visual_card(
+        s(snap, "profiles-section-inspector"),
+        Some(&format!(
+            "{} · {} / {} · {} B · VCGT: {} · MHC2: {} · {:.1}% sRGB / {:.1}% P3",
             snap.profile_selected_label,
             snap.profile_class,
             snap.profile_color_space,
             snap.profile_size_bytes,
-            if snap.profile_has_vcgt { "Yes" } else { "No" },
-            if snap.profile_has_mhc2 { "Yes" } else { "No" },
+            if snap.profile_has_vcgt { "✓" } else { "—" },
+            if snap.profile_has_mhc2 { "✓" } else { "—" },
             snap.profile_srgb_pct.unwrap_or(0.0),
             snap.profile_p3_pct.unwrap_or(0.0),
-        ))
-        .build();
+        )),
+    );
 
-    let btn_row = wrap_row();
+    let btn_row = button_bar();
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        btn_row.insert(
-            &open_file_button(
-                s(snap, "profiles-action-import"),
-                true,
-                s(snap, "profiles-action-import"),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportProfile { path }),
-            ),
-            -1,
-        );
+        btn_row.append(&open_file_button(
+            s(snap, "profiles-action-import"),
+            true,
+            s(snap, "profiles-action-import"),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportProfile { path }),
+        ));
     }
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        btn_row.insert(
-            &open_file_button(
-                s(snap, "profiles-action-import-compare"),
-                false,
-                s(snap, "profiles-action-import-compare"),
-                win,
-                move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportCompareProfile { path }),
-            ),
-            -1,
-        );
+        btn_row.append(&open_file_button(
+            s(snap, "profiles-action-import-compare"),
+            false,
+            s(snap, "profiles-action-import-compare"),
+            win,
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportCompareProfile { path }),
+        ));
     }
-    btn_row.insert(
-        &action_btn(
-            s(snap, "profiles-action-compare-p3"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::SetCompareBuiltinP3,
-        ),
-        -1,
-    );
-    btn_row.insert(
-        &action_btn(
-            s(snap, "profiles-action-compare-srgb"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::SetCompareBuiltinSrgb,
-        ),
-        -1,
-    );
-    btn_row.insert(
-        &action_btn(
-            s(snap, "profiles-action-clear-compare"),
-            false,
-            ctrl,
-            refresh,
-            UiCommand::ClearCompareProfile,
-        ),
-        -1,
-    );
-    dir_group.add(&btn_row);
-    root.append(&dir_group);
+    btn_row.append(&action_btn(
+        s(snap, "profiles-action-compare-p3"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::SetCompareBuiltinP3,
+    ));
+    btn_row.append(&action_btn(
+        s(snap, "profiles-action-compare-srgb"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::SetCompareBuiltinSrgb,
+    ));
+    btn_row.append(&action_btn(
+        s(snap, "profiles-action-clear-compare"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::ClearCompareProfile,
+    ));
+    insp_card.append(&btn_row);
+    root.append(&insp_card);
 
-    let charts = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    charts.set_homogeneous(true);
-    charts.append(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::ProfileDualCie, 380.0, 240.0),
-        320,
+    // Dual CIE & TRC Cards (1:1 live pixel aspect ratio)
+    let charts_grid = gtk::Grid::new();
+    charts_grid.set_column_homogeneous(true);
+    charts_grid.set_column_spacing(14);
+    charts_grid.set_hexpand(true);
+
+    let cie_card = visual_card(
+        s(snap, "profiles-section-gamut"),
+        snap.profile_compare_label.as_deref(),
+    );
+    cie_card.append(&live_chart_widget(
+        ctrl,
+        ChartKind::ProfileDualCie,
+        300,
         230,
     ));
-    charts.append(&chart_widget(
-        ctrl.borrow()
-            .build_chart(ChartKind::ProfileTrc, 380.0, 240.0),
-        320,
-        230,
-    ));
-    root.append(&charts);
+    charts_grid.attach(&cie_card, 0, 0, 1, 1);
+
+    let trc_card = visual_card("1D TRC / VCGT", Some(&snap.profile_selected_label));
+    trc_card.append(&live_chart_widget(ctrl, ChartKind::ProfileTrc, 300, 230));
+    charts_grid.attach(&trc_card, 1, 0, 1, 1);
+    root.append(&charts_grid);
 
     if !snap.installed_profiles.is_empty() {
         let sys_group = adw::PreferencesGroup::builder()
@@ -2001,10 +2256,15 @@ fn build_profiles_view(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.clone());
+            let is_active = name == snap.profile_selected_label;
             let row = adw::ActionRow::builder().title(&name).subtitle(p).build();
             row.add_suffix(&action_btn(
-                s(snap, "profiles-section-inspector"),
-                name == snap.profile_selected_label,
+                if is_active {
+                    s(snap, "action-active")
+                } else {
+                    s(snap, "action-inspect")
+                },
+                false,
                 ctrl,
                 refresh,
                 UiCommand::SelectSystemProfile { path: p.clone() },
@@ -2041,6 +2301,7 @@ fn build_instruments_view(
     refresh: &RefreshFn,
     snap: &UiSnapshot,
 ) {
+    // Runtime card (clean status row + separate action toolbar — zero squished text!)
     let rt_group = adw::PreferencesGroup::builder()
         .title(s(snap, "instruments-section-runtime"))
         .description(&snap.argyll_manifest_summary)
@@ -2049,13 +2310,17 @@ fn build_instruments_view(
     let status_sub = if snap.installing_argyll {
         s(snap, "status-downloading")
     } else {
-        s(snap, "settings-about-body")
+        s(snap, "instruments-runtime-hint")
     };
     let status_row = adw::ActionRow::builder()
         .title(&snap.argyll_status)
         .subtitle(status_sub)
         .build();
-    status_row.add_suffix(&action_btn(
+    rt_group.add(&status_row);
+    root.append(&rt_group);
+
+    let rt_bar = button_bar();
+    rt_bar.append(&action_btn(
         s(snap, "instruments-action-download"),
         !snap.argyll_ready,
         ctrl,
@@ -2065,88 +2330,76 @@ fn build_instruments_view(
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        status_row.add_suffix(&open_file_button(
+        rt_bar.append(&open_file_button(
             s(snap, "instruments-action-import-archive"),
             false,
             s(snap, "instruments-action-import-archive"),
             win,
-            move |path| dispatch_and_refresh(&c, &r, UiCommand::ImportArgyllArchive { path }),
+            move |path| dispatch_deferred(&c, &r, UiCommand::ImportArgyllArchive { path }),
         ));
     }
-    status_row.add_suffix(&action_btn(
+    rt_bar.append(&action_btn(
         s(snap, "action-rescan"),
         false,
         ctrl,
         refresh,
         UiCommand::RescanEnvironment,
     ));
-    rt_group.add(&status_row);
-    root.append(&rt_group);
+    root.append(&rt_bar);
 
-    let w_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "instruments-section-wireless"))
-        .description(if snap.wireless_running {
-            format!(
-                "{} · {:.0}% · Seq #{}",
-                snap.wireless_lan_url,
-                snap.wireless_window_scale * 100.0,
-                snap.wireless_sequence
-            )
+    // Wireless LAN Patch Server Card
+    let w_sub = if snap.wireless_running {
+        format!(
+            "{} · {:.0}% · Seq #{}",
+            snap.wireless_lan_url,
+            snap.wireless_window_scale * 100.0,
+            snap.wireless_sequence
+        )
+    } else {
+        s(snap, "wireless-stopped").to_owned()
+    };
+    let w_card = visual_card(s(snap, "instruments-section-wireless"), Some(&w_sub));
+    let w_bar = button_bar();
+    w_bar.append(&action_btn(
+        if snap.wireless_running {
+            s(snap, "wireless-stop")
         } else {
-            s(snap, "wireless-stopped").to_owned()
-        })
-        .build();
-
-    let w_row = wrap_row();
-    w_row.insert(
-        &action_btn(
-            if snap.wireless_running {
-                s(snap, "wireless-stop")
-            } else {
-                s(snap, "wireless-start")
-            },
-            !snap.wireless_running,
-            ctrl,
-            refresh,
-            if snap.wireless_running {
-                UiCommand::StopWirelessServer
-            } else {
-                UiCommand::StartWirelessServer
-            },
-        ),
-        -1,
-    );
+            s(snap, "wireless-start")
+        },
+        !snap.wireless_running,
+        ctrl,
+        refresh,
+        if snap.wireless_running {
+            UiCommand::StopWirelessServer
+        } else {
+            UiCommand::StartWirelessServer
+        },
+    ));
     if snap.wireless_running {
         for (key, r, g, b) in [
             ("wireless-patch-white", 1.0, 1.0, 1.0),
             ("wireless-patch-gray", 0.5, 0.5, 0.5),
             ("wireless-patch-red", 1.0, 0.0, 0.0),
         ] {
-            w_row.insert(
-                &action_btn(
-                    s(snap, key),
-                    false,
-                    ctrl,
-                    refresh,
-                    UiCommand::SetWirelessPatchColor { r, g, b },
-                ),
-                -1,
-            );
+            w_bar.append(&action_btn(
+                s(snap, key),
+                false,
+                ctrl,
+                refresh,
+                UiCommand::SetWirelessPatchColor { r, g, b },
+            ));
         }
     }
-    w_group.add(&w_row);
+    w_card.append(&w_bar);
     if snap.wireless_running {
-        let qr_dl = ctrl
-            .borrow()
-            .build_chart(ChartKind::WirelessQr, 168.0, 168.0);
-        let qr_widget = chart_widget(qr_dl, 168, 168);
+        let qr_widget = live_chart_widget(ctrl, ChartKind::WirelessQr, 176, 176);
         qr_widget.set_hexpand(false);
         qr_widget.set_halign(gtk::Align::Start);
-        qr_widget.set_margin_top(10);
-        w_group.add(&qr_widget);
+        w_card.append(&qr_widget);
     }
-    root.append(&w_group);
+    root.append(&w_card);
 
+    // USB Instruments Group
     let usb_group = adw::PreferencesGroup::builder()
         .title(s(snap, "instruments-section-usb"))
         .build();

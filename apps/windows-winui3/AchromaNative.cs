@@ -220,6 +220,8 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("scanner_target_cht")] public string ScannerTargetCht { get; set; } = "";
     [JsonPropertyName("scanner_inner_shrink")] public float ScannerInnerShrink { get; set; } = 0.8f;
     [JsonPropertyName("scanner_zoom")] public float ScannerZoom { get; set; } = 1.0f;
+    [JsonPropertyName("scanner_pan_u")] public float ScannerPanU { get; set; } = 0.5f;
+    [JsonPropertyName("scanner_pan_v")] public float ScannerPanV { get; set; } = 0.5f;
     [JsonPropertyName("scanner_pan_mode")] public bool ScannerPanMode { get; set; }
     [JsonPropertyName("scanner_image_label")] public string ScannerImageLabel { get; set; } = "";
     [JsonPropertyName("scanner_image_width")] public uint ScannerImageWidth { get; set; }

@@ -78,3 +78,20 @@ struct IOSDrawListCanvas: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 }
+
+/// Live-sized iOS chart wrapper rendering DrawLists at the exact live width/height (1:1 text).
+struct IOSLiveChartView: View {
+    @ObservedObject var store: AchromaIOSStore
+    let kind: String
+    let height: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(Float(geo.size.width), 64)
+            let h = max(Float(height), 48)
+            IOSDrawListCanvas(drawList: store.fetchChart(kind, width: w, height: h))
+                .frame(width: geo.size.width, height: height)
+        }
+        .frame(height: height)
+    }
+}

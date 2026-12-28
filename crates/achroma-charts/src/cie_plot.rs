@@ -158,12 +158,16 @@ pub fn build_cie_comparison_plot_themed(
         });
         if i > 0 {
             dl.push(DrawOp::DrawText {
-                x: gx,
+                x: if i == 4 { width - pad_r } else { gx },
                 y: height - 6.0,
                 text: format!("{:.1}", (t as f64) * max_x),
                 size: 9.5,
                 color: pal.text_muted,
-                align: TextAlign::Center,
+                align: if i == 4 {
+                    TextAlign::Right
+                } else {
+                    TextAlign::Center
+                },
             });
             dl.push(DrawOp::DrawText {
                 x: pad_l - 4.0,

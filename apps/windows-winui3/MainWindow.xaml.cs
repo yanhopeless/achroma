@@ -20,7 +20,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _pollTimer;
     private bool _updatingNav;
     private bool _updatingTheme;
-    private string _lastRoute = "";
+    private string _lastPageKey = "";
+    private string _lastLocale = "";
     private int? _draggingCorner;
     private Point? _lastPanPoint;
     private int _spotTickCount;
@@ -85,7 +86,7 @@ public sealed partial class MainWindow : Window
     {
         if (_updatingTheme) return;
         var idx = ThemeCombo.SelectedIndex;
-        if (idx >= 0 && idx < ThemeSlugs.Length)
+        if (idx >= 0 && idx < ThemeSlugs.Length && ThemeSlugs[idx] != _session.Snapshot.ThemeMode)
         {
             Dispatch(new { type = "set_theme_mode", mode = ThemeSlugs[idx] });
         }
@@ -171,9 +172,10 @@ public sealed partial class MainWindow : Window
     {
         var s = _session.Snapshot;
 
-        var routeChanged = _lastRoute != s.Route;
-        var savedOffset = routeChanged ? 0.0 : MainScroller.VerticalOffset;
-        _lastRoute = s.Route;
+        var pageKey = $"{s.Route}:{s.DisplaySubtab}:{s.ProfilesSubtab}";
+        var pageChanged = _lastPageKey != pageKey;
+        var targetOffset = pageChanged ? 0.0 : MainScroller.VerticalOffset;
+        _lastPageKey = pageKey;
 
         switch (s.ThemeMode)
         {
@@ -199,26 +201,37 @@ public sealed partial class MainWindow : Window
                 break;
         }
 
-        _updatingTheme = true;
-        ThemeCombo.Items.Clear();
-        ThemeCombo.Items.Add(s.T("theme-system"));
-        ThemeCombo.Items.Add(s.T("theme-light"));
-        ThemeCombo.Items.Add(s.T("theme-dark"));
-        ThemeCombo.Items.Add(s.T("theme-neutral-gray"));
+        // Rebuild ThemeCombo items ONLY when locale actually changes (never disrupts open dropdown!)
+        if (_lastLocale != s.Locale)
+        {
+            _lastLocale = s.Locale;
+            _updatingTheme = true;
+            ThemeCombo.Items.Clear();
+            ThemeCombo.Items.Add(s.T("theme-system"));
+            ThemeCombo.Items.Add(s.T("theme-light"));
+            ThemeCombo.Items.Add(s.T("theme-dark"));
+            ThemeCombo.Items.Add(s.T("theme-neutral-gray"));
+            _updatingTheme = false;
+
+            LocaleButton.Content = s.T("locale-switch");
+
+            _updatingNav = true;
+            NavDisplay.Content = s.T("nav-display");
+            NavPrinter.Content = s.T("nav-printer");
+            NavScanner.Content = s.T("nav-scanner");
+            NavSpot.Content = s.T("nav-spot");
+            NavProfiles.Content = s.T("nav-profiles");
+            NavInstruments.Content = s.T("nav-instruments");
+            _updatingNav = false;
+        }
+
         var themeIdx = Array.IndexOf(ThemeSlugs, s.ThemeMode);
-        ThemeCombo.SelectedIndex = themeIdx >= 0 ? themeIdx : 0;
-        _updatingTheme = false;
-
-        LocaleButton.Content = s.T("locale-switch");
-
-        _updatingNav = true;
-        NavDisplay.Content = s.T("nav-display");
-        NavPrinter.Content = s.T("nav-printer");
-        NavScanner.Content = s.T("nav-scanner");
-        NavSpot.Content = s.T("nav-spot");
-        NavProfiles.Content = s.T("nav-profiles");
-        NavInstruments.Content = s.T("nav-instruments");
-        _updatingNav = false;
+        if (themeIdx >= 0 && ThemeCombo.SelectedIndex != themeIdx)
+        {
+            _updatingTheme = true;
+            ThemeCombo.SelectedIndex = themeIdx;
+            _updatingTheme = false;
+        }
 
         WorkflowBreadcrumb.ItemsSource = s.Route == "display"
             ? new[] { s.T("display-section-device"), s.T("display-section-target"), s.T("display-section-verify") }
@@ -235,6 +248,7 @@ public sealed partial class MainWindow : Window
         }
 
         ContentHost.Children.Clear();
+        ContentHost.HorizontalAlignment = HorizontalAlignment.Stretch;
         switch (s.Route)
         {
             case "printer": BuildPrinterPage(s); break;
@@ -246,33 +260,104 @@ public sealed partial class MainWindow : Window
             default: BuildDisplayPage(s); break;
         }
 
-        if (savedOffset > 0.0)
-        {
-            DispatcherQueue.TryEnqueue(() => MainScroller.ChangeView(null, savedOffset, null, true));
-        }
+        DispatcherQueue.TryEnqueue(() => MainScroller.ChangeView(null, targetOffset, null, true));
     }
 
-    private Border MakeKpiTile(UiSnapshotDto s, string label, string value)
+    private Grid MakeKpiGrid(UiSnapshotDto s, params (string Label, string Value, bool? Passed)[] items)
     {
+        var grid = new Grid { ColumnSpacing = 10, HorizontalAlignment = HorizontalAlignment.Stretch };
         var bg = s.EffectiveNeutralGray
             ? new SolidColorBrush(Color.FromArgb(0xFF, 0x26, 0x26, 0x26))
             : (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
         var stroke = s.EffectiveNeutralGray
             ? new SolidColorBrush(Color.FromArgb(0xFF, 0x3D, 0x3D, 0x3D))
             : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"];
-        var sp = new StackPanel { Spacing = 4 };
-        sp.Children.Add(new TextBlock { Text = label, FontSize = 11, Opacity = 0.72 });
-        sp.Children.Add(new TextBlock { Text = value, FontSize = 16, FontWeight = FontWeights.SemiBold });
+
+        for (var i = 0; i < items.Length; i++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var (label, value, passed) = items[i];
+            var sp = new StackPanel { Spacing = 4 };
+            sp.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 11,
+                Opacity = 0.72,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            var valTb = new TextBlock
+            {
+                Text = value,
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            if (passed.HasValue)
+            {
+                valTb.Foreground = new SolidColorBrush(passed.Value
+                    ? Color.FromArgb(0xFF, 0x2B, 0x8A, 0x4E)
+                    : Color.FromArgb(0xFF, 0xD1, 0x43, 0x43));
+            }
+            sp.Children.Add(valTb);
+            var card = new Border
+            {
+                Padding = new Thickness(12, 10, 12, 10),
+                CornerRadius = new CornerRadius(8),
+                BorderThickness = new Thickness(1),
+                BorderBrush = stroke,
+                Background = bg,
+                Child = sp
+            };
+            Grid.SetColumn(card, i);
+            grid.Children.Add(card);
+        }
+        return grid;
+    }
+
+    private Border MakeSegmentedBar(UiSnapshotDto s, params (string Label, bool Active, Action OnClick)[] items)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        var activeBg = s.EffectiveNeutralGray
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0x34, 0x38))
+            : (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+        var containerBg = s.EffectiveNeutralGray
+            ? new SolidColorBrush(Color.FromArgb(0xFF, 0x22, 0x22, 0x25))
+            : (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+
+        foreach (var (label, active, onClick) in items)
+        {
+            var btn = new Button
+            {
+                Content = label,
+                BorderThickness = new Thickness(active ? 1 : 0),
+                Background = active ? activeBg : new SolidColorBrush(Colors.Transparent),
+                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                Padding = new Thickness(14, 6, 14, 6)
+            };
+            btn.Click += (_, _) => onClick();
+            panel.Children.Add(btn);
+        }
+
         return new Border
         {
-            Padding = new Thickness(12, 10, 12, 10),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(3),
             CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            BorderBrush = stroke,
-            Background = bg,
-            MinWidth = 175,
-            Child = sp
+            Background = containerBg,
+            Child = panel
         };
+    }
+
+    private Grid MakeTwoColGrid(UIElement left, UIElement right)
+    {
+        var g = new Grid { ColumnSpacing = 14, HorizontalAlignment = HorizontalAlignment.Stretch };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(left as FrameworkElement, 0);
+        Grid.SetColumn(right as FrameworkElement, 1);
+        g.Children.Add(left);
+        g.Children.Add(right);
+        return g;
     }
 
     private Border MakeCard(UiSnapshotDto s, string title, params UIElement[] children)
@@ -291,10 +376,11 @@ public sealed partial class MainWindow : Window
         return new Border
         {
             Padding = new Thickness(16),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
             BorderBrush = stroke,
             Background = bg,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Child = panel
         };
     }
@@ -323,23 +409,32 @@ public sealed partial class MainWindow : Window
         return btn;
     }
 
+    private static string WizardStageLabel(UiSnapshotDto s) => s.AutoCalStage switch
+    {
+        "dispcal" => s.T("wizard-stage-dispcal"),
+        "osd_confirm" => s.T("wizard-stage-osd-confirm"),
+        "dispread" => s.T("wizard-stage-dispread"),
+        "colprof" => s.T("wizard-stage-colprof"),
+        "profcheck" => s.T("wizard-stage-profcheck"),
+        "deploying" => s.T("wizard-stage-deploying"),
+        "completed" => s.T("wizard-stage-completed"),
+        "failed" => s.T("wizard-stage-failed"),
+        _ => s.T("wizard-stage-idle")
+    };
+
     private void BuildDisplayPage(UiSnapshotDto s)
     {
-        // Top KPI Strip
-        var kpis = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        kpis.Children.Add(MakeKpiTile(s, s.T("hud-luminance"), $"{s.TuningLuminanceNits:F1} cd/m²"));
-        kpis.Children.Add(MakeKpiTile(s, s.T("hud-cct"), $"{s.TuningCctK:F0} K"));
-        kpis.Children.Add(MakeKpiTile(s, "ΔE2000", $"{s.VerifyMeanDe:F2} · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}"));
-        kpis.Children.Add(MakeKpiTile(s, "Gamut", $"{s.SrgbCoveragePct:F0}% sRGB · {s.P3CoveragePct:F0}% P3"));
-        ContentHost.Children.Add(kpis);
+        // Sleek Segmented Sub-Tab bar
+        ContentHost.Children.Add(MakeSegmentedBar(s,
+            (s.T("display-subtab-calibrate"), s.DisplaySubtab != "uniformity", () => Dispatch(new { type = "set_display_subtab", tab = "calibrate" })),
+            (s.T("display-subtab-uniformity"), s.DisplaySubtab == "uniformity", () => Dispatch(new { type = "set_display_subtab", tab = "uniformity" }))));
 
-        // Sub-Tab bar: Calibrate & Verify | Uniformity Test
-        var subTabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        subTabs.Children.Add(MakeButton(s.T("display-subtab-calibrate"), s.DisplaySubtab != "uniformity",
-            () => Dispatch(new { type = "set_display_subtab", tab = "calibrate" })));
-        subTabs.Children.Add(MakeButton(s.T("display-subtab-uniformity"), s.DisplaySubtab == "uniformity",
-            () => Dispatch(new { type = "set_display_subtab", tab = "uniformity" })));
-        ContentHost.Children.Add(subTabs);
+        // Responsive 4-Column KPI Strip
+        ContentHost.Children.Add(MakeKpiGrid(s,
+            (s.T("hud-luminance"), $"{s.TuningLuminanceNits:F1} cd/m²", null),
+            (s.T("hud-cct"), $"{s.TuningCctK:F0} K", null),
+            ("ΔE2000", $"{s.VerifyMeanDe:F2} · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}", s.VerifyPassed),
+            (s.T("kpi-gamut"), $"{s.SrgbCoveragePct:F0}% sRGB · {s.P3CoveragePct:F0}% P3", null)));
 
         if (s.DisplaySubtab == "uniformity")
         {
@@ -347,64 +442,36 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Device card
-        var oled = new ToggleSwitch
-        {
-            Header = s.OledPanelGuard ? s.T("display-oled-on") : s.T("display-oled-off"),
-            IsOn = s.OledPanelGuard
-        };
-        oled.Toggled += (_, _) => { if (oled.IsOn != s.OledPanelGuard) Dispatch(new { type = "toggle_oled_guard" }); };
-
-        var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        if (s.Displays.Count > 1)
-        {
-            var combo = new ComboBox { Header = s.T("display-select-monitor"), MinWidth = 220 };
-            foreach (var d in s.Displays) combo.Items.Add($"{d.ModelName} ({d.Connector})");
-            combo.SelectedIndex = Math.Clamp(s.SelectedDisplayIndex, 0, s.Displays.Count - 1);
-            combo.SelectionChanged += (_, _) =>
-            {
-                if (combo.SelectedIndex >= 0 && combo.SelectedIndex != s.SelectedDisplayIndex)
-                    Dispatch(new { type = "select_display", index = combo.SelectedIndex });
-            };
-            topRow.Children.Add(combo);
-        }
-        topRow.Children.Add(MakeAsyncButton(s.T("display-action-hud"), false, () => ShowTuningHudAsync(s)));
-
-        ContentHost.Children.Add(MakeCard(s, s.T("display-section-device"),
-            new TextBlock { Text = $"{s.PrimaryDisplay} · {s.ConnectedInstrument ?? s.T("status-no-instrument")}" },
-            topRow,
-            oled));
-
         // 1-Click Auto Closed-Loop Calibration Wizard
         var wizRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         wizRow.Children.Add(MakeButton(s.T("display-wizard-start"), !s.LiveJobRunning,
             () => Dispatch(new { type = "start_auto_calibration" })));
-        if (s.AutoCalStage == "waiting_osd")
+        if (s.AutoCalStage == "osd_confirm")
         {
             wizRow.Children.Add(MakeButton(s.T("display-wizard-osd-done"), true,
                 () => Dispatch(new { type = "confirm_osd_tuning_done" })));
         }
-        if (s.AutoCalStage != "idle" && s.AutoCalStage != "completed")
+        wizRow.Children.Add(MakeAsyncButton(s.T("display-action-hud"), false, () => ShowTuningHudAsync(s)));
+        if (s.LiveJobRunning)
         {
             wizRow.Children.Add(MakeButton(s.T("display-wizard-cancel"), false,
                 () => Dispatch(new { type = "cancel_auto_calibration" })));
         }
+
         var skipOsd = new ToggleSwitch { Header = s.T("display-wizard-skip-osd"), IsOn = s.SkipOsdTuning };
         skipOsd.Toggled += (_, _) => { if (skipOsd.IsOn != s.SkipOsdTuning) Dispatch(new { type = "set_skip_osd_tuning", skip = skipOsd.IsOn }); };
         var autoDep = new ToggleSwitch { Header = s.T("display-wizard-auto-deploy"), IsOn = s.AutoDeployOnPass };
         autoDep.Toggled += (_, _) => { if (autoDep.IsOn != s.AutoDeployOnPass) Dispatch(new { type = "set_auto_deploy_on_pass", enabled = autoDep.IsOn }); };
-        var wizOpts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20 };
-        wizOpts.Children.Add(skipOsd);
-        wizOpts.Children.Add(autoDep);
 
         ContentHost.Children.Add(MakeCard(s, s.T("display-section-wizard"),
+            new TextBlock { Text = $"{s.PrimaryDisplay} · {s.ConnectedInstrument ?? s.T("status-no-instrument")}", FontSize = 12, Opacity = 0.78 },
             new ProgressBar { Minimum = 0, Maximum = 5, Value = s.AutoCalStepIndex },
-            new TextBlock { Text = $"Step {s.AutoCalStepIndex}/5 · {s.AutoCalStage}", FontSize = 12, Opacity = 0.78 },
+            new TextBlock { Text = $"{s.AutoCalStepIndex}/5 · {WizardStageLabel(s)}", FontSize = 12, Opacity = 0.78 },
             wizRow,
-            wizOpts));
+            MakeTwoColGrid(skipOsd, autoDep)));
 
-        // Targets card: native ComboBox + exact numeric inputs
-        var presetCombo = new ComboBox { Header = "Preset", MinWidth = 200 };
+        // Targets card (clean 2-column responsive layout, zero overflow!)
+        var presetCombo = new ComboBox { Header = s.T("display-target-preset"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var presetIds = new[] { "srgb_d65", "display_p3", "soft_proof_d50", "native" };
         presetCombo.Items.Add(s.T("display-preset-srgb"));
         presetCombo.Items.Add(s.T("display-preset-p3"));
@@ -417,41 +484,7 @@ public sealed partial class MainWindow : Window
                 Dispatch(new { type = "apply_display_preset", preset = presetIds[presetCombo.SelectedIndex] });
         };
 
-        var kelvinBox = new TextBox { Header = s.T("display-target-wp"), Text = s.DisplayWhitePointK?.ToString() ?? "6500", Width = 110 };
-        var nitsBox = new TextBox { Header = s.T("display-target-lum"), Text = s.DisplayLuminanceNits.HasValue ? $"{s.DisplayLuminanceNits.Value:F0}" : "120", Width = 110 };
-        var xBox = new TextBox { Header = "CIE x", Text = s.DisplayWhiteX?.ToString("F4") ?? "0.3127", Width = 92 };
-        var yBox = new TextBox { Header = "CIE y", Text = s.DisplayWhiteY?.ToString("F4") ?? "0.3290", Width = 92 };
-
-        var targetRow1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        targetRow1.Children.Add(presetCombo);
-        targetRow1.Children.Add(kelvinBox);
-        targetRow1.Children.Add(MakeButton("Apply K", false, () =>
-        {
-            if (uint.TryParse(kelvinBox.Text, out var k)) Dispatch(new { type = "set_display_white_point", kelvin = (uint?)k });
-        }));
-        targetRow1.Children.Add(nitsBox);
-        targetRow1.Children.Add(MakeButton("Apply cd/m²", false, () =>
-        {
-            if (float.TryParse(nitsBox.Text, out var n)) Dispatch(new { type = "set_display_luminance", nits = (float?)n });
-        }));
-
-        var curveCombo = new ComboBox { Header = s.T("display-target-curve"), MinWidth = 140 };
-        var curveIds = new[] { "gamma22", "srgb", "lstar", "bt1886", "native" };
-        curveCombo.Items.Add("Gamma 2.2");
-        curveCombo.Items.Add("sRGB");
-        curveCombo.Items.Add("L*");
-        curveCombo.Items.Add("BT.1886");
-        curveCombo.Items.Add("Native");
-        var cIdx = Array.IndexOf(curveIds, s.DisplayToneCurve);
-        curveCombo.SelectedIndex = cIdx >= 0 ? cIdx : 0;
-        curveCombo.SelectionChanged += (_, _) =>
-        {
-            if (curveCombo.SelectedIndex >= 0 && curveIds[curveCombo.SelectedIndex] != s.DisplayToneCurve)
-                Dispatch(new { type = "set_display_tone_curve", curve = curveIds[curveCombo.SelectedIndex] });
-        };
-
-        var gammaBox = new TextBox { Header = s.T("display-target-gamma"), Text = "2.2", Width = 86 };
-        var qualCombo = new ComboBox { Header = s.T("display-target-quality"), MinWidth = 130 };
+        var qualCombo = new ComboBox { Header = s.T("display-target-quality"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var qualIds = new[] { "low", "medium", "high" };
         qualCombo.Items.Add(s.T("display-quality-low"));
         qualCombo.Items.Add(s.T("display-quality-medium"));
@@ -463,21 +496,60 @@ public sealed partial class MainWindow : Window
                 Dispatch(new { type = "set_display_quality", quality = qualIds[qualCombo.SelectedIndex] });
         };
 
-        var targetRow2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        targetRow2.Children.Add(xBox);
-        targetRow2.Children.Add(yBox);
-        targetRow2.Children.Add(MakeButton("Apply xy", false, () =>
+        var kelvinBox = new TextBox { Header = s.T("display-target-wp"), Text = s.DisplayWhitePointK?.ToString() ?? "6500", Width = 120 };
+        var kelvinRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        kelvinRow.Children.Add(kelvinBox);
+        kelvinRow.Children.Add(MakeButton("K", false, () =>
+        {
+            if (uint.TryParse(kelvinBox.Text, out var k)) Dispatch(new { type = "set_display_white_point", kelvin = (uint?)k });
+        }));
+        kelvinRow.Children.Add(MakeButton("Native", false, () => Dispatch(new { type = "set_display_white_point", kelvin = (uint?)null })));
+
+        var nitsBox = new TextBox { Header = s.T("display-target-lum"), Text = s.DisplayLuminanceNits.HasValue ? $"{s.DisplayLuminanceNits.Value:F0}" : "120", Width = 120 };
+        var nitsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        nitsRow.Children.Add(nitsBox);
+        nitsRow.Children.Add(MakeButton("cd/m²", false, () =>
+        {
+            if (float.TryParse(nitsBox.Text, out var n)) Dispatch(new { type = "set_display_luminance", nits = (float?)n });
+        }));
+        nitsRow.Children.Add(MakeButton("Native", false, () => Dispatch(new { type = "set_display_luminance", nits = (float?)null })));
+
+        var xBox = new TextBox { Header = "CIE x", Text = s.DisplayWhiteX?.ToString("F4") ?? "0.3127", Width = 96 };
+        var yBox = new TextBox { Header = "CIE y", Text = s.DisplayWhiteY?.ToString("F4") ?? "0.3290", Width = 96 };
+        var xyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        xyRow.Children.Add(xBox);
+        xyRow.Children.Add(yBox);
+        xyRow.Children.Add(MakeButton("xy", false, () =>
         {
             if (double.TryParse(xBox.Text, out var x) && double.TryParse(yBox.Text, out var y))
                 Dispatch(new { type = "set_display_white_xy", x = (double?)x, y = (double?)y });
         }));
-        targetRow2.Children.Add(curveCombo);
-        targetRow2.Children.Add(gammaBox);
-        targetRow2.Children.Add(MakeButton("γ", false, () =>
+
+        var curveCombo = new ComboBox { Header = s.T("display-target-curve"), MinWidth = 140 };
+        var curveIds = new[] { "gamma22", "srgb", "lstar", "bt1886", "native" };
+        curveCombo.Items.Add("Gamma 2.2"); curveCombo.Items.Add("sRGB"); curveCombo.Items.Add("L*"); curveCombo.Items.Add("BT.1886"); curveCombo.Items.Add("Native");
+        var cIdx = Array.IndexOf(curveIds, s.DisplayToneCurve);
+        curveCombo.SelectedIndex = cIdx >= 0 ? cIdx : 0;
+        curveCombo.SelectionChanged += (_, _) =>
+        {
+            if (curveCombo.SelectedIndex >= 0 && curveIds[curveCombo.SelectedIndex] != s.DisplayToneCurve)
+                Dispatch(new { type = "set_display_tone_curve", curve = curveIds[curveCombo.SelectedIndex] });
+        };
+        var gammaBox = new TextBox { Header = s.T("display-target-gamma"), Text = "2.2", Width = 84 };
+        var curveRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        curveRow.Children.Add(curveCombo);
+        curveRow.Children.Add(gammaBox);
+        curveRow.Children.Add(MakeButton("γ", false, () =>
         {
             if (float.TryParse(gammaBox.Text, out var g)) Dispatch(new { type = "set_display_custom_gamma", gamma = g });
         }));
-        targetRow2.Children.Add(qualCombo);
+
+        var oled = new ToggleSwitch
+        {
+            Header = s.OledPanelGuard ? s.T("display-oled-on") : s.T("display-oled-off"),
+            IsOn = s.OledPanelGuard
+        };
+        oled.Toggled += (_, _) => { if (oled.IsOn != s.OledPanelGuard) Dispatch(new { type = "toggle_oled_guard" }); };
 
         var ccssRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         ccssRow.Children.Add(MakeAsyncButton(s.T("display-ccss-import"), false, async () =>
@@ -491,11 +563,28 @@ public sealed partial class MainWindow : Window
             ccssRow.Children.Add(MakeButton(s.T("display-ccss-clear"), false, () => Dispatch(new { type = "clear_display_ccss" })));
         }
 
-        ContentHost.Children.Add(MakeCard(s, s.T("display-section-target"),
-            targetRow1,
-            targetRow2,
+        var targetItems = new List<UIElement>
+        {
+            MakeTwoColGrid(presetCombo, qualCombo),
+            MakeTwoColGrid(kelvinRow, nitsRow),
+            MakeTwoColGrid(xyRow, curveRow),
+            oled,
             ccssRow,
-            new TextBlock { Text = s.DisplayCcmxSummary ?? s.DisplayCcssPath ?? s.DispcalCli, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, IsTextSelectionEnabled = true }));
+            new TextBlock { Text = s.DisplayCcmxSummary ?? s.DisplayCcssPath ?? s.DispcalCli, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, IsTextSelectionEnabled = true }
+        };
+        if (s.Displays.Count > 1)
+        {
+            var monCombo = new ComboBox { Header = s.T("display-select-monitor"), HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var d in s.Displays) monCombo.Items.Add($"{d.ModelName} ({d.Connector})");
+            monCombo.SelectedIndex = Math.Clamp(s.SelectedDisplayIndex, 0, s.Displays.Count - 1);
+            monCombo.SelectionChanged += (_, _) =>
+            {
+                if (monCombo.SelectedIndex >= 0 && monCombo.SelectedIndex != s.SelectedDisplayIndex)
+                    Dispatch(new { type = "select_display", index = monCombo.SelectedIndex });
+            };
+            targetItems.Insert(0, monCombo);
+        }
+        ContentHost.Children.Add(MakeCard(s, s.T("display-section-target"), targetItems.ToArray()));
 
         // Manual 4-step pipeline
         var pipeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -507,19 +596,14 @@ public sealed partial class MainWindow : Window
         {
             pipeRow.Children.Add(MakeButton(s.T("display-step-stop"), false, () => Dispatch(new { type = "stop_live_job" })));
         }
-        var pipeStatus = s.ActivePrompt
-            ?? (s.PatchProgressCurrent.HasValue && s.PatchProgressTotal.HasValue
-                ? $"Patch {s.PatchProgressCurrent}/{s.PatchProgressTotal}"
-                : s.ActiveJobDir ?? s.DispcalCli);
-        ContentHost.Children.Add(MakeCard(s, s.T("display-section-pipeline"),
-            pipeRow,
-            new TextBlock { Text = pipeStatus, FontSize = 12, IsTextSelectionEnabled = true }));
+        ContentHost.Children.Add(MakeCard(s, s.T("display-section-pipeline"), pipeRow));
 
-        // Charts
-        var charts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-        charts.Children.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_cie", 360, 220), 360, 220));
-        charts.Children.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_trc", 360, 220), 360, 220));
-        ContentHost.Children.Add(MakeCard(s, $"CIE / VCGT ({s.SrgbCoveragePct:F1}% sRGB · {s.P3CoveragePct:F1}% P3 · {s.AdobeRgbCoveragePct:F1}% Adobe RGB)", charts));
+        // Side-by-side Chart Cards in responsive 2-column Grid
+        var cieCard = MakeCard(s, s.CieUseUv1976 ? "CIE 1976 u'v'" : "CIE 1931 xy",
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_cie", 420, 230), 420, 230));
+        var trcCard = MakeCard(s, "1D VCGT / TRC",
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_trc", 420, 230), 420, 230));
+        ContentHost.Children.Add(MakeTwoColGrid(cieCard, trcCard));
 
         // Verification & History
         var exports = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -539,23 +623,9 @@ public sealed partial class MainWindow : Window
 
         ContentHost.Children.Add(MakeCard(s, s.T("display-section-verify"),
             new TextBlock { Text = $"ΔE2000 {s.VerifyMeanDe:F2} · P95 {s.VerifyP95De:F2} · Max {s.VerifyMaxDe:F2} ({s.VerifyWorstPatch}) · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}" },
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("delta_e_heatmap", 720, 108), 720, 108),
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("history_trend", 720, 130), 720, 130),
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("delta_e_heatmap", 820, 114), 820, 114),
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("history_trend", 820, 134), 820, 134),
             exports));
-
-        if (s.HistoryEntries.Count > 0)
-        {
-            var histPanel = new StackPanel { Spacing = 4 };
-            foreach (var h in s.HistoryEntries.AsEnumerable().Reverse().Take(6))
-            {
-                histPanel.Children.Add(new TextBlock
-                {
-                    Text = $"{h.TimestampUtc} · {h.WhitePointCctK:F0} K · {h.LuminanceNits:F1} cd/m² · ΔE {h.MeanDe2000:F2} / {h.MaxDe2000:F2}",
-                    FontSize = 12
-                });
-            }
-            ContentHost.Children.Add(MakeCard(s, s.T("display-section-history"), histPanel));
-        }
 
         if (s.ShowTerminalDrawer)
         {
@@ -565,8 +635,6 @@ public sealed partial class MainWindow : Window
             ptyKeys.Children.Add(MakeButton(s.T("pty-key-esc"), false, () => Dispatch(new { type = "send_pty_key", key = "Esc" })));
             ptyKeys.Children.Add(MakeButton(s.T("pty-replay-i1d"), false, () => Dispatch(new { type = "replay_mock", family = "i1display" })));
             ptyKeys.Children.Add(MakeButton(s.T("pty-replay-i1p"), false, () => Dispatch(new { type = "replay_mock", family = "i1pro" })));
-            ptyKeys.Children.Add(MakeButton(s.T("pty-replay-spyder"), false, () => Dispatch(new { type = "replay_mock", family = "spyder" })));
-            ptyKeys.Children.Add(MakeButton(s.T("pty-replay-munki"), false, () => Dispatch(new { type = "replay_mock", family = "colormunki" })));
             ContentHost.Children.Add(MakeCard(s, s.T("display-section-terminal"),
                 new TextBlock { Text = string.Join("\n", s.RawPtyLog), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, IsTextSelectionEnabled = true },
                 ptyKeys));
@@ -575,13 +643,18 @@ public sealed partial class MainWindow : Window
 
     private void BuildDisplayUniformitySection(UiSnapshotDto s)
     {
-        var gridBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        gridBtns.Children.Add(MakeButton(s.T("uniformity-grid-9"), s.UniformitySide == 3,
-            () => Dispatch(new { type = "set_uniformity_grid_size", side = (byte)3 })));
-        gridBtns.Children.Add(MakeButton(s.T("uniformity-grid-25"), s.UniformitySide == 5,
-            () => Dispatch(new { type = "set_uniformity_grid_size", side = (byte)5 })));
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        toolbar.Children.Add(MakeSegmentedBar(s,
+            (s.T("uniformity-grid-9"), s.UniformitySide == 3, () => Dispatch(new { type = "set_uniformity_grid_size", side = (byte)3 })),
+            (s.T("uniformity-grid-25"), s.UniformitySide == 5, () => Dispatch(new { type = "set_uniformity_grid_size", side = (byte)5 }))));
+        toolbar.Children.Add(MakeButton($"{s.T("uniformity-measure-cell")} ({s.UniformitySelectedRow + 1},{s.UniformitySelectedCol + 1})", true,
+            () => Dispatch(new { type = "uniformity_measure_cell" })));
+        toolbar.Children.Add(MakeButton(s.T("uniformity-measure-demo"), false,
+            () => Dispatch(new { type = "uniformity_populate_demo" })));
+        toolbar.Children.Add(MakeButton(s.T("uniformity-reset"), false,
+            () => Dispatch(new { type = "uniformity_reset" })));
 
-        const double uW = 620, uH = 340;
+        const double uW = 780, uH = 340;
         var canvas = DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("display_uniformity", (float)uW, (float)uH), uW, uH);
         canvas.Background = new SolidColorBrush(Colors.Transparent);
         canvas.PointerPressed += (_, e) =>
@@ -593,47 +666,38 @@ public sealed partial class MainWindow : Window
             Dispatch(new { type = "uniformity_select_cell", row, col });
         };
 
-        var actRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        actRow.Children.Add(MakeButton($"{s.T("uniformity-measure-cell")} ({s.UniformitySelectedRow + 1},{s.UniformitySelectedCol + 1})", true,
-            () => Dispatch(new { type = "uniformity_measure_cell" })));
-        actRow.Children.Add(MakeButton(s.T("uniformity-measure-demo"), false,
-            () => Dispatch(new { type = "uniformity_populate_demo" })));
-        actRow.Children.Add(MakeButton(s.T("uniformity-reset"), false,
-            () => Dispatch(new { type = "uniformity_reset" })));
-
         ContentHost.Children.Add(MakeCard(s, s.T("uniformity-title"),
-            gridBtns,
-            new TextBlock { Text = $"Max ΔLum {s.UniformityMaxLumDeltaPct:F1}% · Max ΔE {s.UniformityMaxDe:F2} · {(s.UniformityPassed ? s.T("verify-pass") : s.T("verify-fail"))} — {s.T("uniformity-criterion")}" },
-            canvas,
-            actRow));
+            new TextBlock { Text = $"Max ΔLum {s.UniformityMaxLumDeltaPct:F1}% · Max ΔE {s.UniformityMaxDe:F2} · {(s.UniformityPassed ? s.T("verify-pass") : s.T("verify-fail"))} — {s.T("uniformity-criterion")}", FontSize = 12, Opacity = 0.8 },
+            toolbar,
+            canvas));
     }
 
     private void BuildPrinterPage(UiSnapshotDto s)
     {
-        var kpis = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        kpis.Children.Add(MakeKpiTile(s, s.T("printer-paper-size"), $"{s.PrinterPaperSize} · {s.PrinterPages}p"));
-        kpis.Children.Add(MakeKpiTile(s, "Patches", $"{s.PrinterTotalPatches} ({s.PrinterRowsPerPage}×{s.PrinterColsPerRow})"));
-        kpis.Children.Add(MakeKpiTile(s, "Active Row", $"Row {s.PrinterActiveRowLabel}"));
-        kpis.Children.Add(MakeKpiTile(s, "Progress", $"{s.PrinterCompletedRows}/{s.PrinterRowsPerPage}"));
-        ContentHost.Children.Add(kpis);
+        ContentHost.Children.Add(MakeKpiGrid(s,
+            (s.T("printer-paper-size"), $"{s.PrinterPaperSize} · {s.PrinterPages}p", null),
+            (s.T("kpi-space"), s.PrinterColorSpace.ToUpperInvariant(), null),
+            (s.T("kpi-patches"), $"{s.PrinterTotalPatches} ({s.PrinterRowsPerPage}×{s.PrinterColsPerRow})", null),
+            (s.T("kpi-progress"), $"{s.PrinterActiveRowLabel} ({s.PrinterCompletedRows}/{s.PrinterRowsPerPage})", null)));
 
-        var nameBox = new TextBox { Text = s.PrinterProjectName, MinWidth = 300 };
+        var nameBox = new TextBox { Text = s.PrinterProjectName, MinWidth = 320 };
         var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         nameRow.Children.Add(nameBox);
         nameRow.Children.Add(MakeButton("OK", false, () => Dispatch(new { type = "set_printer_project_name", name = nameBox.Text })));
 
-        var spaceCombo = new ComboBox { Header = "Color Space", MinWidth = 130 };
-        var spaces = new[] { "rgb", "cmyk", "gray" };
+        var spaceCombo = new ComboBox { Header = s.T("printer-color-space"), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var spaces = new[] { "rgb", "cmyk", "grayscale" };
         spaceCombo.Items.Add("RGB"); spaceCombo.Items.Add("CMYK"); spaceCombo.Items.Add("Grayscale");
-        spaceCombo.SelectedIndex = s.PrinterColorSpace.StartsWith("C", StringComparison.OrdinalIgnoreCase) ? 1
+        var spIdx = s.PrinterColorSpace.StartsWith("C", StringComparison.OrdinalIgnoreCase) ? 1
             : s.PrinterColorSpace.StartsWith("G", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+        spaceCombo.SelectedIndex = spIdx;
         spaceCombo.SelectionChanged += (_, _) =>
         {
-            if (spaceCombo.SelectedIndex >= 0)
+            if (spaceCombo.SelectedIndex >= 0 && spaceCombo.SelectedIndex != spIdx)
                 Dispatch(new { type = "set_printer_color_space", space = spaces[spaceCombo.SelectedIndex] });
         };
 
-        var paperCombo = new ComboBox { Header = s.T("printer-paper-size"), MinWidth = 110 };
+        var paperCombo = new ComboBox { Header = s.T("printer-paper-size"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var papers = new[] { "A4", "Letter", "A3" };
         foreach (var p in papers) paperCombo.Items.Add(p);
         paperCombo.SelectedIndex = Math.Max(0, Array.IndexOf(papers, s.PrinterPaperSize));
@@ -643,7 +707,7 @@ public sealed partial class MainWindow : Window
                 Dispatch(new { type = "set_printer_paper_size", paper = papers[paperCombo.SelectedIndex] });
         };
 
-        var instCombo = new ComboBox { Header = "Instrument", MinWidth = 140 };
+        var instCombo = new ComboBox { Header = s.T("printer-instrument"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var insts = new[] { "i1", "CM", "SP" };
         instCombo.Items.Add("i1Pro"); instCombo.Items.Add("ColorMunki"); instCombo.Items.Add("SpyderPrint");
         instCombo.SelectedIndex = Math.Max(0, Array.IndexOf(insts, s.PrinterInstrumentCode));
@@ -653,7 +717,7 @@ public sealed partial class MainWindow : Window
                 Dispatch(new { type = "set_printer_instrument", instrument = insts[instCombo.SelectedIndex] });
         };
 
-        var patchCombo = new ComboBox { Header = "Patches", MinWidth = 110 };
+        var patchCombo = new ComboBox { Header = s.T("printer-patches"), HorizontalAlignment = HorizontalAlignment.Stretch };
         var counts = new uint[] { 210, 480, 960 };
         foreach (var c in counts) patchCombo.Items.Add(c.ToString());
         patchCombo.SelectedIndex = Math.Max(0, Array.IndexOf(counts, s.PrinterTotalPatches));
@@ -663,27 +727,15 @@ public sealed partial class MainWindow : Window
                 Dispatch(new { type = "set_printer_patch_count", count = counts[patchCombo.SelectedIndex] });
         };
 
-        var illumCombo = new ComboBox { Header = "Illuminant", MinWidth = 100 };
-        var illums = new[] { "D50", "D65" };
-        foreach (var ill in illums) illumCombo.Items.Add(ill);
-        illumCombo.SelectedIndex = Math.Max(0, Array.IndexOf(illums, s.PrinterIlluminant));
-        illumCombo.SelectionChanged += (_, _) =>
-        {
-            if (illumCombo.SelectedIndex >= 0 && illums[illumCombo.SelectedIndex] != s.PrinterIlluminant)
-                Dispatch(new { type = "set_printer_illuminant", illuminant = illums[illumCombo.SelectedIndex] });
-        };
-
-        var optRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        optRow.Children.Add(spaceCombo);
-        optRow.Children.Add(paperCombo);
-        optRow.Children.Add(instCombo);
-        optRow.Children.Add(patchCombo);
-        optRow.Children.Add(illumCombo);
-
         var fwaToggle = new ToggleSwitch { Header = s.T("printer-fwa-toggle"), IsOn = s.PrinterFwa };
         fwaToggle.Toggled += (_, _) => { if (fwaToggle.IsOn != s.PrinterFwa) Dispatch(new { type = "set_printer_fwa", enabled = fwaToggle.IsOn }); };
 
         var io = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        io.Children.Add(MakeAsyncButton(s.T("printer-action-export-tiff"), true, async () =>
+        {
+            var p = await PickSaveFileAsync("chart_untagged16", "16-bit TIFF", ".tif");
+            if (p is not null) Dispatch(new { type = "export_untagged_chart_tiff", path = p });
+        }));
         io.Children.Add(MakeAsyncButton(s.T("printer-action-save-proj"), false, async () =>
         {
             var p = await PickSaveFileAsync(s.PrinterProjectName, "Achroma Project", ".colproj");
@@ -694,24 +746,15 @@ public sealed partial class MainWindow : Window
             var p = await PickOpenFileAsync(".colproj", ".zip");
             if (p is not null) Dispatch(new { type = "import_col_proj", path = p });
         }));
-        io.Children.Add(MakeAsyncButton(s.T("printer-action-export-tiff"), true, async () =>
-        {
-            var p = await PickSaveFileAsync("chart_untagged16", "16-bit TIFF", ".tif");
-            if (p is not null) Dispatch(new { type = "export_untagged_chart_tiff", path = p });
-        }));
 
-        ContentHost.Children.Add(MakeCard(s, s.T("printer-section-chart"), nameRow, optRow, fwaToggle, io));
+        ContentHost.Children.Add(MakeCard(s, s.T("printer-section-chart"),
+            nameRow,
+            MakeTwoColGrid(spaceCombo, paperCombo),
+            MakeTwoColGrid(instCombo, patchCombo),
+            fwaToggle,
+            io));
 
-        var pipe = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        pipe.Children.Add(MakeButton(s.T("printer-step-targen"), false, () => Dispatch(new { type = "start_live_printer_targen" })));
-        pipe.Children.Add(MakeButton(s.T("printer-step-printtarg"), false, () => Dispatch(new { type = "start_live_printer_printtarg" })));
-        pipe.Children.Add(MakeButton(s.T("printer-step-chartread"), false, () => Dispatch(new { type = "start_live_chartread" })));
-        pipe.Children.Add(MakeButton(s.T("printer-step-colprof"), false, () => Dispatch(new { type = "start_live_printer_colprof" })));
-        ContentHost.Children.Add(MakeCard(s, s.T("printer-section-pipeline"),
-            pipe,
-            new TextBlock { Text = $"{s.PrinterTargenCli}\n{s.PrinterPrinttargCli}\n{s.PrinterColprofCli}", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 }));
-
-        const double gridW = 720, gridH = 220;
+        const double gridW = 820, gridH = 240;
         var stripCanvas = DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("printer_strips", (float)gridW, (float)gridH), gridW, gridH);
         stripCanvas.Background = new SolidColorBrush(Colors.Transparent);
         stripCanvas.PointerPressed += (_, e) =>
@@ -724,31 +767,53 @@ public sealed partial class MainWindow : Window
         };
 
         var stripBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        stripBtns.Children.Add(MakeButton(s.T("printer-action-scan-ok"), true, () => Dispatch(new { type = "printer_simulate_strip_pass" })));
+        stripBtns.Children.Add(MakeButton(s.T("printer-action-scan-ok"), false, () => Dispatch(new { type = "printer_simulate_strip_pass" })));
         stripBtns.Children.Add(MakeButton(s.T("printer-action-scan-err"), false, () => Dispatch(new { type = "printer_simulate_strip_speed_error" })));
         stripBtns.Children.Add(MakeButton(s.T("printer-action-white-tile"), false, () => Dispatch(new { type = "printer_calibrate_white_tile" })));
         ContentHost.Children.Add(MakeCard(s, s.T("printer-section-workbench"),
-            new TextBlock { Text = s.T("printer-rescan-row-hint"), FontSize = 12, Opacity = 0.78 },
+            new TextBlock { Text = s.PrinterStatusNote ?? s.T("printer-rescan-row-hint"), FontSize = 12, Opacity = 0.78 },
             stripCanvas,
             stripBtns));
+
+        var pipe = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        pipe.Children.Add(MakeButton(s.T("printer-step-targen"), false, () => Dispatch(new { type = "start_live_printer_targen" })));
+        pipe.Children.Add(MakeButton(s.T("printer-step-printtarg"), false, () => Dispatch(new { type = "start_live_printer_printtarg" })));
+        pipe.Children.Add(MakeButton(s.T("printer-step-chartread"), false, () => Dispatch(new { type = "start_live_chartread" })));
+        pipe.Children.Add(MakeButton(s.T("printer-step-colprof"), false, () => Dispatch(new { type = "start_live_printer_colprof" })));
+        ContentHost.Children.Add(MakeCard(s, s.T("printer-section-pipeline"),
+            pipe,
+            new TextBlock { Text = $"{s.PrinterTargenCli}\n{s.PrinterPrinttargCli}\n{s.PrinterColprofCli}", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 }));
     }
 
     private void BuildScannerPage(UiSnapshotDto s)
     {
-        const int stageW = 560, stageH = 340;
+        const int stageW = 560, stageH = 350;
+        var outliers = s.ScannerFlaggedPatches.Count == 0
+            ? "0"
+            : s.ScannerFlaggedPatches.Count <= 3
+                ? string.Join(", ", s.ScannerFlaggedPatches)
+                : $"{s.ScannerFlaggedPatches.Count} ({string.Join(", ", s.ScannerFlaggedPatches.Take(2))}…)";
+
+        ContentHost.Children.Add(MakeKpiGrid(s,
+            (s.T("kpi-file"), s.ScannerImageLabel, null),
+            (s.T("kpi-resolution"), $"{s.ScannerImageWidth}×{s.ScannerImageHeight} · {s.ScannerImageBpp}-bit", null),
+            (s.T("kpi-zoom"), $"{s.ScannerZoom * 100:F0}% / {s.ScannerInnerShrink * 100:F0}%", null),
+            (s.T("kpi-outliers"), outliers, s.ScannerFlaggedPatches.Count == 0)));
+
         var targetCombo = new ComboBox { MinWidth = 170 };
         var targetIds = new[] { "it8_7_2", "it8_7_1", "cc24", "ccsg" };
         targetCombo.Items.Add("IT8.7/2"); targetCombo.Items.Add("IT8.7/1"); targetCombo.Items.Add("ColorChecker 24"); targetCombo.Items.Add("ColorChecker SG");
-        targetCombo.SelectedIndex = s.ScannerTargetKind switch
+        var curTgtIdx = s.ScannerTargetKind switch
         {
             "It871Transmissive" => 1,
             "ColorChecker24" => 2,
             "ColorCheckerSg" => 3,
             _ => 0
         };
+        targetCombo.SelectedIndex = curTgtIdx;
         targetCombo.SelectionChanged += (_, _) =>
         {
-            if (targetCombo.SelectedIndex >= 0)
+            if (targetCombo.SelectedIndex >= 0 && targetCombo.SelectedIndex != curTgtIdx)
                 Dispatch(new { type = "set_scanner_target", kind = targetIds[targetCombo.SelectedIndex] });
         };
 
@@ -764,12 +829,11 @@ public sealed partial class MainWindow : Window
             if (p is not null) Dispatch(new { type = "set_scanner_ref_path", path = p });
         }));
         row1.Children.Add(targetCombo);
+        row1.Children.Add(MakeSegmentedBar(s,
+            (s.T("scanner-mode-corners"), !s.ScannerPanMode, () => Dispatch(new { type = "scanner_set_pan_mode", pan_mode = false })),
+            (s.T("scanner-mode-pan"), s.ScannerPanMode, () => Dispatch(new { type = "scanner_set_pan_mode", pan_mode = true }))));
 
         var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        row2.Children.Add(MakeButton(s.T("scanner-mode-corners"), !s.ScannerPanMode,
-            () => Dispatch(new { type = "scanner_set_pan_mode", pan_mode = false })));
-        row2.Children.Add(MakeButton(s.T("scanner-mode-pan"), s.ScannerPanMode,
-            () => Dispatch(new { type = "scanner_set_pan_mode", pan_mode = true })));
         row2.Children.Add(MakeButton(s.T("scanner-zoom-in"), false, () => Dispatch(new { type = "scanner_zoom_by", factor = 1.25f })));
         row2.Children.Add(MakeButton(s.T("scanner-zoom-out"), false, () => Dispatch(new { type = "scanner_zoom_by", factor = 0.8f })));
         row2.Children.Add(MakeButton(s.T("scanner-margin-down"), false, () => Dispatch(new { type = "adjust_scanner_shrink", delta = -0.05f })));
@@ -778,61 +842,91 @@ public sealed partial class MainWindow : Window
         row2.Children.Add(MakeButton(s.T("scanner-step-scanin"), false, () => Dispatch(new { type = "start_live_scanner_scanin" })));
         row2.Children.Add(MakeButton(s.T("scanner-step-colprof"), false, () => Dispatch(new { type = "start_live_scanner_colprof" })));
 
+        // Persistent stage controls updated IN-PLACE during drag/pan (zero teardown!)
         var stage = new Grid { Width = stageW, Height = stageH };
-        var bmp = DrawListRenderer.RgbaToBitmap(_session.FetchScannerRgba(stageW, stageH), stageW, stageH);
-        if (bmp is not null) stage.Children.Add(new Image { Source = bmp, Width = stageW, Height = stageH });
-        stage.Children.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("scanner_overlay", stageW, stageH), stageW, stageH));
+        var stageImg = new Image { Width = stageW, Height = stageH };
+        var initBmp = DrawListRenderer.RgbaToBitmap(_session.FetchScannerRgba(stageW, stageH), stageW, stageH);
+        if (initBmp is not null) stageImg.Source = initBmp;
+        var overlayHost = new Border
+        {
+            Width = stageW,
+            Height = stageH,
+            Child = DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("scanner_overlay", stageW, stageH), stageW, stageH)
+        };
+        stage.Children.Add(stageImg);
+        stage.Children.Add(overlayHost);
+
+        var loupeImg = new Image { Width = 148, Height = 148 };
+        var initLoupe = DrawListRenderer.RgbaToBitmap(_session.FetchLoupeRgba(148), 148, 148);
+        if (initLoupe is not null) loupeImg.Source = initLoupe;
 
         (float u, float v) MapPt(Point pt)
         {
-            var span = MathF.Max(0.15f, MathF.Min(1.0f, 1.0f / MathF.Max(1.0f, s.ScannerZoom)));
-            var u0 = 0.5f - span * 0.5f;
-            var v0 = 0.5f - span * 0.5f;
+            var cur = _session.Snapshot;
+            var span = MathF.Max(0.15f, MathF.Min(1.0f, 1.0f / MathF.Max(1.0f, cur.ScannerZoom)));
+            var u0 = Math.Clamp(cur.ScannerPanU - span * 0.5f, 0f, 1f - span);
+            var v0 = Math.Clamp(cur.ScannerPanV - span * 0.5f, 0f, 1f - span);
             var u = Math.Clamp(u0 + (float)(pt.X / stageW) * span, 0f, 1f);
             var v = Math.Clamp(v0 + (float)(pt.Y / stageH) * span, 0f, 1f);
             return (u, v);
+        }
+
+        void RefreshStageInPlace(bool updateImage)
+        {
+            if (updateImage)
+            {
+                var nextBmp = DrawListRenderer.RgbaToBitmap(_session.FetchScannerRgba(stageW, stageH), stageW, stageH);
+                if (nextBmp is not null) stageImg.Source = nextBmp;
+            }
+            overlayHost.Child = DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("scanner_overlay", stageW, stageH), stageW, stageH);
+            var nextLoupe = DrawListRenderer.RgbaToBitmap(_session.FetchLoupeRgba(148), 148, 148);
+            if (nextLoupe is not null) loupeImg.Source = nextLoupe;
         }
 
         stage.PointerPressed += (_, e) =>
         {
             var pt = e.GetCurrentPoint(stage).Position;
             stage.CapturePointer(e.Pointer);
-            if (s.ScannerPanMode)
+            if (_session.Snapshot.ScannerPanMode)
             {
                 _lastPanPoint = pt;
             }
             else
             {
                 var (u, v) = MapPt(pt);
+                var corners = _session.Snapshot.ScannerCornersNorm;
                 var best = 0;
                 var bestD = float.MaxValue;
-                for (var i = 0; i < s.ScannerCornersNorm.Length; i++)
+                for (var i = 0; i < corners.Length; i++)
                 {
-                    var dx = s.ScannerCornersNorm[i][0] - u;
-                    var dy = s.ScannerCornersNorm[i][1] - v;
+                    var dx = corners[i][0] - u;
+                    var dy = corners[i][1] - v;
                     var d = MathF.Sqrt(dx * dx + dy * dy);
                     if (d < bestD) { bestD = d; best = i; }
                 }
                 _draggingCorner = best;
-                Dispatch(new { type = "scanner_move_corner", index = best, u, v, dragging = true });
+                _session.Dispatch(new { type = "scanner_move_corner", index = best, u, v, dragging = true });
+                RefreshStageInPlace(false);
             }
         };
         stage.PointerMoved += (_, e) =>
         {
             if (!e.GetCurrentPoint(stage).Properties.IsLeftButtonPressed) return;
             var pt = e.GetCurrentPoint(stage).Position;
-            if (s.ScannerPanMode && _lastPanPoint is Point prev)
+            if (_session.Snapshot.ScannerPanMode && _lastPanPoint is Point prev)
             {
-                var span = MathF.Max(0.15f, MathF.Min(1.0f, 1.0f / MathF.Max(1.0f, s.ScannerZoom)));
+                var span = MathF.Max(0.15f, MathF.Min(1.0f, 1.0f / MathF.Max(1.0f, _session.Snapshot.ScannerZoom)));
                 var du = (float)(-((pt.X - prev.X) / stageW) * span);
                 var dv = (float)(-((pt.Y - prev.Y) / stageH) * span);
                 _lastPanPoint = pt;
-                Dispatch(new { type = "scanner_pan_by", du, dv });
+                _session.Dispatch(new { type = "scanner_pan_by", du, dv });
+                RefreshStageInPlace(true);
             }
             else if (_draggingCorner is int idx)
             {
                 var (u, v) = MapPt(pt);
-                Dispatch(new { type = "scanner_move_corner", index = idx, u, v, dragging = true });
+                _session.Dispatch(new { type = "scanner_move_corner", index = idx, u, v, dragging = true });
+                RefreshStageInPlace(false);
             }
         };
         stage.PointerReleased += (_, e) =>
@@ -855,105 +949,122 @@ public sealed partial class MainWindow : Window
             cRow.Children.Add(MakeButton(names[i], s.ScannerActiveCorner == idx, () => Dispatch(new { type = "scanner_select_corner", index = idx })));
         }
         loupePanel.Children.Add(cRow);
-        var loupeBmp = DrawListRenderer.RgbaToBitmap(_session.FetchLoupeRgba(148), 148, 148);
-        if (loupeBmp is not null)
-        {
-            loupePanel.Children.Add(new TextBlock { Text = s.T("scanner-loupe-label"), FontSize = 12, Foreground = new SolidColorBrush(Colors.WhiteSmoke) });
-            loupePanel.Children.Add(new Image { Source = loupeBmp, Width = 148, Height = 148 });
-        }
+        loupePanel.Children.Add(new TextBlock { Text = s.T("scanner-loupe-label"), FontSize = 12, Foreground = new SolidColorBrush(Colors.WhiteSmoke) });
+        loupePanel.Children.Add(loupeImg);
 
         var split = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
         split.Children.Add(stage);
         split.Children.Add(loupePanel);
 
-        // Localized neutral surround ONLY for optical 16-bit target stage
         var neutralStageFrame = new Border
         {
             Padding = new Thickness(14),
             CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x1C)),
+            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1E, 0x1E, 0x1E)),
             RequestedTheme = ElementTheme.Dark,
             Child = split
         };
 
-        var outlierText = s.ScannerFlaggedPatches.Count > 0 ? string.Join(", ", s.ScannerFlaggedPatches) : "0";
-        ContentHost.Children.Add(MakeCard(s, s.T("scanner-section-target"),
-            new TextBlock { Text = $"{s.ScannerImageLabel} · {s.ScannerImageWidth}×{s.ScannerImageHeight} {s.ScannerImageBpp}-bit · {s.ScannerTargetCht} · Zoom {s.ScannerZoom * 100:F0}% · Margin {s.ScannerInnerShrink * 100:F0}% · Outliers: {outlierText}" },
-            row1,
-            row2,
-            neutralStageFrame));
+        ContentHost.Children.Add(MakeCard(s, s.T("scanner-section-target"), row1, row2, neutralStageFrame));
     }
 
-    private static Color ByteRgb(byte[]? rgb) =>
+    private static Color ByteRgb(byte[]? rgb, byte fallback = 0x36) =>
         rgb is not null && rgb.Length >= 3
             ? Color.FromArgb(0xFF, rgb[0], rgb[1], rgb[2])
-            : Color.FromArgb(0xFF, 0x40, 0x40, 0x40);
+            : Color.FromArgb(0xFF, fallback, fallback, (byte)(fallback + 4));
+
+    private static Brush ContrastForeground(Color c)
+    {
+        var lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+        return new SolidColorBrush(lum > 140.0 ? Color.FromArgb(0xFF, 0x18, 0x18, 0x1C) : Colors.White);
+    }
 
     private void BuildSpotPage(UiSnapshotDto s)
     {
         var lum = s.SpotXyz.Length > 1 ? s.SpotXyz[1] : 0;
         var de = s.SpotDeltaERef.HasValue ? $"{s.SpotDeltaERef.Value:F2}" : "—";
 
-        var kpis = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        kpis.Children.Add(MakeKpiTile(s, s.T("spot-luminance"), $"{lum:F1} cd/m²"));
-        kpis.Children.Add(MakeKpiTile(s, s.T("spot-cct"), $"{s.SpotCctK:F0} K"));
-        kpis.Children.Add(MakeKpiTile(s, s.T("spot-de"), de));
-        kpis.Children.Add(MakeKpiTile(s, s.T("spot-cri"), $"Ra {s.SpotCriRa:F1} · R9 {s.SpotCriR9:F0}"));
-        ContentHost.Children.Add(kpis);
+        ContentHost.Children.Add(MakeKpiGrid(s,
+            (s.T("spot-luminance"), $"{lum:F1} cd/m²", null),
+            (s.T("spot-cct"), $"{s.SpotCctK:F0} K", null),
+            (s.T("spot-de"), de, null),
+            (s.T("spot-cri"), $"Ra {s.SpotCriRa:F1} · R9 {s.SpotCriR9:F0}", null)));
 
-        // Localized neutral swatch comparison frame (#1C1C1C)
+        var mCol = ByteRgb(s.SpotSwatchRgb, 0xBE);
+        var hasRef = s.SpotRefSwatchRgb is not null && s.SpotRefSwatchRgb.Length >= 3;
+        var rCol = ByteRgb(s.SpotRefSwatchRgb, 0x36);
+
         var measuredTile = new Border
         {
-            Width = 112, Height = 82, CornerRadius = new CornerRadius(6, 0, 0, 6),
-            Background = new SolidColorBrush(ByteRgb(s.SpotSwatchRgb)),
+            Height = 76,
+            CornerRadius = new CornerRadius(6, 0, 0, 6),
+            Background = new SolidColorBrush(mCol),
             Child = new TextBlock
             {
-                Text = s.T("spot-swatch-measured"), FontSize = 11, Margin = new Thickness(6),
-                VerticalAlignment = VerticalAlignment.Bottom, Foreground = new SolidColorBrush(Colors.White)
+                Text = $"{s.T("spot-swatch-measured")}  #{mCol.R:X2}{mCol.G:X2}{mCol.B:X2}",
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(12, 8, 12, 10),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Foreground = ContrastForeground(mCol)
             }
         };
         var refTile = new Border
         {
-            Width = 112, Height = 82, CornerRadius = new CornerRadius(0, 6, 6, 0),
-            Background = new SolidColorBrush(ByteRgb(s.SpotRefSwatchRgb)),
+            Height = 76,
+            CornerRadius = new CornerRadius(0, 6, 6, 0),
+            Background = new SolidColorBrush(rCol),
             Child = new TextBlock
             {
-                Text = s.T("spot-swatch-reference"), FontSize = 11, Margin = new Thickness(6),
-                VerticalAlignment = VerticalAlignment.Bottom, Foreground = new SolidColorBrush(Colors.White)
+                Text = hasRef ? $"{s.T("spot-swatch-reference")}  #{rCol.R:X2}{rCol.G:X2}{rCol.B:X2}" : s.T("spot-no-ref"),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(12, 8, 12, 10),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Foreground = ContrastForeground(rCol)
             }
         };
-        var swatchPair = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        swatchPair.Children.Add(measuredTile);
-        swatchPair.Children.Add(refTile);
+
+        var swatchGrid = new Grid { ColumnSpacing = 2, HorizontalAlignment = HorizontalAlignment.Stretch };
+        swatchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        swatchGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(measuredTile, 0);
+        Grid.SetColumn(refTile, 1);
+        swatchGrid.Children.Add(measuredTile);
+        swatchGrid.Children.Add(refTile);
 
         var xyStr = s.SpotXy.Length >= 2 ? $"{s.SpotXy[0]:F4}, {s.SpotXy[1]:F4}" : "—";
         var uvStr = s.SpotUv.Length >= 2 ? $"{s.SpotUv[0]:F4}, {s.SpotUv[1]:F4}" : "—";
-        var labStr = s.SpotLab.Length >= 3 ? $"L*a*b* {s.SpotLab[0]:F2}, {s.SpotLab[1]:+0.00;-0.00;0.00}, {s.SpotLab[2]:+0.00;-0.00;0.00}" : "";
+        var labStr = s.SpotLab.Length >= 3 ? $"Lab ({s.SpotLab[0]:F1}, {s.SpotLab[1]:+0.0;-0.0;0.0}, {s.SpotLab[2]:+0.0;-0.0;0.0})" : "";
 
-        var adviceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var adviceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         adviceRow.Children.Add(new TextBlock
         {
-            Text = $"{s.T("spot-ambient-advice")}: {s.SpotRecommendedNits:F0} cd/m²",
-            VerticalAlignment = VerticalAlignment.Center, Foreground = new SolidColorBrush(Colors.WhiteSmoke)
+            Text = $"{s.T("spot-ambient-advice")}: {s.SpotRecommendedNits:F0} cd/m²  ·  {labStr}  ·  {s.SpotLux:F0} lx",
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Colors.LightGray)
         });
-        adviceRow.Children.Add(MakeButton(s.T("spot-apply-recommended"), true,
+        adviceRow.Children.Add(MakeButton(s.T("spot-apply-recommended"), false,
             () => Dispatch(new { type = "apply_recommended_luminance" })));
 
-        var swatchInfo = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        swatchInfo.Children.Add(new TextBlock { Text = $"CIE 1931 xy: {xyStr}   ·   CIE 1976 u'v': {uvStr}", Foreground = new SolidColorBrush(Colors.White) });
-        swatchInfo.Children.Add(new TextBlock { Text = $"{labStr}   ·   {s.SpotLux:F0} lx", FontSize = 12, Foreground = new SolidColorBrush(Colors.LightGray) });
-        swatchInfo.Children.Add(adviceRow);
-
-        var swatchInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        swatchInner.Children.Add(swatchPair);
-        swatchInner.Children.Add(swatchInfo);
+        var stageStack = new StackPanel { Spacing = 10 };
+        stageStack.Children.Add(new TextBlock
+        {
+            Text = $"{s.T("spot-swatch-stage-title")}  ·  xy ({xyStr})  ·  u'v' ({uvStr})",
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Colors.White)
+        });
+        stageStack.Children.Add(swatchGrid);
+        stageStack.Children.Add(adviceRow);
         ContentHost.Children.Add(new Border
         {
             Padding = new Thickness(14),
             CornerRadius = new CornerRadius(10),
-            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1C, 0x1C, 0x1C)),
+            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x1E, 0x1E, 0x1E)),
             RequestedTheme = ElementTheme.Dark,
-            Child = swatchInner
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = stageStack
         });
 
         var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -964,22 +1075,19 @@ public sealed partial class MainWindow : Window
         btns.Children.Add(MakeButton(s.T("spot-action-run-live"), false, () => Dispatch(new { type = "start_live_spotread" })));
 
         ContentHost.Children.Add(MakeCard(s, s.T("spot-section-live"),
-            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("spot_spd", 720, 196), 720, 196),
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("spot_spd", 820, 204), 820, 204),
             btns));
     }
 
     private void BuildProfilesPage(UiSnapshotDto s)
     {
-        var subTabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        subTabs.Children.Add(MakeButton(s.T("profiles-subtab-inspector"), s.ProfilesSubtab != "lut3d",
-            () => Dispatch(new { type = "set_profiles_subtab", tab = "inspector" })));
-        subTabs.Children.Add(MakeButton(s.T("profiles-subtab-lut3d"), s.ProfilesSubtab == "lut3d",
-            () => Dispatch(new { type = "set_profiles_subtab", tab = "lut3d" })));
-        ContentHost.Children.Add(subTabs);
+        ContentHost.Children.Add(MakeSegmentedBar(s,
+            (s.T("profiles-subtab-inspector"), s.ProfilesSubtab != "lut3d", () => Dispatch(new { type = "set_profiles_subtab", tab = "inspector" })),
+            (s.T("profiles-subtab-lut3d"), s.ProfilesSubtab == "lut3d", () => Dispatch(new { type = "set_profiles_subtab", tab = "lut3d" }))));
 
         if (s.ProfilesSubtab == "lut3d")
         {
-            var srcCombo = new ComboBox { Header = s.T("profiles-lut-source"), MinWidth = 170 };
+            var srcCombo = new ComboBox { Header = s.T("profiles-lut-source"), HorizontalAlignment = HorizontalAlignment.Stretch };
             var srcIds = new[] { "rec709", "srgb", "display_p3", "rec2020" };
             srcCombo.Items.Add("Rec.709"); srcCombo.Items.Add("sRGB"); srcCombo.Items.Add("Display P3"); srcCombo.Items.Add("Rec.2020");
             srcCombo.SelectedIndex = Math.Max(0, Array.IndexOf(srcIds, s.LutSourceSpace));
@@ -989,7 +1097,7 @@ public sealed partial class MainWindow : Window
                     Dispatch(new { type = "set_lut_source_space", space = srcIds[srcCombo.SelectedIndex] });
             };
 
-            var gridCombo = new ComboBox { Header = s.T("profiles-lut-grid"), MinWidth = 140 };
+            var gridCombo = new ComboBox { Header = s.T("profiles-lut-grid"), HorizontalAlignment = HorizontalAlignment.Stretch };
             var gridVals = new byte[] { 17, 33, 65 };
             foreach (var g in gridVals) gridCombo.Items.Add($"{g}×{g}×{g}");
             gridCombo.SelectedIndex = Math.Max(0, Array.IndexOf(gridVals, s.LutGridSize));
@@ -999,7 +1107,7 @@ public sealed partial class MainWindow : Window
                     Dispatch(new { type = "set_lut_grid_size", size = gridVals[gridCombo.SelectedIndex] });
             };
 
-            var intentCombo = new ComboBox { Header = s.T("profiles-lut-intent"), MinWidth = 150 };
+            var intentCombo = new ComboBox { Header = s.T("profiles-lut-intent"), HorizontalAlignment = HorizontalAlignment.Stretch };
             var intentIds = new[] { "perceptual", "relative", "absolute" };
             intentCombo.Items.Add("Perceptual"); intentCombo.Items.Add("Relative"); intentCombo.Items.Add("Absolute");
             intentCombo.SelectedIndex = Math.Max(0, Array.IndexOf(intentIds, s.LutIntent));
@@ -1009,14 +1117,10 @@ public sealed partial class MainWindow : Window
                     Dispatch(new { type = "set_lut_intent", intent = intentIds[intentCombo.SelectedIndex] });
             };
 
-            var lutRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            lutRow.Children.Add(srcCombo);
-            lutRow.Children.Add(gridCombo);
-            lutRow.Children.Add(intentCombo);
-
             ContentHost.Children.Add(MakeCard(s, s.T("profiles-section-lut3d"),
                 new TextBlock { Text = s.T("profiles-lut-note"), FontSize = 12, Opacity = 0.78, TextWrapping = TextWrapping.Wrap },
-                lutRow,
+                MakeTwoColGrid(srcCombo, gridCombo),
+                intentCombo,
                 MakeAsyncButton(s.T("profiles-lut-export"), true, async () =>
                 {
                     var p = await PickSaveFileAsync($"{s.LutSourceSpace}_{s.LutGridSize}cube", "3D LUT (.cube)", ".cube");
@@ -1040,26 +1144,34 @@ public sealed partial class MainWindow : Window
         btns.Children.Add(MakeButton(s.T("profiles-action-compare-srgb"), false, () => Dispatch(new { type = "set_compare_builtin_srgb" })));
         btns.Children.Add(MakeButton(s.T("profiles-action-clear-compare"), false, () => Dispatch(new { type = "clear_compare_profile" })));
 
-        var charts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
-        charts.Children.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("profile_dual_cie", 360, 220), 360, 220));
-        charts.Children.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("profile_trc", 360, 220), 360, 220));
-
         ContentHost.Children.Add(MakeCard(s, s.T("profiles-section-inspector"),
-            new TextBlock { Text = $"{s.ProfileSelectedLabel} · {s.ProfileClass}/{s.ProfileColorSpace} · {s.ProfileSizeBytes} B · VCGT {(s.ProfileHasVcgt ? "Yes" : "No")} · MHC2 {(s.ProfileHasMhc2 ? "Yes" : "No")}" },
-            btns,
-            charts));
+            new TextBlock { Text = $"{s.ProfileSelectedLabel} · {s.ProfileClass}/{s.ProfileColorSpace} · {s.ProfileSizeBytes} B · VCGT {(s.ProfileHasVcgt ? "✓" : "—")} · MHC2 {(s.ProfileHasMhc2 ? "✓" : "—")}" },
+            btns));
+
+        var cieCard = MakeCard(s, s.T("profiles-section-gamut"),
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("profile_dual_cie", 420, 230), 420, 230));
+        var trcCard = MakeCard(s, "1D TRC / VCGT",
+            DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("profile_trc", 420, 230), 420, 230));
+        ContentHost.Children.Add(MakeTwoColGrid(cieCard, trcCard));
 
         if (s.InstalledProfiles.Count > 0)
         {
-            var list = new StackPanel { Spacing = 4 };
+            var list = new StackPanel { Spacing = 6 };
             foreach (var p in s.InstalledProfiles.Take(10))
             {
                 var path = p;
                 var name = System.IO.Path.GetFileName(path);
-                var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-                r.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, MinWidth = 260 });
-                r.Children.Add(MakeButton(s.T("profiles-section-inspector"), name == s.ProfileSelectedLabel,
-                    () => Dispatch(new { type = "select_system_profile", path })));
+                var isActive = name == s.ProfileSelectedLabel;
+                var r = new Grid { ColumnSpacing = 12 };
+                r.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                r.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var tb = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+                var btn = MakeButton(isActive ? s.T("action-active") : s.T("action-inspect"), false,
+                    () => Dispatch(new { type = "select_system_profile", path }));
+                Grid.SetColumn(tb, 0);
+                Grid.SetColumn(btn, 1);
+                r.Children.Add(tb);
+                r.Children.Add(btn);
                 list.Children.Add(r);
             }
             ContentHost.Children.Add(MakeCard(s, s.T("profiles-section-dirs"), list));
@@ -1083,7 +1195,7 @@ public sealed partial class MainWindow : Window
         rtBtns.Children.Add(MakeButton(s.T("action-rescan"), false, () => Dispatch(new { type = "rescan_environment" })));
         ContentHost.Children.Add(MakeCard(s, s.T("instruments-section-runtime"),
             new TextBlock { Text = s.ArgyllStatus, FontWeight = FontWeights.SemiBold },
-            new TextBlock { Text = s.InstallingArgyll ? s.T("status-downloading") : s.ArgyllManifestSummary, FontSize = 12 },
+            new TextBlock { Text = s.InstallingArgyll ? s.T("status-downloading") : s.T("instruments-runtime-hint"), FontSize = 12, Opacity = 0.78 },
             rtBtns));
 
         var wBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -1102,7 +1214,7 @@ public sealed partial class MainWindow : Window
         };
         if (s.WirelessRunning)
         {
-            wContent.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("wireless_qr", 168, 168), 168, 168));
+            wContent.Add(DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("wireless_qr", 172, 172), 172, 172));
         }
         ContentHost.Children.Add(MakeCard(s, s.T("instruments-section-wireless"), wContent.ToArray()));
 

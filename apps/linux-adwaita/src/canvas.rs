@@ -1,11 +1,15 @@
 //! Native GTK4/Cairo vector DrawList renderer (`FillRect`, `FillPolygon`, `StrokePolyline`,
-//! `FillCircle`, `DrawText`) and zero-copy `gdk::MemoryTexture` bridge for 16-bit viewports.
+//! `FillCircle`, `DrawText`) with 1:1 live pixel rendering (zero aspect-ratio distortion)
+//! and zero-copy `gdk::MemoryTexture` bridge for 16-bit viewports.
 
 use achroma_charts::{DrawList, DrawOp, Rgba8, TextAlign};
+use achroma_ffi::{AchromaController, ChartKind};
 use gtk::cairo;
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 pub fn draw_list_on_cairo(cr: &cairo::Context, dl: &DrawList) {
     for op in &dl.ops {
@@ -100,20 +104,26 @@ fn set_color(cr: &cairo::Context, c: Rgba8) {
     );
 }
 
-/// Builds a native GTK4 `DrawingArea` rendering a Rust `DrawList`.
-pub fn chart_widget(dl: DrawList, min_w: i32, min_h: i32) -> gtk::DrawingArea {
+/// Builds a native GTK4 `DrawingArea` that rebuilds the Rust `DrawList` at the EXACT live
+/// allocated `(width, height)` in pixels, guaranteeing 1:1 aspect ratio and razor-sharp text.
+pub fn live_chart_widget(
+    ctrl: &Rc<RefCell<AchromaController>>,
+    kind: ChartKind,
+    min_w: i32,
+    min_h: i32,
+) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::builder()
         .content_width(min_w)
         .content_height(min_h)
         .hexpand(true)
         .build();
+    area.add_css_class("achroma-chart");
+    let c = Rc::clone(ctrl);
     area.set_draw_func(move |_area, cr, width, height| {
-        let sx = f64::from(width) / f64::from(dl.width.max(1.0));
-        let sy = f64::from(height) / f64::from(dl.height.max(1.0));
-        let _ = cr.save();
-        cr.scale(sx, sy);
+        let dl = c
+            .borrow()
+            .build_chart(kind, width.max(16) as f32, height.max(16) as f32);
         draw_list_on_cairo(cr, &dl);
-        let _ = cr.restore();
     });
     area
 }

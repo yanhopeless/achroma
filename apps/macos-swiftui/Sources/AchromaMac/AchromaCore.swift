@@ -222,6 +222,8 @@ struct UiSnapshotDTO: Decodable {
     let scanner_target_cht: String
     let scanner_inner_shrink: Float
     let scanner_zoom: Float
+    let scanner_pan_u: Float
+    let scanner_pan_v: Float
     let scanner_pan_mode: Bool
     let scanner_image_label: String
     let scanner_image_width: UInt32
@@ -367,6 +369,8 @@ struct UiSnapshotDTO: Decodable {
         scanner_target_cht: "it8.cht",
         scanner_inner_shrink: 0.8,
         scanner_zoom: 1.0,
+        scanner_pan_u: 0.5,
+        scanner_pan_v: 0.5,
         scanner_pan_mode: false,
         scanner_image_label: "",
         scanner_image_width: 0,

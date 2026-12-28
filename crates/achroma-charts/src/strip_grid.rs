@@ -96,9 +96,15 @@ pub fn build_strip_workbench_grid_themed(
         let is_active = r == active_row;
         let is_failed = failed_row == Some(r);
 
-        // Row letter label (A..X) on left gutter
+        // Row letter label (A..X) on left gutter — avoid overlapping adjacent labels on dense grids
         let letter = ((b'A' + (r % 26) as u8) as char).to_string();
-        if rows <= 16 || r % 2 == 0 || is_active || is_failed {
+        let near_active = r.abs_diff(active_row) == 1;
+        let show_label = if cell_h >= 11.5 {
+            true
+        } else {
+            is_active || is_failed || (r % 2 == 0 && !near_active)
+        };
+        if show_label {
             dl.push(DrawOp::DrawText {
                 x: pad_l - 6.0,
                 y: y + cell_h * 0.5 + 3.0,

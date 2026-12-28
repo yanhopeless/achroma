@@ -69,7 +69,7 @@ struct DisplayDetailView: View {
                         value: String(format: "%.2f (%@)", s.verify_mean_de, s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")),
                         accent: s.verify_passed ? .green : .orange
                     )
-                    KpiTile(label: "Gamut", value: String(format: "%.0f%% sRGB · %.0f%% P3", s.srgb_coverage_pct, s.p3_coverage_pct))
+                    KpiTile(label: s.t("kpi-gamut"), value: String(format: "%.0f%% sRGB · %.0f%% P3", s.srgb_coverage_pct, s.p3_coverage_pct))
                 }
 
                 // Segmented Sub-Tab: Calibrate & Verify | Uniformity Test
@@ -128,20 +128,23 @@ struct DisplayDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                let uW: CGFloat = 600
-                let uH: CGFloat = 340
-                DrawListCanvas(drawList: store.fetchChart("display_uniformity", width: Float(uW), height: Float(uH)))
-                    .frame(width: uW, height: uH)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onEnded { val in
-                                let side = max(Int(s.uniformity_side), 3)
-                                let col = min(max(Int((val.location.x / uW) * CGFloat(side)), 0), side - 1)
-                                let row = min(max(Int((val.location.y / uH) * CGFloat(side)), 0), side - 1)
-                                store.send(["type": "uniformity_select_cell", "row": row, "col": col])
-                            }
-                    )
+                GeometryReader { geo in
+                    let uW = max(geo.size.width, 280)
+                    let uH: CGFloat = 320
+                    DrawListCanvas(drawList: store.fetchChart("display_uniformity", width: Float(uW), height: Float(uH)))
+                        .frame(width: uW, height: uH)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onEnded { val in
+                                    let side = max(Int(s.uniformity_side), 3)
+                                    let col = min(max(Int((val.location.x / uW) * CGFloat(side)), 0), side - 1)
+                                    let row = min(max(Int((val.location.y / uH) * CGFloat(side)), 0), side - 1)
+                                    store.send(["type": "uniformity_select_cell", "row": row, "col": col])
+                                }
+                        )
+                }
+                .frame(height: 320)
 
                 HStack(spacing: 10) {
                     Button("\(s.t("uniformity-measure-cell")) (\(s.uniformity_selected_row + 1),\(s.uniformity_selected_col + 1))") {
@@ -196,9 +199,9 @@ struct DisplayDetailView: View {
                 HStack(spacing: 10) {
                     Button(s.t("display-wizard-start")) { store.send("start_auto_calibration") }
                         .buttonStyle(.borderedProminent)
-                        .disabled(s.live_job_running && s.auto_cal_stage != "waiting_osd")
+                        .disabled(s.live_job_running && s.auto_cal_stage != "osd_confirm")
 
-                    if s.auto_cal_stage == "waiting_osd" {
+                    if s.auto_cal_stage == "osd_confirm" {
                         Button(s.t("display-wizard-osd-done")) { store.send("confirm_osd_tuning_done") }
                             .buttonStyle(.borderedProminent)
                             .tint(.green)
@@ -360,16 +363,14 @@ struct DisplayDetailView: View {
             .padding(6)
         }
 
-        // 5. Adaptive Light/Dark Scientific Charts
+        // 5. Adaptive Light/Dark Scientific Charts (1:1 live pixel aspect ratio)
         HStack(spacing: 14) {
             GroupBox(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") {
-                DrawListCanvas(drawList: store.fetchChart("display_cie", width: 340, height: 220))
-                    .frame(height: 220)
+                LiveChartView(store: store, kind: "display_cie", height: 225)
                     .padding(4)
             }
             GroupBox("1D VCGT / TRC") {
-                DrawListCanvas(drawList: store.fetchChart("display_trc", width: 340, height: 220))
-                    .frame(height: 220)
+                LiveChartView(store: store, kind: "display_trc", height: 225)
                     .padding(4)
             }
         }
@@ -381,10 +382,8 @@ struct DisplayDetailView: View {
                             s.verify_mean_de, s.verify_p95_de, s.verify_max_de, s.verify_worst_patch,
                             s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")))
                     .font(.callout.monospacedDigit())
-                DrawListCanvas(drawList: store.fetchChart("delta_e_heatmap", width: 680, height: 108))
-                    .frame(height: 108)
-                DrawListCanvas(drawList: store.fetchChart("history_trend", width: 680, height: 132))
-                    .frame(height: 132)
+                LiveChartView(store: store, kind: "delta_e_heatmap", height: 112)
+                LiveChartView(store: store, kind: "history_trend", height: 134)
                 HStack(spacing: 8) {
                     Button(s.t("display-action-record-history")) { store.send("record_calibration_snapshot") }
                     Button(s.t("display-action-export-html")) {
@@ -574,8 +573,7 @@ struct PrinterDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         let gridH: CGFloat = 220
-                        DrawListCanvas(drawList: store.fetchChart("printer_strips", width: 680, height: Float(gridH)))
-                            .frame(height: gridH)
+                        LiveChartView(store: store, kind: "printer_strips", height: gridH)
                             .contentShape(Rectangle())
                             .gesture(
                                 DragGesture(minimumDistance: 0)
@@ -704,8 +702,8 @@ struct ScannerDetailView: View {
                                     lastPanLocation = val.location
                                 } else {
                                     let span = max(0.15, min(1.0, 1.0 / max(1.0, s.scanner_zoom)))
-                                    let u0 = 0.5 - span * 0.5
-                                    let v0 = 0.5 - span * 0.5
+                                    let u0 = min(max(s.scanner_pan_u - span * 0.5, 0), 1 - span)
+                                    let v0 = min(max(s.scanner_pan_v - span * 0.5, 0), 1 - span)
                                     let u = Float(min(max(Double(u0) + (val.location.x / stageW) * Double(span), 0), 1))
                                     let v = Float(min(max(Double(v0) + (val.location.y / stageH) * Double(span), 0), 1))
                                     let idx = activeDragCorner ?? nearestCorner(u: u, v: v, corners: s.scanner_corners_norm)
@@ -799,7 +797,7 @@ struct SpotDetailView: View {
 
                         VStack {
                             Spacer()
-                            Text(s.t("spot-swatch-reference"))
+                            Text(s.spot_ref_swatch_rgb == nil ? s.t("spot-no-ref") : s.t("spot-swatch-reference"))
                                 .font(.caption2.weight(.semibold))
                                 .padding(4)
                                 .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 4))
@@ -807,7 +805,7 @@ struct SpotDetailView: View {
                         }
                         .padding(6)
                         .frame(width: 110, height: 84)
-                        .background(s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.25))
+                        .background(s.spot_ref_swatch_rgb.map(swatchColor) ?? Color(white: 0.22))
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
 
@@ -837,8 +835,7 @@ struct SpotDetailView: View {
 
                 GroupBox(s.t("spot-section-live")) {
                     VStack(alignment: .leading, spacing: 12) {
-                        DrawListCanvas(drawList: store.fetchChart("spot_spd", width: 680, height: 196))
-                            .frame(height: 196)
+                        LiveChartView(store: store, kind: "spot_spd", height: 204)
                         HStack(spacing: 10) {
                             Button(s.t("spot-action-measure")) { store.send("spot_simulate_reading") }
                                 .buttonStyle(.borderedProminent)
@@ -953,12 +950,10 @@ struct ProfilesDetailView: View {
 
                     HStack(spacing: 14) {
                         GroupBox(s.t("profiles-section-gamut")) {
-                            DrawListCanvas(drawList: store.fetchChart("profile_dual_cie", width: 340, height: 220))
-                                .frame(height: 220)
+                            LiveChartView(store: store, kind: "profile_dual_cie", height: 225)
                         }
                         GroupBox("1D TRC / VCGT") {
-                            DrawListCanvas(drawList: store.fetchChart("profile_trc", width: 340, height: 220))
-                                .frame(height: 220)
+                            LiveChartView(store: store, kind: "profile_trc", height: 225)
                         }
                     }
 
@@ -966,10 +961,11 @@ struct ProfilesDetailView: View {
                         GroupBox(s.t("profiles-section-dirs")) {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(s.installed_profiles.prefix(12), id: \.self) { path in
+                                    let name = URL(fileURLWithPath: path).lastPathComponent
                                     HStack {
-                                        Text(URL(fileURLWithPath: path).lastPathComponent).font(.caption)
+                                        Text(name).font(.caption)
                                         Spacer()
-                                        Button(s.t("profiles-section-inspector")) {
+                                        Button(name == s.profile_selected_label ? s.t("action-active") : s.t("action-inspect")) {
                                             store.send(["type": "select_system_profile", "path": path])
                                         }
                                         .buttonStyle(.borderless)
