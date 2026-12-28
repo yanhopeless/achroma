@@ -118,6 +118,10 @@ fn s<'a>(snap: &'a UiSnapshot, key: &'a str) -> &'a str {
     snap.strings.get(key).map(|v| v.as_str()).unwrap_or(key)
 }
 
+fn esc(text: &str) -> glib::GString {
+    glib::markup_escape_text(text)
+}
+
 fn main() -> glib::ExitCode {
     let app = adw::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build_ui);
@@ -554,8 +558,8 @@ pub fn show_preferences_dialog(
         .build();
 
     let appearance = adw::PreferencesGroup::builder()
-        .title(s(&snap, "settings-section-general"))
-        .description(&snap.config_data_dir)
+        .title(esc(s(&snap, "settings-section-general")))
+        .description(esc(&snap.config_data_dir))
         .build();
 
     let theme_model = gtk::StringList::new(&[
@@ -565,8 +569,8 @@ pub fn show_preferences_dialog(
         s(&snap, "theme-neutral-gray"),
     ]);
     let theme_row = adw::ComboRow::builder()
-        .title(s(&snap, "theme-label"))
-        .subtitle(s(&snap, "settings-neutral-lock-sub"))
+        .title(esc(s(&snap, "theme-label")))
+        .subtitle(esc(s(&snap, "settings-neutral-lock-sub")))
         .model(&theme_model)
         .selected(match snap.theme_mode.as_str() {
             "light" => 1,
@@ -664,8 +668,8 @@ pub fn show_preferences_dialog(
         .build();
 
     let paths_group = adw::PreferencesGroup::builder()
-        .title(s(&snap, "instruments-section-runtime"))
-        .description(&snap.argyll_status)
+        .title(esc(s(&snap, "instruments-section-runtime")))
+        .description(esc(&snap.argyll_status))
         .build();
 
     let argyll_entry = adw::EntryRow::builder()
@@ -783,8 +787,8 @@ pub fn show_preferences_dialog(
         .icon_name("help-about-symbolic")
         .build();
     let about_group = adw::PreferencesGroup::builder()
-        .title(s(&snap, "app-version"))
-        .description(s(&snap, "settings-about-body"))
+        .title(esc(s(&snap, "app-version")))
+        .description(esc(s(&snap, "settings-about-body")))
         .build();
     about_page.add(&about_group);
     dialog.add(&about_page);

@@ -149,7 +149,7 @@ pty-replay-munki = Replay ColorMunki
 # Tuning HUD
 hud-title = Hardware White Point & Luminance Tuning
 hud-luminance = Luminance
-hud-cct = Correlated Color Temp
+hud-cct = Color Temp (CCT)
 hud-de = White Point ΔE
 hud-rgb-gain = RGB Channel Offset (Adjust Display OSD Gains)
 hud-hint-cool = White point too cool (current {$current} K, target {$target} K): reduce display blue gain.

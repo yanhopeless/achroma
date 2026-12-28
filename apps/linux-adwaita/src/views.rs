@@ -21,6 +21,11 @@ fn s<'a>(snap: &'a UiSnapshot, key: &'a str) -> &'a str {
     snap.strings.get(key).map(|v| v.as_str()).unwrap_or(key)
 }
 
+/// Escapes `&`, `<`, `>` for Libadwaita rows & groups whose title/subtitle/description parse Pango markup.
+fn esc(text: &str) -> glib::GString {
+    glib::markup_escape_text(text)
+}
+
 /// Dispatches a command and schedules page rebuild on the next GLib idle tick so GTK4
 /// always finishes closing popovers, switch animations, and pointer grabs cleanly first.
 fn dispatch_deferred(ctrl: &SharedCtrl, refresh: &RefreshFn, cmd: UiCommand) {
@@ -493,7 +498,7 @@ fn build_display_view(
 
     let wiz_opts = adw::PreferencesGroup::new();
     let skip_osd_row = adw::SwitchRow::builder()
-        .title(s(snap, "display-wizard-skip-osd"))
+        .title(esc(s(snap, "display-wizard-skip-osd")))
         .active(snap.skip_osd_tuning)
         .build();
     {
@@ -515,7 +520,7 @@ fn build_display_view(
     wiz_opts.add(&skip_osd_row);
 
     let auto_dep_row = adw::SwitchRow::builder()
-        .title(s(snap, "display-wizard-auto-deploy"))
+        .title(esc(s(snap, "display-wizard-auto-deploy")))
         .active(snap.auto_deploy_on_pass)
         .build();
     {
@@ -539,7 +544,7 @@ fn build_display_view(
 
     // 2. Calibration Targets & Exact Numeric Parameters (live non-destructive SpinRows!)
     let target_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "display-section-target"))
+        .title(esc(s(snap, "display-section-target")))
         .build();
 
     let cli_preview = gtk::Label::new(Some(&snap.dispcal_cli));
@@ -841,12 +846,12 @@ fn build_display_view(
         s(snap, "wayland-status-inactive").to_owned()
     };
     let wl_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "wayland-section-title"))
-        .description(&wl_desc)
+        .title(esc(s(snap, "wayland-section-title")))
+        .description(esc(&wl_desc))
         .build();
     let dweb_row = adw::SwitchRow::builder()
-        .title(s(snap, "wayland-dweb-title"))
-        .subtitle(s(snap, "wayland-dweb-sub"))
+        .title(esc(s(snap, "wayland-dweb-title")))
+        .subtitle(esc(s(snap, "wayland-dweb-sub")))
         .active(snap.wayland_dweb_enabled)
         .build();
     {
@@ -1172,7 +1177,7 @@ fn build_printer_view(
     ]));
 
     let chart_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "printer-section-chart"))
+        .title(esc(s(snap, "printer-section-chart")))
         .build();
 
     let name_entry = adw::EntryRow::builder()
@@ -1488,7 +1493,7 @@ fn build_scanner_view(
 
     // Target Template & Files Form
     let cfg_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "scanner-section-target"))
+        .title(esc(s(snap, "scanner-section-target")))
         .build();
 
     let tpl_model =
@@ -1562,7 +1567,7 @@ fn build_scanner_view(
     ));
     root.append(&bar1);
 
-    // Row 2: Zoom / Margin / Reset / Pipeline
+    // Row 2: Zoom / Margin / Reset (keeps Scanner strictly within 1160px!)
     let bar2 = button_bar();
     bar2.append(&action_btn(
         s(snap, "scanner-zoom-in"),
@@ -1599,20 +1604,6 @@ fn build_scanner_view(
         refresh,
         UiCommand::ScannerResetView,
     ));
-    bar2.append(&action_btn(
-        s(snap, "scanner-step-scanin"),
-        false,
-        ctrl,
-        refresh,
-        UiCommand::StartLiveScannerScanin,
-    ));
-    bar2.append(&action_btn(
-        s(snap, "scanner-step-colprof"),
-        false,
-        ctrl,
-        refresh,
-        UiCommand::StartLiveScannerColprof,
-    ));
     root.append(&bar2);
 
     // Localized neutral-gray 16-bit optical stage with 60fps IN-PLACE drag & pan!
@@ -1643,6 +1634,11 @@ fn build_scanner_view(
 
     let loupe_pic = gtk::Picture::new();
     loupe_pic.set_size_request(148, 148);
+    loupe_pic.set_halign(gtk::Align::Start);
+    loupe_pic.set_valign(gtk::Align::Start);
+    loupe_pic.set_hexpand(false);
+    loupe_pic.set_vexpand(false);
+    loupe_pic.set_can_shrink(false);
     if let Some(loupe_rgba) = ctrl.borrow().render_scanner_loupe_rgba(148) {
         loupe_pic.set_paintable(Some(&rgba_to_texture(loupe_rgba, 148, 148)));
     }
@@ -1797,6 +1793,29 @@ fn build_scanner_view(
     loupe_col.append(&loupe_pic);
     canvas_box.append(&loupe_col);
     root.append(&canvas_box);
+
+    // Scanner Argyll Pipeline Card (cleanly placed below stage)
+    let sc_pipe = visual_card(
+        s(snap, "scanner-title"),
+        Some(s(snap, "scanner-breadcrumb")),
+    );
+    let sc_bar = button_bar();
+    sc_bar.append(&action_btn(
+        s(snap, "scanner-step-scanin"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerScanin,
+    ));
+    sc_bar.append(&action_btn(
+        s(snap, "scanner-step-colprof"),
+        false,
+        ctrl,
+        refresh,
+        UiCommand::StartLiveScannerColprof,
+    ));
+    sc_pipe.append(&sc_bar);
+    root.append(&sc_pipe);
 }
 
 fn build_spot_view(root: &gtk::Box, ctrl: &SharedCtrl, refresh: &RefreshFn, snap: &UiSnapshot) {
@@ -2249,7 +2268,7 @@ fn build_profiles_view(
 
     if !snap.installed_profiles.is_empty() {
         let sys_group = adw::PreferencesGroup::builder()
-            .title(s(snap, "profiles-section-dirs"))
+            .title(esc(s(snap, "profiles-section-dirs")))
             .build();
         for p in snap.installed_profiles.iter().take(12) {
             let name = std::path::Path::new(p)
@@ -2257,7 +2276,10 @@ fn build_profiles_view(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.clone());
             let is_active = name == snap.profile_selected_label;
-            let row = adw::ActionRow::builder().title(&name).subtitle(p).build();
+            let row = adw::ActionRow::builder()
+                .title(esc(&name))
+                .subtitle(esc(p))
+                .build();
             row.add_suffix(&action_btn(
                 if is_active {
                     s(snap, "action-active")
@@ -2276,12 +2298,12 @@ fn build_profiles_view(
 
     let plan = &snap.deploy_plan;
     let dep_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "profiles-section-deploy"))
-        .description(format!("{} · {}", plan.backend_label, plan.notes))
+        .title(esc(s(snap, "profiles-section-deploy")))
+        .description(esc(&format!("{} · {}", plan.backend_label, plan.notes)))
         .build();
     let apply_row = adw::ActionRow::builder()
-        .title(s(snap, "profiles-deploy-apply-cmd"))
-        .subtitle(&plan.apply_command_preview)
+        .title(esc(s(snap, "profiles-deploy-apply-cmd")))
+        .subtitle(esc(&plan.apply_command_preview))
         .build();
     apply_row.add_suffix(&action_btn(
         s(snap, "profiles-deploy-action"),
@@ -2303,8 +2325,8 @@ fn build_instruments_view(
 ) {
     // Runtime card (clean status row + separate action toolbar — zero squished text!)
     let rt_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "instruments-section-runtime"))
-        .description(&snap.argyll_manifest_summary)
+        .title(esc(s(snap, "instruments-section-runtime")))
+        .description(esc(&snap.argyll_manifest_summary))
         .build();
 
     let status_sub = if snap.installing_argyll {
@@ -2313,8 +2335,8 @@ fn build_instruments_view(
         s(snap, "instruments-runtime-hint")
     };
     let status_row = adw::ActionRow::builder()
-        .title(&snap.argyll_status)
-        .subtitle(status_sub)
+        .title(esc(&snap.argyll_status))
+        .subtitle(esc(status_sub))
         .build();
     rt_group.add(&status_row);
     root.append(&rt_group);
@@ -2401,12 +2423,12 @@ fn build_instruments_view(
 
     // USB Instruments Group
     let usb_group = adw::PreferencesGroup::builder()
-        .title(s(snap, "instruments-section-usb"))
+        .title(esc(s(snap, "instruments-section-usb")))
         .build();
     if snap.usb_instruments.is_empty() {
         usb_group.add(
             &adw::ActionRow::builder()
-                .title(s(snap, "instruments-usb-empty"))
+                .title(esc(s(snap, "instruments-usb-empty")))
                 .build(),
         );
     } else {
@@ -2414,11 +2436,11 @@ fn build_instruments_view(
             let sub = dev.remediation_hint.as_deref().unwrap_or(&dev.device_path);
             usb_group.add(
                 &adw::ActionRow::builder()
-                    .title(format!(
+                    .title(esc(&format!(
                         "{} ({:04x}:{:04x}) · {}",
                         dev.vendor_name, dev.vid, dev.pid, dev.access
-                    ))
-                    .subtitle(sub)
+                    )))
+                    .subtitle(esc(sub))
                     .build(),
             );
         }
