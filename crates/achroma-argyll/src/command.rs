@@ -82,8 +82,8 @@ impl DisplayCalArgs {
         match self.tone_curve {
             ToneCurveTarget::Gamma22 => args.push("-g2.2".to_owned()),
             ToneCurveTarget::Srgb => args.push("-gs".to_owned()),
-            ToneCurveTarget::LStar => args.push("-gL".to_owned()),
-            ToneCurveTarget::Bt1886 => args.push("-G2.4".to_owned()),
+            ToneCurveTarget::LStar => args.push("-gl".to_owned()),
+            ToneCurveTarget::Bt1886 => args.extend(["-G2.4".to_owned(), "-f0".to_owned()]),
             ToneCurveTarget::CustomGamma(g) => args.push(format!("-g{:.2}", g.clamp(1.0, 3.6))),
             ToneCurveTarget::Native => {}
         }
@@ -92,12 +92,7 @@ impl DisplayCalArgs {
             CalQuality::Medium => "-qm".to_owned(),
             CalQuality::High => "-qh".to_owned(),
         });
-        if (self.patch_scale - 1.0).abs() > 0.01 {
-            args.push(format!("-P0.5,0.5,{:.2}", self.patch_scale));
-        }
-        if self.black_background {
-            args.push("-B".to_owned());
-        }
+        append_patch_options(&mut args, self.patch_scale, self.black_background);
         args.push(self.output_stem.clone());
         args
     }
@@ -107,11 +102,23 @@ impl DisplayCalArgs {
     }
 }
 
+fn append_patch_options(args: &mut Vec<String>, scale: f32, black_background: bool) {
+    if (scale - 1.0).abs() > 0.01 {
+        args.push(format!("-P0.5,0.5,{scale:.2}"));
+    }
+    if black_background {
+        args.push("-F".to_owned());
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DispReadArgs {
     pub display_index: u8,
     pub mode_flag: Option<char>,
     pub cal_file: Option<PathBuf>,
+    pub ccss_path: Option<PathBuf>,
+    pub patch_scale: f32,
+    pub black_background: bool,
     pub web_port: Option<u16>,
     pub ti1_stem: String,
 }
@@ -131,6 +138,11 @@ impl DispReadArgs {
             args.push("-k".to_owned());
             args.push(cal.display().to_string());
         }
+        if let Some(ccss) = &self.ccss_path {
+            args.push("-X".to_owned());
+            args.push(ccss.display().to_string());
+        }
+        append_patch_options(&mut args, self.patch_scale, self.black_background);
         args.push(self.ti1_stem.clone());
         args
     }
@@ -180,6 +192,9 @@ impl ColProfArgs {
         }
         args.push("-D".to_owned());
         args.push(self.description.clone());
+        // Keep the extension deterministic across platforms (.icm vs .icc).
+        args.push("-O".to_owned());
+        args.push(format!("{}.icc", self.input_stem));
         args.push(self.input_stem.clone());
         args
     }
@@ -240,6 +255,7 @@ impl SpotReadArgs {
         if self.ambient {
             args.push("-a".to_owned());
         } else if let Some(m) = self.display_mode {
+            args.push("-e".to_owned());
             args.push(format!("-y{m}"));
         }
         if self.spectral {
@@ -348,10 +364,14 @@ impl ScanInArgs {
         if self.diagnostic_image.is_some() {
             args.push("-dipn".to_owned());
         }
+        args.push("-O".to_owned());
+        args.push(self.output_ti3.display().to_string());
         args.push(self.tiff_path.display().to_string());
         args.push(self.cht_path.display().to_string());
         args.push(self.ref_path.display().to_string());
-        args.push(self.output_ti3.display().to_string());
+        if let Some(diag) = &self.diagnostic_image {
+            args.push(diag.display().to_string());
+        }
         args
     }
 
@@ -407,6 +427,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uses_argyll_tone_curve_and_measurement_flags() {
+        let mut args = DisplayCalArgs {
+            tone_curve: ToneCurveTarget::Bt1886,
+            ..Default::default()
+        };
+        assert!(args.preview_command_line().contains("-G2.4 -f0"));
+        args.tone_curve = ToneCurveTarget::LStar;
+        assert!(args.to_argv().iter().any(|a| a == "-gl"));
+        let mut spot = SpotReadArgs {
+            ambient: false,
+            spectral: true,
+            display_mode: Some('l'),
+        };
+        assert_eq!(spot.to_argv(), ["spotread", "-v", "-e", "-yl", "-s"]);
+        spot.ambient = true;
+        assert_eq!(spot.to_argv(), ["spotread", "-v", "-a", "-s"]);
+    }
+
+    #[test]
+    fn scanin_separates_ti3_output_from_the_optional_diagnostic_image() {
+        let mut args = ScanInArgs {
+            tiff_path: "input.tif".into(),
+            cht_path: "card.cht".into(),
+            ref_path: "colors.cie".into(),
+            output_ti3: "session data.ti3".into(),
+            diagnostic_image: Some("corners.tif".into()),
+        };
+        assert_eq!(
+            args.to_argv(),
+            [
+                "scanin",
+                "-v",
+                "-a",
+                "-dipn",
+                "-O",
+                "session data.ti3",
+                "input.tif",
+                "card.cht",
+                "colors.cie",
+                "corners.tif"
+            ]
+        );
+        args.diagnostic_image = None;
+        assert_eq!(
+            args.to_argv(),
+            [
+                "scanin",
+                "-v",
+                "-a",
+                "-O",
+                "session data.ti3",
+                "input.tif",
+                "card.cht",
+                "colors.cie"
+            ]
+        );
+    }
+
+    #[test]
     fn formats_dispcal_and_printer_commands_cleanly() {
         let args = DisplayCalArgs {
             ccss_path: Some(PathBuf::from("/opt/ccss/WLED PFS.ccss")),
@@ -416,7 +495,7 @@ mod tests {
         let cmd = args.preview_command_line();
         assert!(cmd.contains("dispcal -v -d1 -yl"));
         assert!(cmd.contains("\"/opt/ccss/WLED PFS.ccss\""));
-        assert!(cmd.contains("-t6500 -b120.0 -g2.2 -qm -P0.5,0.5,0.50 -B display_d65"));
+        assert!(cmd.contains("-t6500 -b120.0 -g2.2 -qm -P0.5,0.5,0.50 -F display_d65"));
 
         let pt = PrintTargArgs {
             instrument_flag: "i1".into(),

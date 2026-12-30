@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.3.1)"
+        description: "Release tag (e.g. v1.3.2)"
         required: true
-        default: "v1.3.1"
+        default: "v1.3.2"
       platform_scope:
         description: "Platforms to build & publish"
         required: false
@@ -509,6 +509,8 @@ jobs:
 
   publish:
     name: Publish Linux, Windows & Android Release
+    # Both publishing jobs update the same release and SHA256SUMS.txt.
+    concurrency: release-assets-${{ inputs.tag || github.ref_name }}
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
     runs-on: ubuntu-latest
     needs:
@@ -541,12 +543,25 @@ jobs:
           cat > release-notes.md <<EOF
           ## Achroma ${TAG}
 
-          Open-source **ArgyllCMS 3.5+** color calibration suite built on a single pure-Rust core with native OS interfaces across Linux, macOS, Windows, Android, and iOS.
+          ### 更新要点
+
+          - 校色命令失败、输出缺失或验证未通过时，停止自动应用 ICC。在 Windows 和 X11 上，dispwin 现在使用所选显示器的编号。
+          - 从逐色块验证结果计算 P95，并在报告中标出色差最大的色块。缺少测量数据时保留空值，新建历史记录不再预填示例。
+          - 均匀度检测在全部测完后才判定是否通过。实测期间，演示数据不会覆盖仪器读数。生成 CCMX 示例会保留已选的校正文件。
+          - 修正黑色背景、色调曲线、发光模式点测及扫描仪输出文件参数。
+
+          ### What's fixed
+
+          - Automatic ICC installation now requires a successful run, complete output files and passing verification. On Windows and X11, dispwin now targets the selected display.
+          - Reports use per-patch measurements for P95 and identify the worst patch. Missing measurements stay blank and new histories start empty.
+          - Uniformity checks wait for all readings. Demo data no longer replaces live readings, and generating a CCMX example preserves the selected correction.
+          - Fixed ArgyllCMS options for black backgrounds, tone curves, emissive spot readings and scanner output files.
 
           ### Downloads / 下载说明
 
-          - **Standard (\`*-bundled\`)**: Includes standalone official ArgyllCMS 3.5.0 executables (\`argyll/bin\`, \`ref/\`, \`License.txt\`).
-          - **Lite (\`*-lite\`)**: App shell only; uses system \`PATH\`, a custom directory in Preferences, or the built-in downloader.
+          - **Standard (\`*-bundled\`)** includes ArgyllCMS 3.5.0 on desktop, except Linux ARM64 which uses Ubuntu's native ArgyllCMS package. 标准版自带 ArgyllCMS。
+          - **Lite (\`*-lite\`)** uses your own ArgyllCMS installation. 精简版需另配 ArgyllCMS。
+          - **Mobile** builds include a debug-signed Android APK and an unsigned iOS IPA. Android 使用调试签名，iOS 需自行签名。
 
           | Platform & Arch | Standard (Bundled ArgyllCMS) | Lite (App Only) |
           | :--- | :--- | :--- |
@@ -560,11 +575,6 @@ jobs:
 
           > Note: macOS Universal and iOS \`.ipa\` packages publish independently and attach automatically once the GitHub macOS runner queue finishes.
 
-          ### Highlights / 更新要点
-          - **Zero Spot & Spectral Mojibake**: Replaced Cairo toy font rendering with full PangoCairo shaping + native GTK4 overlay swatch pills for crisp CJK and Unicode rendering.
-          - **Studio Optical Palette & Bento Layouts**: Unified Light (Studio Alabaster), Dark (Obsidian Studio), and strict zero-chroma ISO 12646 Neutral Gray themes across all 5 shells with 72-band visible-spectrum SPD and above-the-fold CIE diagrams.
-          - **Refined Copy & Idempotent HCI Controls**: Concise bilingual copy, unambiguous segmented switchers (\`xy | u'v'\`, \`Display | Ambient\`, \`None | sRGB | Display P3\`), clickable sidebar status badge, and clean left-to-right Scanner/Printer flows.
-          - **Multi-Platform HIG & Hardening**: iOS 5-tab HIG layout with top-bar sheets, Android edge-to-edge/IME insets & TalkBack labels, interrupted drag cancellation across Linux/Windows/iOS, disabled busy-state guards, and keyboard \`:focus-visible\` rings.
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -578,6 +588,7 @@ jobs:
 
   publish-apple:
     name: Attach macOS Universal & iOS arm64 Assets to Release
+    concurrency: release-assets-${{ inputs.tag || github.ref_name }}
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'non-apple' }}
     runs-on: ubuntu-latest
     needs:

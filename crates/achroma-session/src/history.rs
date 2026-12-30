@@ -91,17 +91,24 @@ impl CalibrationHistoryLedger {
         let mut out = String::from(
             "id,timestamp_utc,display_key,display_name,instrument,white_point_cct_k,luminance_nits,contrast_ratio,mean_de2000,p95_de2000,max_de2000,srgb_coverage_pct,p3_coverage_pct,passed\n",
         );
+        let reading = |v: f64, decimals| {
+            if v.is_finite() && v > 0.0 {
+                format!("{v:.decimals$}")
+            } else {
+                String::new()
+            }
+        };
         for e in &self.entries {
             out.push_str(&format!(
-                "{},{},{},\"{}\",\"{}\",{:.1},{:.1},{:.0},{:.2},{:.2},{:.2},{:.1},{:.1},{}\n",
+                "{},{},\"{}\",\"{}\",\"{}\",{},{},{},{:.2},{:.2},{:.2},{:.1},{:.1},{}\n",
                 e.id,
                 e.timestamp_utc,
-                e.display_key,
+                e.display_key.replace('"', "\"\""),
                 e.display_name.replace('"', "\"\""),
                 e.instrument.replace('"', "\"\""),
-                e.white_point_cct_k,
-                e.luminance_nits,
-                e.contrast_ratio,
+                reading(e.white_point_cct_k, 1),
+                reading(e.luminance_nits, 1),
+                reading(e.contrast_ratio, 0),
                 e.mean_de2000,
                 e.p95_de2000,
                 e.max_de2000,

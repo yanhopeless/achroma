@@ -66,8 +66,8 @@ struct DisplayDetailView: View {
                     KpiTile(label: s.t("hud-cct"), value: String(format: "%.0f K", s.tuning_cct_k))
                     KpiTile(
                         label: "ΔE2000",
-                        value: String(format: "%.2f (%@)", s.verify_mean_de, s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")),
-                        accent: s.verify_passed ? .green : .orange
+                        value: s.verify_worst_patch.isEmpty ? s.t("verify-pending") : String(format: "%.2f (%@)", s.verify_mean_de, s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")),
+                        accent: s.verify_worst_patch.isEmpty ? .secondary : (s.verify_passed ? .green : .orange)
                     )
                     KpiTile(label: s.t("kpi-gamut"), value: String(format: "%.0f%% / %.0f%%", s.srgb_coverage_pct, s.p3_coverage_pct))
                 }
@@ -118,10 +118,10 @@ struct DisplayDetailView: View {
                         format: "Max ΔLum %.1f%% · Max ΔE %.2f · %@",
                         s.uniformity_max_lum_delta_pct,
                         s.uniformity_max_de,
-                        s.uniformity_passed ? s.t("verify-pass") : s.t("verify-fail")
+                        s.uniformity_status
                     ))
                     .font(.callout.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(s.uniformity_passed ? .green : .orange)
+                    .foregroundStyle(s.uniformity_passed ? Color.green : Color.secondary)
                 }
 
                 Text(s.t("uniformity-criterion"))
@@ -404,7 +404,7 @@ struct DisplayDetailView: View {
         // 6. Verification & History Drift
         GroupBox(s.t("display-section-verify")) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(String(format: "ΔE2000 %.2f · P95 %.2f · Max %.2f (%@) · %@",
+                Text(s.verify_worst_patch.isEmpty ? s.t("verify-pending") : String(format: "ΔE2000 %.2f · P95 %.2f · Max %.2f (%@) · %@",
                             s.verify_mean_de, s.verify_p95_de, s.verify_max_de, s.verify_worst_patch,
                             s.verify_passed ? s.t("verify-pass") : s.t("verify-fail")))
                     .font(.callout.monospacedDigit())

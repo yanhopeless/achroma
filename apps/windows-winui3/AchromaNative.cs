@@ -171,7 +171,8 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("uniformity_selected_col")] public byte UniformitySelectedCol { get; set; } = 1;
     [JsonPropertyName("uniformity_max_lum_delta_pct")] public double UniformityMaxLumDeltaPct { get; set; }
     [JsonPropertyName("uniformity_max_de")] public double UniformityMaxDe { get; set; }
-    [JsonPropertyName("uniformity_passed")] public bool UniformityPassed { get; set; } = true;
+    [JsonPropertyName("uniformity_passed")] public bool UniformityPassed { get; set; }
+    [JsonPropertyName("uniformity_status")] public string UniformityStatus { get; set; } = "—";
     // 3D LUT (.cube)
     [JsonPropertyName("lut_source_space")] public string LutSourceSpace { get; set; } = "rec709";
     [JsonPropertyName("lut_grid_size")] public byte LutGridSize { get; set; } = 33;

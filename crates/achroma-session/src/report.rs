@@ -84,7 +84,7 @@ th{{color:var(--muted);font-weight:600}}.num{{font-variant-numeric:tabular-nums;
   <h1>{title} {status_badge}</h1>\n\
   <div class=\"meta\">{display} · {instrument} · {ts}</div>\n\
   <div class=\"grid\">\n\
-    <div class=\"card\"><div class=\"k\">White Point / Luminance</div><div class=\"v\">{cct:.0} K · {nits:.1} cd/m²</div></div>\n\
+    <div class=\"card\"><div class=\"k\">White Point / Luminance</div><div class=\"v\">{cct} · {nits}</div></div>\n\
     <div class=\"card\"><div class=\"k\">ΔE2000 Mean / 95th</div><div class=\"v\">{mean:.2} / {p95:.2}</div></div>\n\
     <div class=\"card\"><div class=\"k\">ΔE2000 Max ({worst})</div><div class=\"v\">{max:.2}</div></div>\n\
     <div class=\"card\"><div class=\"k\">Gamut Coverage</div><div class=\"v\">{srgb:.1}% sRGB · {p3:.1}% P3</div></div>\n\
@@ -108,8 +108,16 @@ th{{color:var(--muted);font-weight:600}}.num{{font-variant-numeric:tabular-nums;
         display = escape_html(input.display_name),
         instrument = escape_html(input.instrument_name),
         ts = escape_html(input.timestamp_utc),
-        cct = input.white_point_cct_k,
-        nits = input.luminance_nits,
+        cct = if input.white_point_cct_k > 0.0 {
+            format!("{:.0} K", input.white_point_cct_k)
+        } else {
+            "—".into()
+        },
+        nits = if input.luminance_nits > 0.0 {
+            format!("{:.1} cd/m²", input.luminance_nits)
+        } else {
+            "—".into()
+        },
         mean = input.verification.mean_de,
         p95 = input.verification.p95_de,
         max = input.verification.max_de,

@@ -172,6 +172,7 @@ struct UiSnapshotDTO: Decodable {
     let uniformity_max_lum_delta_pct: Double
     let uniformity_max_de: Double
     let uniformity_passed: Bool
+    let uniformity_status: String
     // 3D LUT (.cube)
     let lut_source_space: String
     let lut_grid_size: UInt8
@@ -324,7 +325,8 @@ struct UiSnapshotDTO: Decodable {
         uniformity_selected_col: 1,
         uniformity_max_lum_delta_pct: 0,
         uniformity_max_de: 0,
-        uniformity_passed: true,
+        uniformity_passed: false,
+        uniformity_status: "—",
         lut_source_space: "rec709",
         lut_grid_size: 33,
         lut_intent: "relative",
@@ -345,7 +347,7 @@ struct UiSnapshotDTO: Decodable {
         verify_p95_de: 0,
         verify_max_de: 0,
         verify_worst_patch: "",
-        verify_passed: true,
+        verify_passed: false,
         printer_project_name: "",
         printer_color_space: "Rgb",
         printer_paper_size: "A4",

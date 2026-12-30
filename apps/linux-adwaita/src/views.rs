@@ -520,6 +520,14 @@ fn build_display_view(
     header_bar.append(&dev_pill);
     root.append(&header_bar);
 
+    let verified = !snap.verify_worst_patch.is_empty();
+    let verify_status = if !verified {
+        s(snap, "verify-pending")
+    } else if snap.verify_passed {
+        s(snap, "verify-pass")
+    } else {
+        s(snap, "verify-fail")
+    };
     // Compact 4-Column KPI Summary Strip
     root.append(&kpi_grid(&[
         (
@@ -534,16 +542,12 @@ fn build_display_view(
         ),
         (
             "ΔE2000",
-            format!(
-                "{:.2} · {}",
-                snap.verify_mean_de,
-                if snap.verify_passed {
-                    s(snap, "verify-pass")
-                } else {
-                    s(snap, "verify-fail")
-                }
-            ),
-            Some(snap.verify_passed),
+            if verified {
+                format!("{:.2} · {verify_status}", snap.verify_mean_de)
+            } else {
+                verify_status.to_owned()
+            },
+            verified.then_some(snap.verify_passed),
         ),
         (
             s(snap, "kpi-gamut"),
@@ -999,45 +1003,50 @@ fn build_display_view(
     analytics.attach(&trc_card, 0, 0, 6, 1);
 
     let ver_badge = pill_badge(
-        if snap.verify_passed {
-            s(snap, "verify-pass")
-        } else {
-            s(snap, "verify-fail")
-        },
-        Some(if snap.verify_passed {
+        verify_status,
+        verified.then_some(if snap.verify_passed {
             "status-pass"
         } else {
             "status-fail"
         }),
     );
-    let ver_card = visual_card_with_accessory(
-        s(snap, "display-section-verify"),
-        Some(&format!(
+    let stats = verified.then(|| {
+        format!(
             "ΔE2000 {:.2} · P95 {:.2} · Max {:.2} ({})",
             snap.verify_mean_de, snap.verify_p95_de, snap.verify_max_de, snap.verify_worst_patch
-        )),
+        )
+    });
+    let ver_card = visual_card_with_accessory(
+        s(snap, "display-section-verify"),
+        stats.as_deref(),
         Some(&ver_badge),
     );
-    ver_card.append(&live_chart_widget(ctrl, ChartKind::DeltaEHeatmap, 280, 148));
+    if verified {
+        ver_card.append(&live_chart_widget(ctrl, ChartKind::DeltaEHeatmap, 280, 148));
+    }
     let export_row = button_bar();
-    export_row.append(&action_btn(
+    let record = action_btn(
         s(snap, "display-action-record-history"),
         false,
         ctrl,
         refresh,
         UiCommand::RecordCalibrationSnapshot,
-    ));
+    );
+    record.set_sensitive(verified);
+    export_row.append(&record);
     {
         let c = Rc::clone(ctrl);
         let r = Rc::clone(refresh);
-        export_row.append(&save_file_button(
+        let export_html = save_file_button(
             s(snap, "display-action-export-html"),
             false,
             s(snap, "display-action-export-html"),
             "achroma-verification-report.html",
             win,
             move |path| dispatch_deferred(&c, &r, UiCommand::ExportHtmlReport { path }),
-        ));
+        );
+        export_html.set_sensitive(verified);
+        export_row.append(&export_html);
     }
     {
         let c = Rc::clone(ctrl);
@@ -1220,16 +1229,14 @@ fn build_uniformity_subview(
     snap: &UiSnapshot,
 ) {
     let badge = pill_badge(
+        &snap.uniformity_status,
         if snap.uniformity_passed {
-            s(snap, "verify-pass")
+            Some("status-pass")
+        } else if snap.uniformity_status == s(snap, "verify-fail") {
+            Some("status-fail")
         } else {
-            s(snap, "verify-fail")
+            None
         },
-        Some(if snap.uniformity_passed {
-            "status-pass"
-        } else {
-            "status-fail"
-        }),
     );
     let card = visual_card_with_accessory(
         s(snap, "uniformity-title"),

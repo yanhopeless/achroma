@@ -1,7 +1,7 @@
 # Achroma 中文界面文案（克制、精准、专业工具风格）
 
 app-name = Achroma
-app-version = Achroma v1.3.1 · Apache-2.0
+app-version = Achroma v1.3.2 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
@@ -115,7 +115,8 @@ display-quality-medium = 标准
 display-quality-high = 高精度
 display-ccss-import = 光谱校正 (CCSS / CCMX)
 display-ccss-clear = 清除
-display-ccmx-wizard = 生成 CCMX
+display-ccmx-wizard = 生成 CCMX 示例
+display-ccmx-example = CCMX 示例（未应用）
 display-wizard-start = 开始校准
 display-wizard-osd-done = 完成 OSD 调校，继续
 display-wizard-cancel = 停止
@@ -139,6 +140,9 @@ display-history-summary = 共 {$count} 条记录 · 最新 {$cct} K · 均值 Δ
 display-history-empty = 暂无历史记录
 verify-pass = 通过
 verify-fail = 未通过
+verify-pending = 待测
+uniformity-sample = 参考样本
+uniformity-need-reading = 请先在点测页用仪器获取该区域的发光读数，再记录到网格。
 
 # 显示器均匀度测试 (ISO 12646)
 uniformity-title = 屏幕均匀度测试 (ISO 12646)
@@ -307,7 +311,7 @@ settings-vcgt-guard = VCGT 守护（防休眠或全屏应用重置 LUT）
 settings-argyll-path = ArgyllCMS bin 目录
 settings-jobs-path = 校准工作目录
 settings-dweb-port = Wayland 桥接端口
-settings-about-body = Achroma v1.3.1（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
+settings-about-body = Achroma v1.3.2（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：运行中

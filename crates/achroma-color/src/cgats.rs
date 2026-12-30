@@ -1,5 +1,6 @@
 //! CGATS text parser for ArgyllCMS `.ti1`, `.ti2`, `.ti3`, `.cal`, `.ccss`, and `.ccmx`.
 
+use crate::cie::{Xyz, correlated_color_temp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -28,7 +29,72 @@ pub struct CgatsDocument {
     pub rows: Vec<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DisplayMeasurements {
+    pub instrument: String,
+    pub white_point_cct_k: Option<f64>,
+    pub luminance_nits: Option<f64>,
+    pub contrast_ratio: Option<f64>,
+}
+
 impl CgatsDocument {
+    /// CTI3 usually normalizes patch XYZ to white Y=100. Only the header
+    /// (or explicitly unnormalized patch data) provides absolute luminance.
+    pub fn display_measurements(&self) -> DisplayMeasurements {
+        let patch = |level: f64| -> Option<Xyz> {
+            let rgb = [
+                self.field_index("RGB_R")?,
+                self.field_index("RGB_G")?,
+                self.field_index("RGB_B")?,
+            ];
+            let row = self.rows.iter().find(|row| {
+                rgb.iter()
+                    .all(|&i| row.get(i).and_then(|v| v.parse::<f64>().ok()) == Some(level))
+            })?;
+            let value = |name| row.get(self.field_index(name)?)?.parse().ok();
+            Some(Xyz {
+                x: value("XYZ_X")?,
+                y: value("XYZ_Y")?,
+                z: value("XYZ_Z")?,
+            })
+        };
+        let header_white = self.keywords.get("LUMINANCE_XYZ_CDM2").and_then(|s| {
+            let mut values = s.split_whitespace();
+            Some(Xyz {
+                x: values.next()?.parse().ok()?,
+                y: values.next()?.parse().ok()?,
+                z: values.next()?.parse().ok()?,
+            })
+        });
+        let white = patch(100.0);
+        let absolute = self
+            .keywords
+            .get("NORMALIZED_TO_Y_100")
+            .is_some_and(|s| s == "NO");
+        let positive = |v: &f64| v.is_finite() && *v > 0.0;
+        DisplayMeasurements {
+            instrument: self
+                .keywords
+                .get("TARGET_INSTRUMENT")
+                .or_else(|| self.keywords.get("INSTRUMENT"))
+                .cloned()
+                .unwrap_or_default(),
+            white_point_cct_k: header_white
+                .or(white)
+                .and_then(Xyz::to_xy)
+                .map(correlated_color_temp)
+                .filter(positive),
+            luminance_nits: header_white
+                .or(white.filter(|_| absolute))
+                .map(|v| v.y)
+                .filter(positive),
+            contrast_ratio: white
+                .zip(patch(0.0))
+                .map(|(w, b)| w.y / b.y)
+                .filter(positive),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self, CgatsError> {
         let mut lines = input
             .lines()
@@ -176,5 +242,15 @@ END_DATA
         assert_eq!(doc.rows.len(), 2);
         let y_vals = doc.column_f64("XYZ_Y").unwrap();
         assert_eq!(y_vals, vec![0.09, 120.10]);
+        let readings = doc.display_measurements();
+        assert_eq!(readings.instrument, "X-Rite i1DisplayPro");
+        assert_eq!(readings.luminance_nits, None);
+        assert_eq!(readings.contrast_ratio, Some(120.10 / 0.09));
+        let mut doc = doc;
+        doc.keywords
+            .insert("LUMINANCE_XYZ_CDM2".into(), "95.047 100 108.883".into());
+        let readings = doc.display_measurements();
+        assert_eq!(readings.luminance_nits, Some(100.0));
+        assert!((readings.white_point_cct_k.unwrap() - 6504.0).abs() < 10.0);
     }
 }

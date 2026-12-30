@@ -1155,7 +1155,10 @@ fn build_ui(app: &adw::Application) {
             let mut changed = c.borrow_mut().poll_live_job();
             let mut t = tick.borrow_mut();
             *t = t.wrapping_add(1);
-            if *t % 8 == 0 && c.borrow().state().spot.continuous_mode {
+            if (*t).is_multiple_of(8)
+                && c.borrow().state().spot.continuous_mode
+                && c.borrow().route_slug() == "spot"
+            {
                 c.borrow_mut().dispatch(UiCommand::SpotSimulateReading);
                 changed = true;
             }

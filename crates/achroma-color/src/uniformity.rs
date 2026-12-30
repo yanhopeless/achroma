@@ -29,9 +29,7 @@ pub struct UniformityGrid {
 
 impl Default for UniformityGrid {
     fn default() -> Self {
-        let mut g = Self::new(3);
-        g.populate_reference_sample(120.0, 6505.0);
-        g
+        Self::new(3)
     }
 }
 
@@ -75,6 +73,9 @@ impl UniformityGrid {
         cct_kelvin: f64,
         lab: [f64; 3],
     ) {
+        if row >= self.side || col >= self.side {
+            return;
+        }
         let idx = (row as usize) * (self.side as usize) + (col as usize);
         if let Some(cell) = self.cells.get_mut(idx) {
             cell.measured = true;
@@ -111,15 +112,7 @@ impl UniformityGrid {
         let Some(center) = self.cells.get(c_idx).cloned() else {
             return;
         };
-        let ref_nits = if center.measured && center.luminance_nits > 1.0 {
-            center.luminance_nits
-        } else {
-            self.cells
-                .iter()
-                .find(|c| c.measured && c.luminance_nits > 1.0)
-                .map(|c| c.luminance_nits)
-                .unwrap_or(120.0)
-        };
+        let ref_nits = center.luminance_nits;
         let ref_lab = Lab {
             l: center.lab[0],
             a: center.lab[1],
@@ -127,7 +120,7 @@ impl UniformityGrid {
         };
 
         for cell in &mut self.cells {
-            if cell.measured {
+            if center.measured && ref_nits > 0.0 && cell.measured {
                 cell.luminance_delta_pct = ((cell.luminance_nits - ref_nits) / ref_nits) * 100.0;
                 cell.delta_e_to_center = delta_e_2000(
                     Lab {
@@ -160,10 +153,19 @@ impl UniformityGrid {
             .fold(0.0_f64, f64::max)
     }
 
+    pub fn is_complete(&self) -> bool {
+        !self.cells.is_empty() && self.cells.iter().all(|cell| cell.measured)
+    }
+
     /// ISO 12646 uniformity criterion: max luminance deviation <= 10% and max ΔE <= 3.0.
     pub fn iso12646_passed(&self) -> bool {
-        let any_measured = self.cells.iter().any(|c| c.measured);
-        any_measured && self.max_luminance_delta_pct() <= 10.0 && self.max_delta_e() <= 3.0
+        self.is_complete()
+            && self.cells.iter().all(|cell| {
+                cell.luminance_nits.is_finite()
+                    && cell.luminance_nits > 0.0
+                    && cell.luminance_delta_pct.abs() <= 10.0
+                    && cell.delta_e_to_center <= 3.0
+            })
     }
 }
 
@@ -173,8 +175,10 @@ mod tests {
 
     #[test]
     fn evaluates_9pt_and_25pt_uniformity_against_center() {
-        let g3 = UniformityGrid::default();
+        let mut g3 = UniformityGrid::default();
         assert_eq!(g3.cells.len(), 9);
+        assert!(!g3.iso12646_passed());
+        g3.populate_reference_sample(120.0, 6505.0);
         assert!(g3.iso12646_passed());
         assert!(g3.cells[g3.center_index()].luminance_delta_pct.abs() < 1e-6);
 
@@ -182,5 +186,17 @@ mod tests {
         g5.populate_reference_sample(120.0, 6500.0);
         assert_eq!(g5.cells.len(), 25);
         assert!(g5.max_luminance_delta_pct() > 1.0);
+    }
+
+    #[test]
+    fn a_partial_grid_or_invalid_center_cannot_pass() {
+        let mut grid = UniformityGrid::new(3);
+        grid.record_measurement(0, 3, 120.0, 6500.0, [100.0, 0.0, 0.0]);
+        assert!(!grid.cells[3].measured);
+        grid.record_measurement(1, 1, 120.0, 6500.0, [100.0, 0.0, 0.0]);
+        assert!(!grid.iso12646_passed());
+        grid.populate_reference_sample(120.0, 6500.0);
+        grid.record_measurement(1, 1, 0.0, 6500.0, [100.0, 0.0, 0.0]);
+        assert!(!grid.iso12646_passed());
     }
 }

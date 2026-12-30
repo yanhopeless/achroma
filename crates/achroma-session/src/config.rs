@@ -122,16 +122,29 @@ pub fn create_session_job_dir(jobs_root: &Path, stem: &str) -> std::io::Result<P
         .take(48)
         .collect();
     let stamp = utc_compact_stamp();
-    let dir = jobs_root.join(format!(
+    let name = format!(
         "{stamp}_{}",
         if safe_stem.is_empty() {
             "session"
         } else {
             &safe_stem
         }
-    ));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+    );
+    let root = std::path::absolute(jobs_root)?;
+    fs::create_dir_all(&root)?;
+    // Concurrent runs and fast retries can start in the same second.
+    let mut dir = root.join(&name);
+    let mut suffix = 0_u64;
+    loop {
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+                dir = root.join(format!("{name}_{suffix}"));
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 /// Real UTC ISO-8601 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) computed from `SystemTime::now()`.

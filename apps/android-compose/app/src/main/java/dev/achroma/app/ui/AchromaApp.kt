@@ -479,7 +479,7 @@ private fun DisplayScreen(
                         "Max ΔLum %.1f%% · Max ΔE %.2f · %s",
                         snap.optDouble("uniformity_max_lum_delta_pct", 0.0),
                         snap.optDouble("uniformity_max_de", 0.0),
-                        if (snap.optBoolean("uniformity_passed", true)) snap.str("verify-pass", "PASS") else snap.str("verify-fail", "FAIL")
+                        snap.optString("uniformity_status", "—")
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold
@@ -567,10 +567,11 @@ private fun DisplayScreen(
             val snapVer = snap.optLong("snapshot_version")
             Text(
                 String.format(
-                    "CIE · %.0f%% / %.0f%% · ΔE %.2f",
+                    "CIE · %.0f%% / %.0f%% · ΔE %s",
                     snap.optDouble("srgb_coverage_pct"),
                     snap.optDouble("p3_coverage_pct"),
-                    snap.optDouble("verify_mean_de")
+                    if (snap.optString("verify_worst_patch").isEmpty()) snap.str("verify-pending", "Pending")
+                    else String.format("%.2f", snap.optDouble("verify_mean_de"))
                 ),
                 style = MaterialTheme.typography.titleMedium
             )

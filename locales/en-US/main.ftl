@@ -1,7 +1,7 @@
 # Achroma English UI copy (concise, instrument-grade)
 
 app-name = Achroma
-app-version = Achroma v1.3.1 · Apache-2.0
+app-version = Achroma v1.3.2 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
@@ -115,7 +115,8 @@ display-quality-medium = Standard
 display-quality-high = High
 display-ccss-import = Spectral Correction (CCSS / CCMX)
 display-ccss-clear = Clear
-display-ccmx-wizard = Build CCMX
+display-ccmx-wizard = Create CCMX example
+display-ccmx-example = CCMX example (not applied)
 display-wizard-start = Start Calibration
 display-wizard-osd-done = OSD Done — Continue
 display-wizard-cancel = Stop
@@ -139,6 +140,9 @@ display-history-summary = {$count} runs · Latest {$cct} K · Mean ΔE {$mean}
 display-history-empty = No recorded runs yet
 verify-pass = PASS
 verify-fail = FAIL
+verify-pending = Pending
+uniformity-sample = Sample
+uniformity-need-reading = Take a new emissive reading with the live meter in Spot before recording this cell.
 
 # Display Uniformity (ISO 12646)
 uniformity-title = Display Uniformity (ISO 12646)
@@ -307,7 +311,7 @@ settings-vcgt-guard = VCGT Guard (Reapply LUT after wake or fullscreen apps)
 settings-argyll-path = ArgyllCMS bin Directory
 settings-jobs-path = Session Jobs Directory
 settings-dweb-port = Wayland Bridge Port
-settings-about-body = Achroma v1.3.1 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
+settings-about-body = Achroma v1.3.2 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active

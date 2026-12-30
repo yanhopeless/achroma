@@ -45,6 +45,14 @@ pub struct SpotReading {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProfCheckPatch {
+    pub id: String,
+    pub predicted_lab: [f64; 3],
+    pub measured_lab: [f64; 3],
+    pub delta_e: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ArgyllEvent {
     InstrumentDetected {
         model: String,
@@ -71,6 +79,8 @@ pub enum ArgyllEvent {
         mean_de: f64,
         max_de: f64,
         rms_de: f64,
+        #[serde(default)]
+        patches: Vec<ProfCheckPatch>,
     },
     UsbPermissionDenied {
         detail: String,
@@ -89,6 +99,7 @@ pub struct PtyStreamParser {
     last_spot: Option<SpotReading>,
     expecting_spectrum_values: bool,
     spectrum_range: (f32, f32),
+    verification_patches: Vec<ProfCheckPatch>,
 }
 
 impl PtyStreamParser {
@@ -208,7 +219,8 @@ impl PtyStreamParser {
         } else if let Some(mut last) = self.last_spot {
             // Real `spotread` prints CCT and Ambient Lux on lines following `Result is XYZ:`.
             let mut updated = false;
-            if let Some(cct) = extract_number_after(line, "temperature = ")
+            if let Some(cct) = extract_number_after(line, "CCT = ")
+                .or_else(|| extract_number_after(line, "temperature = "))
                 .or_else(|| extract_number_after(line, "Correlated Color Temp = "))
             {
                 last.cct_kelvin = Some(cct);
@@ -224,11 +236,14 @@ impl PtyStreamParser {
             }
         }
 
-        if let Some((mean_de, max_de, rms_de)) = parse_profcheck_summary(line) {
+        if let Some(patch) = parse_profcheck_patch(line) {
+            self.verification_patches.push(patch);
+        } else if let Some((mean_de, max_de, rms_de)) = parse_profcheck_summary(line) {
             out.push(ArgyllEvent::VerificationSummary {
                 mean_de,
                 max_de,
                 rms_de,
+                patches: std::mem::take(&mut self.verification_patches),
             });
         }
 
@@ -350,15 +365,45 @@ fn parse_tuning_line(line: &str) -> Option<TuningReading> {
     None
 }
 
+fn parse_profcheck_patch(line: &str) -> Option<ProfCheckPatch> {
+    // profcheck -v2 -k: [dE] id: device channels -> predicted Lab should be measured Lab
+    fn lab(text: &str) -> Option<[f64; 3]> {
+        let mut values = text.split_whitespace();
+        let mut result = [0.0_f64; 3];
+        for value in &mut result {
+            *value = values.next()?.parse().ok()?;
+            if !value.is_finite() {
+                return None;
+            }
+        }
+        Some(result)
+    }
+    let (de, line) = line.strip_prefix('[')?.split_once(']')?;
+    let delta_e: f64 = de.trim().parse().ok()?;
+    let (id, line) = line.split_once(':')?;
+    if !delta_e.is_finite() || delta_e < 0.0 || id.trim().is_empty() {
+        return None;
+    }
+    let (_, values) = line.split_once("->")?;
+    let (predicted, measured) = values.split_once("should be")?;
+    Some(ProfCheckPatch {
+        id: id.trim().to_owned(),
+        predicted_lab: lab(predicted)?,
+        measured_lab: lab(measured)?,
+        delta_e,
+    })
+}
+
 fn parse_profcheck_summary(line: &str) -> Option<(f64, f64, f64)> {
     // Matches ArgyllCMS profcheck: "Profile check complete, errors (CIEDE2000): max. = 1.24, avg. = 0.38, RMS = 0.45"
-    if !line.contains("Profile check complete") {
+    if !line.contains("Profile check complete") || !line.contains("CIEDE2000") {
         return None;
     }
     let max_de = extract_number_after(line, "max. = ")?;
     let mean_de = extract_number_after(line, "avg. = ")?;
     let rms_de = extract_number_after(line, "RMS = ").unwrap_or(mean_de);
-    Some((mean_de, max_de, rms_de))
+    (mean_de.is_finite() && max_de.is_finite() && mean_de >= 0.0 && max_de >= mean_de)
+        .then_some((mean_de, max_de, rms_de))
 }
 
 fn extract_number_after(haystack: &str, needle: &str) -> Option<f64> {

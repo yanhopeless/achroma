@@ -7,8 +7,9 @@ pub mod wayland;
 pub use wayland::{
     CompositorDeployOutcome, CompositorDeployPlan, WaylandCapabilities, WaylandCompositorKind,
     WaylandOutputColorInfo, WaylandPatchConfig, WaylandPatchHandle, WaylandPatchStatus,
-    build_deploy_plan, deploy_icc_profile, detect_compositor_from_env, pack_xrgb8888,
-    pack_xrgb2101010, probe_wayland_capabilities,
+    build_deploy_plan, build_deploy_plan_for_display, deploy_icc_profile,
+    deploy_icc_profile_for_display, detect_compositor_from_env, pack_xrgb8888, pack_xrgb2101010,
+    probe_wayland_capabilities,
 };
 
 use serde::{Deserialize, Serialize};

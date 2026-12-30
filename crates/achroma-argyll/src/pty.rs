@@ -50,16 +50,15 @@ mod native {
                 cmd.cwd(dir);
             }
 
+            let writer = pair
+                .master
+                .take_writer()
+                .map_err(|e| PtyError::Open(e.to_string()))?;
             let child = pair
                 .slave
                 .spawn_command(cmd)
                 .map_err(|e| PtyError::Spawn(e.to_string()))?;
             drop(pair.slave);
-
-            let writer = pair
-                .master
-                .take_writer()
-                .map_err(|e| PtyError::Open(e.to_string()))?;
 
             Ok(Self {
                 master: pair.master,
@@ -81,8 +80,15 @@ mod native {
             Ok(())
         }
 
+        pub fn try_wait(&mut self) -> Result<Option<bool>, PtyError> {
+            Ok(self.child.try_wait()?.map(|status| status.success()))
+        }
+
         pub fn kill(&mut self) -> Result<(), PtyError> {
-            self.child.kill()?;
+            if self.child.try_wait()?.is_none() {
+                self.child.kill()?;
+                self.child.wait()?;
+            }
             Ok(())
         }
     }
@@ -114,6 +120,10 @@ mod native {
 
         pub fn send_raw_keys(&mut self, _bytes: &[u8]) -> Result<(), PtyError> {
             Ok(())
+        }
+
+        pub fn try_wait(&mut self) -> Result<Option<bool>, PtyError> {
+            Ok(Some(false))
         }
 
         pub fn kill(&mut self) -> Result<(), PtyError> {

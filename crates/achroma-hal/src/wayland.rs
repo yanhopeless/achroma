@@ -207,6 +207,24 @@ pub fn build_deploy_plan(
     install_dir: &Path,
     wayland: &WaylandCapabilities,
 ) -> CompositorDeployPlan {
+    build_deploy_plan_for_display(
+        icc_source,
+        connector,
+        install_dir,
+        wayland,
+        1,
+        Path::new("dispwin"),
+    )
+}
+
+pub fn build_deploy_plan_for_display(
+    icc_source: &Path,
+    connector: &str,
+    install_dir: &Path,
+    wayland: &WaylandCapabilities,
+    display_index: u8,
+    dispwin: &Path,
+) -> CompositorDeployPlan {
     let file_name = icc_source
         .file_name()
         .and_then(|n| n.to_str())
@@ -220,6 +238,11 @@ pub fn build_deploy_plan(
     };
 
     if !wayland.active {
+        let exe = if dispwin == Path::new("dispwin") {
+            "dispwin".to_owned()
+        } else {
+            format!("\"{}\"", dispwin.display())
+        };
         if cfg!(target_os = "macos") {
             return CompositorDeployPlan {
                 backend_label: "macOS ColorSync".to_owned(),
@@ -238,8 +261,8 @@ pub fn build_deploy_plan(
             return CompositorDeployPlan {
                 backend_label: "Windows WCS / Color Management".to_owned(),
                 install_target_path: target.clone(),
-                apply_command_preview: format!("dispwin -d1 -I \"{}\"", target_str),
-                bypass_command_preview: "dispwin -d1 -c".to_owned(),
+                apply_command_preview: format!("{exe} -d{display_index} -I \"{}\"", target_str),
+                bypass_command_preview: format!("{exe} -d{display_index} -c"),
                 notes: "Installs into System32\\spool\\drivers\\color and registers VCGT."
                     .to_owned(),
             };
@@ -262,8 +285,8 @@ pub fn build_deploy_plan(
         return CompositorDeployPlan {
             backend_label: "Linux X11 (XRandR + dispwin)".to_owned(),
             install_target_path: target.clone(),
-            apply_command_preview: format!("dispwin -d1 -I \"{}\"", target_str),
-            bypass_command_preview: "dispwin -d1 -c".to_owned(),
+            apply_command_preview: format!("{exe} -d{display_index} -I \"{}\"", target_str),
+            bypass_command_preview: format!("{exe} -d{display_index} -c"),
             notes: "Direct XRandR VCGT gamma ramp + _ICC_PROFILE atom.".to_owned(),
         };
     }
@@ -323,7 +346,32 @@ pub fn deploy_icc_profile(
     install_dir: &Path,
     wayland: &WaylandCapabilities,
 ) -> CompositorDeployOutcome {
-    let plan = build_deploy_plan(icc_source, connector, install_dir, wayland);
+    deploy_icc_profile_for_display(
+        icc_source,
+        connector,
+        install_dir,
+        wayland,
+        1,
+        Path::new("dispwin"),
+    )
+}
+
+pub fn deploy_icc_profile_for_display(
+    icc_source: &Path,
+    connector: &str,
+    install_dir: &Path,
+    wayland: &WaylandCapabilities,
+    display_index: u8,
+    dispwin: &Path,
+) -> CompositorDeployOutcome {
+    let plan = build_deploy_plan_for_display(
+        icc_source,
+        connector,
+        install_dir,
+        wayland,
+        display_index,
+        dispwin,
+    );
     if !icc_source.exists() {
         return CompositorDeployOutcome {
             ok: false,
@@ -342,9 +390,11 @@ pub fn deploy_icc_profile(
         };
     }
 
-    if icc_source != plan.install_target_path
-        && let Err(err) = std::fs::copy(icc_source, &plan.install_target_path)
-    {
+    let same_file = icc_source == plan.install_target_path
+        || std::fs::canonicalize(icc_source).is_ok_and(|src| {
+            std::fs::canonicalize(&plan.install_target_path).is_ok_and(|dst| src == dst)
+        });
+    if !same_file && let Err(err) = std::fs::copy(icc_source, &plan.install_target_path) {
         return CompositorDeployOutcome {
             ok: false,
             installed_path: plan.install_target_path,
@@ -471,12 +521,13 @@ pub fn deploy_icc_profile(
         }
     }
 
-    // X11 / Windows: attempt real `dispwin -d1 -I` when available; macOS ColorSync indexes profile dir natively.
+    // X11 / Windows: apply the profile to the calibrated display; macOS ColorSync indexes profile dir natively.
     #[cfg(not(target_os = "macos"))]
     {
         let _ = conn;
-        match std::process::Command::new("dispwin")
-            .args(["-d1", "-I", &target_str])
+        match std::process::Command::new(dispwin)
+            .arg(format!("-d{display_index}"))
+            .args(["-I", &target_str])
             .output()
         {
             Ok(out) if out.status.success() => CompositorDeployOutcome {
@@ -494,13 +545,11 @@ pub fn deploy_icc_profile(
                     String::from_utf8_lossy(&out.stderr).trim()
                 ),
             },
-            Err(_) => CompositorDeployOutcome {
-                ok: true,
+            Err(err) => CompositorDeployOutcome {
+                ok: false,
                 installed_path: plan.install_target_path,
                 command_executed: plan.apply_command_preview,
-                message: format!(
-                    "Copied ICC to {target_str} (dispwin not on PATH; load via OS Color Settings or ArgyllCMS)."
-                ),
+                message: format!("Copied ICC to {target_str}, but could not run dispwin: {err}."),
             },
         }
     }

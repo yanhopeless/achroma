@@ -479,11 +479,12 @@ public sealed partial class MainWindow : Window
             (s.T("display-subtab-calibrate"), s.DisplaySubtab != "uniformity", () => Dispatch(new { type = "set_display_subtab", tab = "calibrate" })),
             (s.T("display-subtab-uniformity"), s.DisplaySubtab == "uniformity", () => Dispatch(new { type = "set_display_subtab", tab = "uniformity" }))));
 
+        var verified = !string.IsNullOrEmpty(s.VerifyWorstPatch);
         // Responsive 4-Column KPI Strip
         ContentHost.Children.Add(MakeKpiGrid(s,
             (s.T("hud-luminance"), $"{s.TuningLuminanceNits:F1} cd/m²", null),
             (s.T("hud-cct"), $"{s.TuningCctK:F0} K", null),
-            ("ΔE2000", $"{s.VerifyMeanDe:F2} · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}", s.VerifyPassed),
+            ("ΔE2000", verified ? $"{s.VerifyMeanDe:F2} · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}" : s.T("verify-pending"), verified ? s.VerifyPassed : (bool?)null),
             (s.T("kpi-gamut"), $"{s.SrgbCoveragePct:F0}% / {s.P3CoveragePct:F0}%", null)));
 
         if (s.DisplaySubtab == "uniformity")
@@ -678,7 +679,7 @@ public sealed partial class MainWindow : Window
         exports.Children.Add(MakeButton(s.T("display-action-terminal"), s.ShowTerminalDrawer, () => Dispatch(new { type = "toggle_terminal_drawer" })));
 
         ContentHost.Children.Add(MakeCard(s, s.T("display-section-verify"),
-            new TextBlock { Text = $"ΔE2000 {s.VerifyMeanDe:F2} · P95 {s.VerifyP95De:F2} · Max {s.VerifyMaxDe:F2} ({s.VerifyWorstPatch}) · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}" },
+            new TextBlock { Text = !verified ? s.T("verify-pending") : $"ΔE2000 {s.VerifyMeanDe:F2} · P95 {s.VerifyP95De:F2} · Max {s.VerifyMaxDe:F2} ({s.VerifyWorstPatch}) · {(s.VerifyPassed ? s.T("verify-pass") : s.T("verify-fail"))}" },
             DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("delta_e_heatmap", 820, 114), 820, 114),
             DrawListRenderer.BuildChartCanvas(_session.FetchChartJson("history_trend", 820, 134), 820, 134),
             exports));
@@ -723,7 +724,7 @@ public sealed partial class MainWindow : Window
         };
 
         ContentHost.Children.Add(MakeCard(s, s.T("uniformity-title"),
-            new TextBlock { Text = $"Max ΔLum {s.UniformityMaxLumDeltaPct:F1}% · Max ΔE {s.UniformityMaxDe:F2} · {(s.UniformityPassed ? s.T("verify-pass") : s.T("verify-fail"))} — {s.T("uniformity-criterion")}", FontSize = 12, Opacity = 0.8 },
+            new TextBlock { Text = $"Max ΔLum {s.UniformityMaxLumDeltaPct:F1}% · Max ΔE {s.UniformityMaxDe:F2} · {s.UniformityStatus} — {s.T("uniformity-criterion")}", FontSize = 12, Opacity = 0.8 },
             toolbar,
             canvas));
     }

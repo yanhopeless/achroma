@@ -13,7 +13,7 @@ pub struct PatchVerification {
     pub delta_e_2000: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationReport {
     pub patches: Vec<PatchVerification>,
     pub mean_de: f64,
@@ -31,7 +31,7 @@ pub fn evaluate_verification(
     mean_limit: f64,
     max_limit: f64,
 ) -> VerificationReport {
-    let mut patches: Vec<PatchVerification> = samples
+    let patches: Vec<PatchVerification> = samples
         .iter()
         .map(|(id, trgb, mrgb, tlab, mlab)| PatchVerification {
             id: id.clone(),
@@ -42,27 +42,23 @@ pub fn evaluate_verification(
             delta_e_2000: delta_e_2000(*mlab, *tlab),
         })
         .collect();
+    summarize_patches(patches, mean_limit, max_limit)
+}
 
+/// Retains the original per-patch errors when the measurements came from profcheck.
+pub fn summarize_patches(
+    mut patches: Vec<PatchVerification>,
+    mean_limit: f64,
+    max_limit: f64,
+) -> VerificationReport {
     if patches.is_empty() {
-        return VerificationReport {
-            patches,
-            mean_de: 0.0,
-            p95_de: 0.0,
-            max_de: 0.0,
-            worst_patch_id: String::new(),
-            passed: false,
-        };
+        return VerificationReport::default();
     }
 
     let mean_de = patches.iter().map(|p| p.delta_e_2000).sum::<f64>() / patches.len() as f64;
-    let mut sorted_de: Vec<f64> = patches.iter().map(|p| p.delta_e_2000).collect();
-    sorted_de.sort_by(f64::total_cmp);
-    let p95_idx = ((sorted_de.len() as f64 * 0.95).ceil() as usize)
-        .saturating_sub(1)
-        .min(sorted_de.len() - 1);
-    let p95_de = sorted_de[p95_idx];
-
     patches.sort_by(|a, b| b.delta_e_2000.total_cmp(&a.delta_e_2000));
+    // Nearest-rank 95th percentile, in descending order.
+    let p95_de = patches[patches.len() / 20].delta_e_2000;
     let max_de = patches[0].delta_e_2000;
     let worst_patch_id = patches[0].id.clone();
     let passed = mean_de <= mean_limit && max_de <= max_limit;

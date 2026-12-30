@@ -19,15 +19,15 @@ use achroma_argyll::{
 use achroma_charts::{CornerQuad, SheetLayoutSpec, compute_sheet_layout};
 use achroma_color::{
     DISPLAY_P3_PRIMARIES, Decoded16BitImage, GamutMetrics, IccSummary, Lab, Lut3dSpec, LutIntent,
-    LutSourceSpace, SRGB_PRIMARIES, TargetKind, TargetTemplate, UniformityGrid, VerificationReport,
-    VerificationSample, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
+    LutSourceSpace, PatchVerification, SRGB_PRIMARIES, TargetKind, TargetTemplate, UniformityGrid,
+    VerificationReport, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
     decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, estimate_cri_ra_r9,
-    evaluate_verification, inspect_icc_bytes, inspect_icc_file, lab_to_srgb_u8,
-    recommended_nits_for_ambient_lux, synthesize_demo_target_16bit,
+    inspect_icc_bytes, inspect_icc_file, lab_to_srgb_u8, recommended_nits_for_ambient_lux,
+    synthesize_demo_target_16bit, verify::summarize_patches,
 };
 use achroma_hal::{
-    CompositorDeployPlan, PlatformCapabilities, build_deploy_plan, deploy_icc_profile,
-    detect_platform_capabilities, scan_installed_profiles,
+    CompositorDeployPlan, PlatformCapabilities, build_deploy_plan_for_display,
+    deploy_icc_profile_for_display, detect_platform_capabilities, scan_installed_profiles,
 };
 use achroma_session::{
     AchromaConfig, CalibrationHistoryEntry, CalibrationHistoryLedger, ColProjBundle,
@@ -105,6 +105,10 @@ impl AutoCalStage {
             Self::Completed => "completed",
             Self::Failed(_) => "failed",
         }
+    }
+
+    pub fn is_running(&self) -> bool {
+        !matches!(self, Self::Idle | Self::Completed | Self::Failed(_))
     }
 
     pub fn step_index(&self) -> u8 {
@@ -642,6 +646,13 @@ impl Default for WirelessPatchUiState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpotReadingState {
+    Preview,
+    FreshEmissive,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -673,6 +684,8 @@ pub struct AppState {
     pub skip_osd_tuning: bool,
     pub auto_deploy_on_pass: bool,
     pub uniformity: UniformityGrid,
+    pub uniformity_demo: bool,
+    spot_reading_state: SpotReadingState,
     pub lut3d: Lut3dSpec,
     pub ccmx_summary: Option<String>,
     pub active_job_dir: Option<PathBuf>,
@@ -682,6 +695,7 @@ pub struct AppState {
     pub connected_instrument: Option<(String, InstrumentFamily)>,
     pub live_tuning: TuningReading,
     pub verification: VerificationReport,
+    pub verified_display: achroma_color::cgats::DisplayMeasurements,
     pub gamut_metrics: GamutMetrics,
     pub installed_profiles: Vec<PathBuf>,
     pub profile_inspector: ProfileInspectorState,
@@ -711,7 +725,6 @@ impl AppState {
         let custom_argyll = config.custom_argyll_dir.as_deref().map(Path::new);
         let argyll_status = discover_argyll(custom_argyll);
 
-        let sample_verify = evaluate_verification(&default_verification_patches(), 1.5, 3.0);
         let gamut_metrics = compute_gamut_metrics(&DISPLAY_P3_PRIMARIES);
 
         let mut profile_inspector = ProfileInspectorState::default();
@@ -737,59 +750,7 @@ impl AppState {
             .unwrap_or(0);
 
         let ledger_path = data_dir.join("history.json");
-        let mut history_ledger = CalibrationHistoryLedger::load_or_default(&ledger_path);
-        if history_ledger.entries.is_empty() {
-            let d_key = display_key_at(&capabilities, selected_display_index);
-            let d_name = display_name_at(&capabilities, selected_display_index);
-            history_ledger.push_entry(CalibrationHistoryEntry {
-                id: "seed-01".into(),
-                timestamp_utc: "2026-11-18T10:15:00Z".into(),
-                display_key: d_key.clone(),
-                display_name: d_name.clone(),
-                instrument: "i1DisplayPro".into(),
-                white_point_cct_k: 6532.0,
-                luminance_nits: 121.4,
-                contrast_ratio: 1320.0,
-                mean_de2000: 0.46,
-                p95_de2000: 0.96,
-                max_de2000: 1.38,
-                srgb_coverage_pct: 99.6,
-                p3_coverage_pct: 96.8,
-                passed: true,
-            });
-            history_ledger.push_entry(CalibrationHistoryEntry {
-                id: "seed-02".into(),
-                timestamp_utc: "2026-12-08T14:40:00Z".into(),
-                display_key: d_key.clone(),
-                display_name: d_name.clone(),
-                instrument: "i1DisplayPro".into(),
-                white_point_cct_k: 6514.0,
-                luminance_nits: 120.3,
-                contrast_ratio: 1350.0,
-                mean_de2000: 0.34,
-                p95_de2000: 0.81,
-                max_de2000: 1.04,
-                srgb_coverage_pct: 99.8,
-                p3_coverage_pct: 97.4,
-                passed: true,
-            });
-            history_ledger.push_entry(CalibrationHistoryEntry {
-                id: "seed-03".into(),
-                timestamp_utc: "2026-12-26T20:00:00Z".into(),
-                display_key: d_key,
-                display_name: d_name,
-                instrument: "i1DisplayPro".into(),
-                white_point_cct_k: 6506.0,
-                luminance_nits: 120.0,
-                contrast_ratio: 1365.0,
-                mean_de2000: sample_verify.mean_de,
-                p95_de2000: sample_verify.p95_de,
-                max_de2000: sample_verify.max_de,
-                srgb_coverage_pct: gamut_metrics.srgb_coverage_pct,
-                p3_coverage_pct: gamut_metrics.p3_coverage_pct,
-                passed: sample_verify.passed,
-            });
-        }
+        let history_ledger = CalibrationHistoryLedger::load_or_default(&ledger_path);
 
         let mut display_args = DisplayCalArgs {
             display_index: capabilities
@@ -857,6 +818,8 @@ impl AppState {
             display_args,
             auto_cal_stage: AutoCalStage::Idle,
             uniformity: UniformityGrid::default(),
+            uniformity_demo: false,
+            spot_reading_state: SpotReadingState::Preview,
             lut3d: Lut3dSpec::default(),
             ccmx_summary: None,
             active_job_dir: None,
@@ -872,7 +835,8 @@ impl AppState {
                 green_offset_pct: 0.0,
                 blue_offset_pct: -2.1,
             },
-            verification: sample_verify,
+            verification: VerificationReport::default(),
+            verified_display: Default::default(),
             gamut_metrics,
             installed_profiles,
             profile_inspector,
@@ -912,6 +876,9 @@ impl AppState {
             display_index: self.display_args.display_index,
             mode_flag: self.display_args.mode_flag,
             cal_file,
+            ccss_path: self.display_args.ccss_path.clone(),
+            patch_scale: self.display_args.patch_scale,
+            black_background: self.display_args.black_background,
             web_port: self.display_args.web_port,
             ti1_stem,
         }
@@ -927,7 +894,8 @@ impl AppState {
                 self.display_args.white_point_kelvin.unwrap_or(6500)
             ),
             fwa_compensation: false,
-            illuminant: "D65".to_owned(),
+            // -i forces spectral processing, but display colorimeters return XYZ.
+            illuminant: String::new(),
             input_stem: stem,
         }
     }
@@ -1119,6 +1087,15 @@ impl AppState {
             .unwrap_or_else(|| "DP-1".to_owned())
     }
 
+    fn dispwin_path(&self) -> PathBuf {
+        match &self.argyll_status {
+            BinaryAvailability::Ready { bin_dir, .. } => {
+                achroma_argyll::resolve_tool_path(bin_dir, "dispwin")
+            }
+            _ => PathBuf::from("dispwin"),
+        }
+    }
+
     pub fn current_deploy_plan(&self) -> CompositorDeployPlan {
         let src = self
             .profile_inspector
@@ -1129,12 +1106,57 @@ impl AppState {
                     .profile_install_dir
                     .join("display_d65.icc")
             });
-        build_deploy_plan(
+        build_deploy_plan_for_display(
             &src,
             &self.primary_connector(),
             &self.capabilities.profile_install_dir,
             &self.capabilities.wayland,
+            self.display_args.display_index,
+            &self.dispwin_path(),
         )
+    }
+
+    pub fn deploy_selected_profile(&mut self) -> bool {
+        if let Some(src) = self.profile_inspector.selected_path.clone() {
+            let outcome = deploy_icc_profile_for_display(
+                &src,
+                &self.primary_connector(),
+                &self.capabilities.profile_install_dir,
+                &self.capabilities.wayland,
+                self.display_args.display_index,
+                &self.dispwin_path(),
+            );
+            self.last_notice = Some(outcome.message.clone());
+            self.push_log(format!(
+                "achroma: deploy [{}] -> {}",
+                outcome.command_executed, outcome.message
+            ));
+            if outcome.ok {
+                self.installed_profiles =
+                    scan_installed_profiles(&self.capabilities.profile_search_dirs);
+            }
+            outcome.ok
+        } else {
+            let plan = self.current_deploy_plan();
+            self.last_notice = Some(format!(
+                "Select or import an .icc file first. Compositor command: {}",
+                plan.apply_command_preview
+            ));
+            false
+        }
+    }
+
+    pub fn select_profile(&mut self, path: PathBuf) -> Result<(), String> {
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let summary = inspect_icc_bytes(&bytes)
+            .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+        self.verification = VerificationReport::default();
+        self.profile_inspector.selected_label = filename_or_full(&path);
+        self.profile_inspector.selected_bytes = Some(bytes);
+        self.profile_inspector.selected_path = Some(path);
+        self.profile_inspector.selected = summary;
+        Ok(())
     }
 
     pub fn build_html_verification_report(&self) -> String {
@@ -1143,19 +1165,14 @@ impl AppState {
             .selected
             .primaries_xy
             .unwrap_or(DISPLAY_P3_PRIMARIES);
-        let instrument = self
-            .connected_instrument
-            .as_ref()
-            .map(|(m, _)| m.as_str())
-            .unwrap_or("i1DisplayPro (Reference)");
         let now_utc = utc_now_iso8601();
         render_self_contained_html_report(&HtmlReportInput {
             title: "Achroma Display Verification Report",
             display_name: &self.primary_display_name(),
-            instrument_name: instrument,
+            instrument_name: &self.verified_display.instrument,
             timestamp_utc: &now_utc,
-            white_point_cct_k: self.live_tuning.cct_kelvin,
-            luminance_nits: self.live_tuning.luminance_nits,
+            white_point_cct_k: self.verified_display.white_point_cct_k.unwrap_or_default(),
+            luminance_nits: self.verified_display.luminance_nits.unwrap_or_default(),
             measured_primaries: primaries,
             gamut: self.gamut_metrics,
             verification: &self.verification,
@@ -1233,6 +1250,12 @@ impl AppState {
             Action::SetShellOverride(ov) => self.shell_override = ov,
             Action::SelectDisplay(idx) => {
                 if idx < self.capabilities.displays.len() {
+                    if idx != self.selected_display_index {
+                        self.verification = VerificationReport::default();
+                        self.reduce(Action::UniformityReset);
+                        self.spot_reading_state = SpotReadingState::Unavailable;
+                        self.active_job_dir = None;
+                    }
                     self.selected_display_index = idx;
                     let d = &self.capabilities.displays[idx];
                     self.display_args.display_index = d.index;
@@ -1241,6 +1264,9 @@ impl AppState {
                 }
             }
             Action::ApplyDisplayPreset(preset) => {
+                if self.preset != preset {
+                    self.verification = VerificationReport::default();
+                }
                 self.preset = preset;
                 self.display_args.white_point_xy = None;
                 match preset {
@@ -1319,11 +1345,11 @@ impl AppState {
             }
             // Uniformity
             Action::SetUniformityGridSize(side) => {
-                self.uniformity = UniformityGrid::new(side);
-                self.uniformity.populate_reference_sample(
-                    self.live_tuning.luminance_nits.max(80.0),
-                    self.live_tuning.cct_kelvin.max(5000.0),
-                );
+                let side = if side >= 5 { 5 } else { 3 };
+                if self.uniformity.side != side {
+                    self.uniformity = UniformityGrid::new(side);
+                    self.uniformity_demo = false;
+                }
             }
             Action::UniformitySelectCell { row, col } => {
                 let max_i = self.uniformity.side.saturating_sub(1);
@@ -1331,9 +1357,29 @@ impl AppState {
                 self.uniformity.selected_col = col.min(max_i);
             }
             Action::UniformityMeasureSelectedCell => {
+                let preview = self.spot_reading_state == SpotReadingState::Preview;
+                if self.spot_reading_state == SpotReadingState::Unavailable
+                    || self.spot.ambient_mode
+                    || (preview
+                        && !self.uniformity_demo
+                        && self.uniformity.cells.iter().any(|c| c.measured))
+                {
+                    self.last_notice = Some(
+                        crate::i18n::Localizer::new(self.locale).text("uniformity-need-reading"),
+                    );
+                    return;
+                }
                 let r = self.uniformity.selected_row;
                 let c = self.uniformity.selected_col;
-                let nits = self.spot.current.xyz[1].max(self.live_tuning.luminance_nits);
+                if preview {
+                    self.uniformity_demo = true;
+                } else {
+                    self.spot_reading_state = SpotReadingState::Unavailable;
+                    if self.uniformity_demo {
+                        self.reduce(Action::UniformityReset);
+                    }
+                }
+                let nits = self.spot.current.xyz[1];
                 let cct = self
                     .spot
                     .current
@@ -1349,6 +1395,7 @@ impl AppState {
                 self.uniformity.selected_col = (next_idx % side as usize) as u8;
             }
             Action::UniformityPopulateDemo => {
+                self.uniformity_demo = true;
                 self.uniformity.populate_reference_sample(
                     self.live_tuning.luminance_nits.max(80.0),
                     self.live_tuning.cct_kelvin.max(5000.0),
@@ -1357,6 +1404,7 @@ impl AppState {
             Action::UniformityReset => {
                 let side = self.uniformity.side;
                 self.uniformity = UniformityGrid::new(side);
+                self.uniformity_demo = false;
             }
             // 3D LUT
             Action::SetLutSourceSpace(space) => {
@@ -1382,6 +1430,9 @@ impl AppState {
             }
             Action::SetCustomJobsDir(dir) => {
                 let cleaned = dir.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+                if cleaned != self.config.custom_jobs_dir {
+                    self.active_job_dir = None;
+                }
                 self.config.custom_jobs_dir = cleaned;
                 self.persist_config();
             }
@@ -1412,7 +1463,16 @@ impl AppState {
                 self.skip_osd_tuning = false;
                 self.auto_deploy_on_pass = true;
                 self.vcgt_tray_guard_active = self.capabilities.supports_vcgt_tray_guard;
-                self.display_args = DisplayCalArgs::default();
+                self.selected_display_index = 0;
+                self.reduce(Action::UniformityReset);
+                self.spot_reading_state = SpotReadingState::Preview;
+                self.active_job_dir = None;
+                self.verification = VerificationReport::default();
+                self.preset = DisplayPreset::SrgbD65;
+                self.display_args = DisplayCalArgs {
+                    display_index: self.capabilities.displays.first().map_or(1, |d| d.index),
+                    ..Default::default()
+                };
                 if self.capabilities.wayland.active {
                     self.display_args.web_port = Some(self.config.wayland_dweb_port);
                 }
@@ -1457,6 +1517,11 @@ impl AppState {
                     self.live_tuning = reading;
                 }
                 ArgyllEvent::SpotUpdate(spot) => {
+                    self.spot_reading_state = if !self.spot.ambient_mode && spot.lux.is_none() {
+                        SpotReadingState::FreshEmissive
+                    } else {
+                        SpotReadingState::Unavailable
+                    };
                     self.spot.current = spot;
                     if let Some(r_lab) = self.spot.reference_lab {
                         let c_lab = Lab {
@@ -1491,16 +1556,35 @@ impl AppState {
                 ArgyllEvent::VerificationSummary {
                     mean_de,
                     max_de,
-                    rms_de,
+                    patches,
+                    ..
                 } => {
-                    self.verification.mean_de = mean_de;
-                    self.verification.max_de = max_de;
-                    self.verification.p95_de = rms_de.max(mean_de).min(max_de);
-                    self.verification.passed = mean_de <= 1.5 && max_de <= 3.0;
+                    let lab = |[l, a, b]: [f64; 3]| Lab { l, a, b };
+                    let patches = patches
+                        .into_iter()
+                        .map(|p| {
+                            let target_lab = lab(p.predicted_lab);
+                            let measured_lab = lab(p.measured_lab);
+                            PatchVerification {
+                                id: p.id,
+                                target_rgb: lab_to_srgb_u8(target_lab),
+                                measured_rgb: lab_to_srgb_u8(measured_lab),
+                                target_lab,
+                                measured_lab,
+                                delta_e_2000: p.delta_e,
+                            }
+                        })
+                        .collect();
+                    let mut report = summarize_patches(patches, 1.5, 3.0);
+                    // The summary is computed before rounding the individual patch errors.
+                    report.mean_de = mean_de;
+                    report.max_de = max_de;
+                    report.passed = !report.patches.is_empty() && mean_de <= 1.5 && max_de <= 3.0;
+                    if let Some(gamut) = self.profile_inspector.selected.gamut {
+                        self.gamut_metrics = gamut;
+                    }
+                    self.verification = report;
                     self.reduce(Action::RecordCalibrationSnapshot);
-                    self.last_notice = Some(format!(
-                        "Verification complete: mean ΔE {mean_de:.2}, max ΔE {max_de:.2}"
-                    ));
                 }
                 ArgyllEvent::UsbPermissionDenied { detail } => {
                     self.active_prompt = Some(detail.clone());
@@ -1536,9 +1620,24 @@ impl AppState {
                 self.push_log(format!("> [PTY stdin] sent key: {key}"));
             }
             Action::RescanEnvironment => {
+                let connector = self.primary_connector();
                 self.capabilities = detect_platform_capabilities();
-                if self.selected_display_index >= self.capabilities.displays.len() {
-                    self.selected_display_index = 0;
+                self.selected_display_index = self
+                    .capabilities
+                    .displays
+                    .iter()
+                    .position(|d| d.connector == connector)
+                    .unwrap_or(0);
+                self.display_args.display_index = self
+                    .capabilities
+                    .displays
+                    .get(self.selected_display_index)
+                    .map_or(1, |d| d.index);
+                if self.primary_connector() != connector {
+                    self.verification = VerificationReport::default();
+                    self.reduce(Action::UniformityReset);
+                    self.spot_reading_state = SpotReadingState::Unavailable;
+                    self.active_job_dir = None;
                 }
                 self.installed_profiles =
                     scan_installed_profiles(&self.capabilities.profile_search_dirs);
@@ -1550,20 +1649,21 @@ impl AppState {
                 );
             }
             Action::RecordCalibrationSnapshot => {
+                if self.verification.patches.is_empty() {
+                    self.last_notice =
+                        Some("Run profile verification before saving a snapshot.".into());
+                    return;
+                }
                 let idx = self.history_ledger.entries.len() + 1;
                 let entry = CalibrationHistoryEntry {
                     id: format!("run-{idx:03}"),
                     timestamp_utc: utc_now_iso8601(),
                     display_key: self.primary_display_key(),
                     display_name: self.primary_display_name(),
-                    instrument: self
-                        .connected_instrument
-                        .as_ref()
-                        .map(|(m, _)| m.clone())
-                        .unwrap_or_else(|| "i1DisplayPro".into()),
-                    white_point_cct_k: self.live_tuning.cct_kelvin,
-                    luminance_nits: self.live_tuning.luminance_nits,
-                    contrast_ratio: 1380.0,
+                    instrument: self.verified_display.instrument.clone(),
+                    white_point_cct_k: self.verified_display.white_point_cct_k.unwrap_or_default(),
+                    luminance_nits: self.verified_display.luminance_nits.unwrap_or_default(),
+                    contrast_ratio: self.verified_display.contrast_ratio.unwrap_or_default(),
                     mean_de2000: self.verification.mean_de,
                     p95_de2000: self.verification.p95_de,
                     max_de2000: self.verification.max_de,
@@ -1573,8 +1673,14 @@ impl AppState {
                 };
                 self.history_ledger.push_entry(entry);
                 let ledger_path = self.history_ledger_path();
-                let _ = self.history_ledger.save(&ledger_path);
-                self.last_notice = Some(format!("Saved history snapshot #{idx}"));
+                self.last_notice = Some(match self.history_ledger.save(&ledger_path) {
+                    Ok(()) => format!("Saved history snapshot #{idx}"),
+                    Err(err) => {
+                        self.history_ledger.entries.pop();
+                        self.push_log(format!("achroma: history save failed: {err}"));
+                        format!("Could not save history snapshot: {err}")
+                    }
+                });
             }
             Action::SetNotice(msg) => self.last_notice = msg,
             // Printer
@@ -1726,6 +1832,9 @@ impl AppState {
             // Spot
             Action::SpotToggleAmbient => {
                 self.spot.ambient_mode = !self.spot.ambient_mode;
+                if self.spot_reading_state != SpotReadingState::Preview {
+                    self.spot_reading_state = SpotReadingState::Unavailable;
+                }
             }
             Action::SpotToggleContinuous => {
                 self.spot.continuous_mode = !self.spot.continuous_mode;
@@ -1748,6 +1857,7 @@ impl AppState {
                     lux: Some((190.0 + jitter * 55.0).max(20.0)),
                 };
                 self.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpotUpdate(next)));
+                self.spot_reading_state = SpotReadingState::Preview;
             }
             Action::ApplyRecommendedLuminance => {
                 let rec = self.spot.recommended_display_nits();
@@ -1758,12 +1868,8 @@ impl AppState {
             }
             // ICC Inspector
             Action::SelectSystemProfile(path) => {
-                if let Ok(summary) = inspect_icc_file(&path) {
-                    let label = filename_or_full(&path);
-                    self.profile_inspector.selected_bytes = std::fs::read(&path).ok();
-                    self.profile_inspector.selected_path = Some(path);
-                    self.profile_inspector.selected_label = label;
-                    self.profile_inspector.selected = summary;
+                if let Err(err) = self.select_profile(path) {
+                    self.last_notice = Some(err);
                 }
             }
             Action::InspectProfileBytes {
@@ -1777,6 +1883,7 @@ impl AppState {
                         self.profile_inspector.compare_label = Some(label);
                         self.profile_inspector.compare = Some(summary);
                     } else {
+                        self.verification = VerificationReport::default();
                         self.profile_inspector.selected_bytes = Some(bytes);
                         self.profile_inspector.selected_path = path;
                         self.profile_inspector.selected_label = label;
@@ -1800,29 +1907,7 @@ impl AppState {
                 self.profile_inspector.compare = None;
             }
             Action::DeploySelectedProfile => {
-                if let Some(src) = self.profile_inspector.selected_path.clone() {
-                    let outcome = deploy_icc_profile(
-                        &src,
-                        &self.primary_connector(),
-                        &self.capabilities.profile_install_dir,
-                        &self.capabilities.wayland,
-                    );
-                    self.last_notice = Some(outcome.message.clone());
-                    self.push_log(format!(
-                        "achroma: deploy [{}] -> {}",
-                        outcome.command_executed, outcome.message
-                    ));
-                    if outcome.ok {
-                        self.installed_profiles =
-                            scan_installed_profiles(&self.capabilities.profile_search_dirs);
-                    }
-                } else {
-                    let plan = self.current_deploy_plan();
-                    self.last_notice = Some(format!(
-                        "Select or import an .icc file first. Compositor command: {}",
-                        plan.apply_command_preview
-                    ));
-                }
+                self.deploy_selected_profile();
             }
             // Wayland
             Action::ToggleWaylandWebBridge => {
@@ -2002,194 +2087,59 @@ fn fallback_summary(desc: &str, primaries: [achroma_color::Xy; 3]) -> IccSummary
     }
 }
 
-fn default_verification_patches() -> Vec<VerificationSample> {
-    vec![
-        (
-            "D01".into(),
-            [115, 82, 68],
-            [116, 82, 68],
-            Lab {
-                l: 37.9,
-                a: 13.5,
-                b: 14.0,
-            },
-            Lab {
-                l: 38.1,
-                a: 13.6,
-                b: 14.1,
-            },
-        ),
-        (
-            "D02".into(),
-            [194, 150, 130],
-            [193, 150, 131],
-            Lab {
-                l: 65.7,
-                a: 18.1,
-                b: 17.8,
-            },
-            Lab {
-                l: 65.5,
-                a: 17.8,
-                b: 17.7,
-            },
-        ),
-        (
-            "D03".into(),
-            [98, 122, 157],
-            [97, 123, 157],
-            Lab {
-                l: 49.9,
-                a: -4.3,
-                b: -22.2,
-            },
-            Lab {
-                l: 50.0,
-                a: -4.1,
-                b: -22.0,
-            },
-        ),
-        (
-            "D04".into(),
-            [87, 108, 67],
-            [88, 108, 66],
-            Lab {
-                l: 43.1,
-                a: -13.0,
-                b: 22.1,
-            },
-            Lab {
-                l: 43.3,
-                a: -12.8,
-                b: 21.8,
-            },
-        ),
-        (
-            "D05".into(),
-            [214, 126, 44],
-            [210, 126, 48],
-            Lab {
-                l: 62.6,
-                a: 36.1,
-                b: 57.1,
-            },
-            Lab {
-                l: 62.1,
-                a: 34.8,
-                b: 55.2,
-            },
-        ),
-        (
-            "D06".into(),
-            [175, 54, 60],
-            [174, 56, 61],
-            Lab {
-                l: 42.1,
-                a: 53.4,
-                b: 28.2,
-            },
-            Lab {
-                l: 42.3,
-                a: 52.8,
-                b: 27.9,
-            },
-        ),
-        (
-            "D07".into(),
-            [231, 199, 31],
-            [231, 198, 34],
-            Lab {
-                l: 81.7,
-                a: 4.0,
-                b: 79.8,
-            },
-            Lab {
-                l: 81.6,
-                a: 4.3,
-                b: 79.1,
-            },
-        ),
-        (
-            "D08".into(),
-            [243, 243, 242],
-            [242, 243, 242],
-            Lab {
-                l: 96.5,
-                a: -0.4,
-                b: 1.2,
-            },
-            Lab {
-                l: 96.4,
-                a: -0.3,
-                b: 1.1,
-            },
-        ),
-        (
-            "D09".into(),
-            [200, 200, 200],
-            [200, 200, 199],
-            Lab {
-                l: 81.2,
-                a: -0.6,
-                b: -0.3,
-            },
-            Lab {
-                l: 81.1,
-                a: -0.5,
-                b: -0.1,
-            },
-        ),
-        (
-            "D10".into(),
-            [160, 160, 160],
-            [160, 161, 160],
-            Lab {
-                l: 66.7,
-                a: -0.7,
-                b: -0.5,
-            },
-            Lab {
-                l: 66.8,
-                a: -0.6,
-                b: -0.4,
-            },
-        ),
-        (
-            "D11".into(),
-            [122, 122, 121],
-            [122, 122, 122],
-            Lab {
-                l: 50.8,
-                a: -0.1,
-                b: -0.2,
-            },
-            Lab {
-                l: 50.9,
-                a: -0.2,
-                b: -0.3,
-            },
-        ),
-        (
-            "D12".into(),
-            [52, 52, 52],
-            [53, 52, 52],
-            Lab {
-                l: 20.5,
-                a: -0.1,
-                b: -0.2,
-            },
-            Lab {
-                l: 20.8,
-                a: 0.0,
-                b: -0.1,
-            },
-        ),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_measurement_keeps_correction_and_patch_options_without_requiring_spectra() {
+        let mut state =
+            AppState::new_with_data_dir(Some(std::env::temp_dir().join("achroma-args-test")));
+        state.display_args.ccss_path = Some("panel correction.ccss".into());
+        state.display_args.patch_scale = 0.45;
+        state.display_args.web_port = None;
+        let argv = state.dispread_args(None, "display".into()).to_argv();
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-X", "panel correction.ccss"])
+        );
+        assert!(argv.ends_with(&["-P0.5,0.5,0.45".into(), "-F".into(), "display".into()]));
+        let argv = state.display_colprof_args("display".into()).to_argv();
+        assert!(!argv.iter().any(|arg| arg.starts_with("-i")));
+        assert!(argv.ends_with(&["-O".into(), "display.icc".into(), "display".into()]));
+    }
+
+    #[test]
+    fn uniformity_uses_each_emissive_reading_once_and_preserves_dim_regions() {
+        let mut state =
+            AppState::new_with_data_dir(Some(std::env::temp_dir().join("achroma-grid-test")));
+        assert!(!state.uniformity.is_complete());
+        state.reduce(Action::UniformityPopulateDemo);
+        assert!(state.uniformity_demo);
+        let reading = |y| {
+            Action::ApplyArgyllEvent(ArgyllEvent::SpotUpdate(SpotReading {
+                xyz: [y, y, y],
+                lab: [90.0, 0.0, 0.0],
+                cct_kelvin: Some(6500.0),
+                lux: None,
+            }))
+        };
+        state.reduce(reading(100.0));
+        state.reduce(Action::UniformityMeasureSelectedCell);
+        state.reduce(Action::UniformityMeasureSelectedCell);
+        assert!(!state.uniformity_demo);
+        assert_eq!(
+            state.uniformity.cells.iter().filter(|c| c.measured).count(),
+            1
+        );
+        state.reduce(reading(80.0));
+        state.reduce(Action::UniformityMeasureSelectedCell);
+        assert_eq!(state.uniformity.max_luminance_delta_pct(), 20.0);
+        state.reduce(Action::SetUniformityGridSize(3));
+        assert_eq!(state.uniformity.max_luminance_delta_pct(), 20.0);
+        state.reduce(Action::SetUniformityGridSize(5));
+        assert!(state.uniformity.cells.iter().all(|cell| !cell.measured));
+    }
 
     #[test]
     fn switching_to_scanner_or_spot_never_forces_dark_theme() {

@@ -180,7 +180,7 @@ struct IOSDisplayView: View {
                 format: "Max ΔLum %.1f%% · Max ΔE %.2f · %@",
                 s.uniformity_max_lum_delta_pct,
                 s.uniformity_max_de,
-                s.uniformity_passed ? s.t("verify-pass") : s.t("verify-fail")
+                s.uniformity_status
             ))
             .font(.subheadline.weight(.semibold).monospacedDigit())
 
@@ -241,7 +241,8 @@ struct IOSDisplayView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
 
         VStack(alignment: .leading, spacing: 10) {
-            Text(String(format: "CIE · %.1f%% sRGB · %.1f%% P3 · ΔE %.2f", s.srgb_coverage_pct, s.p3_coverage_pct, s.verify_mean_de))
+            Text(String(format: "CIE · %.1f%% sRGB · %.1f%% P3 · ΔE %@", s.srgb_coverage_pct, s.p3_coverage_pct,
+                        s.verify_worst_patch.isEmpty ? s.t("verify-pending") : String(format: "%.2f", s.verify_mean_de)))
                 .font(.headline.monospacedDigit())
             IOSLiveChartView(store: store, kind: "display_cie", height: 210)
             IOSLiveChartView(store: store, kind: "delta_e_heatmap", height: 108)

@@ -6,12 +6,13 @@ use crate::parser::{ArgyllEvent, PtyStreamParser};
 use crate::pty::{ArgyllPtySession, PtyError};
 use std::io::Read;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 pub struct LiveJobHandle {
     session: Option<ArgyllPtySession>,
     rx: Receiver<ArgyllEvent>,
+    exit_ok: Option<bool>,
     finished: bool,
 }
 
@@ -19,11 +20,38 @@ impl LiveJobHandle {
     /// Non-blocking drain of all pending parsed events for UI updates.
     pub fn drain_events(&mut self) -> Vec<ArgyllEvent> {
         let mut out = Vec::new();
-        while let Ok(ev) = self.rx.try_recv() {
-            if matches!(ev, ArgyllEvent::JobFinished { .. }) {
-                self.finished = true;
+        if self.finished {
+            return out;
+        }
+        // EOF can precede process exit, and ConPTY may not close the reader
+        // until we release the master. Wait for both before reporting success.
+        if let Some(session) = self.session.as_mut() {
+            match session.try_wait() {
+                Ok(None) => {}
+                Ok(Some(ok)) => {
+                    self.exit_ok = Some(ok);
+                    self.session = None;
+                }
+                Err(err) => {
+                    out.push(ArgyllEvent::RawLine(format!("PTY wait failed: {err}")));
+                    let _ = session.kill();
+                    self.exit_ok = Some(false);
+                    self.session = None;
+                }
             }
-            out.push(ev);
+        }
+        loop {
+            match self.rx.try_recv() {
+                Ok(ev) => out.push(ev),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if let Some(exit_ok) = self.exit_ok {
+                        out.push(ArgyllEvent::JobFinished { exit_ok });
+                        self.finished = true;
+                    }
+                    break;
+                }
+            }
         }
         out
     }
@@ -42,7 +70,7 @@ impl LiveJobHandle {
 
     pub fn stop(&mut self) -> Result<(), PtyError> {
         self.finished = true;
-        if let Some(session) = &mut self.session {
+        if let Some(mut session) = self.session.take() {
             session.kill()?;
         }
         Ok(())
@@ -63,21 +91,23 @@ impl JobRunner {
         args: &[String],
         working_dir: Option<&Path>,
     ) -> Result<LiveJobHandle, PtyError> {
-        let session = ArgyllPtySession::spawn(program, args, working_dir)?;
-        let mut reader = session.take_reader()?;
+        let mut session = ArgyllPtySession::spawn(program, args, working_dir)?;
+        let mut reader = session.take_reader().inspect_err(|_| {
+            let _ = session.kill();
+        })?;
         let (tx, rx) = mpsc::channel();
 
         thread::spawn(move || {
             let mut parser = PtyStreamParser::default();
             let mut buf = [0_u8; 4096];
             let mut pending: Vec<u8> = Vec::new();
-            let mut exit_ok = true;
 
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
-                    Err(_) => {
-                        exit_ok = false;
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        let _ = tx.send(ArgyllEvent::RawLine(format!("PTY read failed: {e}")));
                         break;
                     }
                     Ok(n) => {
@@ -102,12 +132,15 @@ impl JobRunner {
                     let _ = tx.send(ev);
                 }
             }
-            let _ = tx.send(ArgyllEvent::JobFinished { exit_ok });
+            for ev in parser.push_chunk("\n") {
+                let _ = tx.send(ev);
+            }
         });
 
         Ok(LiveJobHandle {
             session: Some(session),
             rx,
+            exit_ok: None,
             finished: false,
         })
     }
@@ -118,10 +151,10 @@ impl JobRunner {
         for ev in replay_transcript(transcript) {
             let _ = tx.send(ev);
         }
-        let _ = tx.send(ArgyllEvent::JobFinished { exit_ok: true });
         LiveJobHandle {
             session: None,
             rx,
+            exit_ok: Some(true),
             finished: false,
         }
     }
@@ -153,5 +186,39 @@ mod tests {
         let events = job.drain_events();
         assert!(events.len() >= 10);
         assert!(job.is_finished());
+    }
+
+    #[cfg(all(unix, not(target_os = "ios")))]
+    #[test]
+    fn pty_reports_child_status_after_the_last_line() {
+        use std::time::{Duration, Instant};
+        for code in [0, 19] {
+            let mut job = JobRunner::start_pty(
+                Path::new("/bin/sh"),
+                &[
+                    "-c".into(),
+                    format!("printf 'Patch 1 of 2\\nlast line'; exit {code}"),
+                ],
+                None,
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut events = Vec::new();
+            while !job.is_finished() {
+                assert!(Instant::now() < deadline, "PTY did not finish");
+                events.extend(job.drain_events());
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                events.pop(),
+                Some(ArgyllEvent::JobFinished { exit_ok: code == 0 })
+            );
+            assert_eq!(events.pop(), Some(ArgyllEvent::RawLine("last line".into())));
+            assert!(events.contains(&ArgyllEvent::PatchProgress {
+                current: 1,
+                total: 2
+            }));
+            assert!(job.drain_events().is_empty());
+        }
     }
 }

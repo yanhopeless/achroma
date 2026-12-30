@@ -423,6 +423,7 @@ pub struct UiSnapshot {
     pub uniformity_max_lum_delta_pct: f64,
     pub uniformity_max_de: f64,
     pub uniformity_passed: bool,
+    pub uniformity_status: String,
     // 3D LUT (.cube)
     pub lut_source_space: String,
     pub lut_grid_size: u8,
@@ -548,13 +549,33 @@ pub struct UiSnapshot {
 
 #[derive(Debug, Clone)]
 enum ActiveJobKind {
-    AutoDispcal { stem: String },
-    AutoDispread { stem: String },
-    AutoColprof { stem: String },
-    AutoProfcheck,
-    DisplayColprof { stem: String },
-    PrinterColprof { stem: String },
-    ScannerColprof { stem: String },
+    AutoDispcal {
+        stem: String,
+    },
+    DisplayTargen {
+        stem: String,
+        auto: bool,
+    },
+    AutoDispread {
+        stem: String,
+    },
+    AutoColprof {
+        stem: String,
+    },
+    Profcheck {
+        icc_path: PathBuf,
+        auto: bool,
+        summary: Option<ArgyllEvent>,
+    },
+    DisplayColprof {
+        stem: String,
+    },
+    PrinterColprof {
+        stem: String,
+    },
+    ScannerColprof {
+        stem: String,
+    },
     Other,
 }
 
@@ -615,7 +636,8 @@ impl AchromaController {
     pub fn poll_live_job(&mut self) -> bool {
         let mut changed = false;
 
-        if let Some(rx) = self.install_rx.as_ref()
+        if self.live_job.is_none()
+            && let Some(rx) = self.install_rx.as_ref()
             && let Ok(res) = rx.try_recv()
         {
             self.install_rx = None;
@@ -643,6 +665,16 @@ impl AchromaController {
             if !events.is_empty() {
                 changed = true;
                 for ev in events {
+                    // A summary can arrive before the process exits. Only commit
+                    // this job's results after profcheck returns success.
+                    if matches!(ev, ArgyllEvent::VerificationSummary { .. }) {
+                        if let Some(ActiveJobKind::Profcheck { summary, .. }) =
+                            &mut self.active_job_kind
+                        {
+                            *summary = Some(ev);
+                        }
+                        continue;
+                    }
                     if let ArgyllEvent::Prompt(
                         achroma_argyll::InstrumentPrompt::InteractiveMenuReady,
                     ) = &ev
@@ -656,9 +688,6 @@ impl AchromaController {
                     }
                     self.state.reduce(Action::ApplyArgyllEvent(ev));
                 }
-            } else if job.is_finished() {
-                finished_ok = Some(true);
-                changed = true;
             }
         }
         if auto_send_7 && let Some(job) = self.live_job.as_mut() {
@@ -668,13 +697,14 @@ impl AchromaController {
         }
 
         if let Some(exit_ok) = finished_ok {
-            self.live_job = None;
-            self.live_job_label = None;
-            if let Some(mut bridge) = self.dweb_bridge.take() {
-                bridge.stop();
+            let (label, kind) = self.clear_live_job();
+            if exit_ok {
+                self.handle_job_completion(kind);
+            } else {
+                self.fail_job(format!(
+                    "{label} exited with an error. Check the PTY console."
+                ));
             }
-            let kind = self.active_job_kind.take();
-            self.handle_job_completion(kind, exit_ok);
         }
 
         if changed {
@@ -683,32 +713,91 @@ impl AchromaController {
         changed
     }
 
-    fn handle_job_completion(&mut self, kind: Option<ActiveJobKind>, exit_ok: bool) {
+    fn clear_live_job(&mut self) -> (String, Option<ActiveJobKind>) {
+        self.live_job = None;
+        self.dweb_bridge = None;
+        let label = self.live_job_label.take().unwrap_or_default();
+        if label == "spotread" {
+            self.state.spot.continuous_mode = false;
+        }
+        (label, self.active_job_kind.take())
+    }
+
+    fn fail_job(&mut self, message: String) {
+        if self.state.auto_cal_stage.is_running() {
+            self.state
+                .reduce(Action::SetAutoCalStage(AutoCalStage::Failed(
+                    message.clone(),
+                )));
+        }
+        self.state.push_log(format!("achroma: {message}"));
+        self.state.reduce(Action::SetNotice(Some(message)));
+    }
+
+    fn accept_verification(&mut self, icc_path: &Path, ev: ArgyllEvent) -> Result<(), String> {
+        let profile = &self.state.profile_inspector;
+        if profile.selected_path.as_deref() != Some(icc_path)
+            || !std::fs::read(icc_path)
+                .is_ok_and(|bytes| Some(&bytes) == profile.selected_bytes.as_ref())
+        {
+            return Err("ICC profile changed during verification. Run verification again.".into());
+        }
+        let data = std::fs::read(icc_path.with_extension("ti3"))
+            .map_err(|e| format!("Cannot read measurement data: {e}"))?;
+        let doc = achroma_color::CgatsDocument::parse(&String::from_utf8_lossy(&data))
+            .map_err(|e| format!("Cannot read measurement data: {e}"))?;
+        let ArgyllEvent::VerificationSummary { patches, .. } = &ev else {
+            return Err("Missing verification summary.".into());
+        };
+        if patches.is_empty() || patches.len() != doc.rows.len() {
+            return Err(format!(
+                "profcheck returned {} of {} patches.",
+                patches.len(),
+                doc.rows.len()
+            ));
+        }
+        self.state.verified_display = doc.display_measurements();
+        self.state.reduce(Action::ApplyArgyllEvent(ev));
+        Ok(())
+    }
+
+    fn handle_job_completion(&mut self, kind: Option<ActiveJobKind>) {
         let Some(kind) = kind else {
             return;
         };
-        if !exit_ok {
-            if !matches!(self.state.auto_cal_stage, AutoCalStage::Idle) {
-                self.state
-                    .reduce(Action::SetAutoCalStage(AutoCalStage::Failed(
-                        "ArgyllCMS step exited with an error. Check PTY Console.".to_owned(),
-                    )));
-            }
-            return;
-        }
         match kind {
             ActiveJobKind::AutoDispcal { stem } => {
+                if !self
+                    .ensure_job_dir(&stem)
+                    .join(format!("{stem}.cal"))
+                    .is_file()
+                {
+                    self.fail_job(format!("dispcal did not produce {stem}.cal"));
+                    return;
+                }
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispread));
-                self.start_dispread_internal(
-                    &stem,
-                    ActiveJobKind::AutoDispread { stem: stem.clone() },
-                );
+                self.start_dispread_internal(stem, true);
+            }
+            ActiveJobKind::DisplayTargen { stem, auto } => {
+                if !self
+                    .ensure_job_dir(&stem)
+                    .join(format!("{stem}.ti1"))
+                    .is_file()
+                {
+                    self.fail_job(format!("targen did not produce {stem}.ti1"));
+                    return;
+                }
+                self.launch_dispread(stem, auto);
             }
             ActiveJobKind::AutoDispread { stem } => {
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningColprof));
                 let job_dir = self.ensure_job_dir(&stem);
+                if !job_dir.join(format!("{stem}.ti3")).is_file() {
+                    self.fail_job(format!("dispread did not produce {stem}.ti3"));
+                    return;
+                }
                 let argv = self.state.display_colprof_args(stem.clone()).to_argv();
                 self.launch_argyll_tool(
                     "colprof",
@@ -718,46 +807,56 @@ impl AchromaController {
                 );
             }
             ActiveJobKind::AutoColprof { stem } => {
-                let job_dir = self.ensure_job_dir(&stem);
-                let icc_path = job_dir.join(format!("{stem}.icc"));
-                if icc_path.exists() {
-                    self.state
-                        .reduce(Action::SelectSystemProfile(icc_path.clone()));
-                }
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningProfcheck));
-                let argv = ProfCheckArgs {
-                    ti3_path: job_dir.join(format!("{stem}.ti3")),
-                    icc_path,
-                }
-                .to_argv();
-                self.launch_argyll_tool(
-                    "profcheck",
-                    &argv[1..],
-                    Some(job_dir),
-                    ActiveJobKind::AutoProfcheck,
-                );
+                self.start_profcheck(&stem, true);
             }
-            ActiveJobKind::AutoProfcheck => {
-                if self.state.auto_deploy_on_pass && self.state.verification.passed {
+            ActiveJobKind::Profcheck {
+                icc_path,
+                auto,
+                summary,
+            } => {
+                let Some(ev) = summary else {
+                    self.fail_job("profcheck returned no valid CIEDE2000 summary.".into());
+                    return;
+                };
+                if let Err(err) = self.accept_verification(&icc_path, ev) {
+                    self.fail_job(err);
+                    return;
+                }
+                let report = &self.state.verification;
+                let stats = format!("mean ΔE {:.2}, max ΔE {:.2}", report.mean_de, report.max_de);
+                if !report.passed {
+                    self.fail_job(format!(
+                        "Verification failed ({stats}). Profile not applied."
+                    ));
+                    return;
+                }
+                if auto && self.state.auto_deploy_on_pass {
                     self.state
                         .reduce(Action::SetAutoCalStage(AutoCalStage::Deploying));
-                    self.state.reduce(Action::DeploySelectedProfile);
+                    if !self.state.deploy_selected_profile() {
+                        self.fail_job(self.state.last_notice.clone().unwrap_or_default());
+                        return;
+                    }
+                } else {
+                    self.state.reduce(Action::SetNotice(Some(format!(
+                        "Verification passed ({stats})."
+                    ))));
                 }
-                self.state
-                    .reduce(Action::SetAutoCalStage(AutoCalStage::Completed));
-                self.state.reduce(Action::SetNotice(Some(
-                    "Auto closed-loop calibration completed.".to_owned(),
-                )));
+                if auto {
+                    self.state
+                        .reduce(Action::SetAutoCalStage(AutoCalStage::Completed));
+                }
             }
             ActiveJobKind::DisplayColprof { stem }
             | ActiveJobKind::PrinterColprof { stem }
             | ActiveJobKind::ScannerColprof { stem } => {
                 if let Some(dir) = self.state.active_job_dir.clone() {
                     let icc_path = dir.join(format!("{stem}.icc"));
-                    if icc_path.exists() {
-                        self.state
-                            .reduce(Action::SelectSystemProfile(icc_path.clone()));
+                    if let Err(err) = self.state.select_profile(icc_path.clone()) {
+                        self.fail_job(err);
+                    } else {
                         self.state.reduce(Action::SetNotice(Some(format!(
                             "Built & inspected ICC profile: {}",
                             icc_path.display()
@@ -770,8 +869,44 @@ impl AchromaController {
     }
 
     pub fn dispatch(&mut self, cmd: UiCommand) -> UiSnapshot {
-        self.poll_live_job();
         self.snapshot_version += 1;
+        // Cancellation takes precedence over committing a queued verification result.
+        if !matches!(
+            cmd,
+            UiCommand::StopLiveJob | UiCommand::CancelAutoCalibration
+        ) {
+            self.poll_live_job();
+        }
+        if self.live_job.is_some()
+            && matches!(
+                cmd,
+                UiCommand::StartAutoCalibration
+                    | UiCommand::StartLiveDispcal
+                    | UiCommand::StartLiveDispread
+                    | UiCommand::StartLiveDisplayColprof
+                    | UiCommand::StartLiveDisplayProfcheck
+                    | UiCommand::StartLivePrinterTargen
+                    | UiCommand::StartLivePrinterPrinttarg
+                    | UiCommand::StartLiveChartread
+                    | UiCommand::StartLivePrinterColprof
+                    | UiCommand::StartLiveScannerScanin
+                    | UiCommand::StartLiveScannerColprof
+                    | UiCommand::StartLiveSpotread
+                    | UiCommand::SelectDisplay { .. }
+                    | UiCommand::ResetConfigToDefaults
+                    | UiCommand::SetCustomJobsDir { .. }
+                    | UiCommand::SetCustomArgyllDir { .. }
+                    | UiCommand::RescanEnvironment
+                    | UiCommand::ImportColProj { .. }
+                    | UiCommand::DeploySelectedProfile
+                    | UiCommand::ReplayMock { .. }
+            )
+        {
+            self.state.reduce(Action::SetNotice(Some(
+                "Finish or stop the current ArgyllCMS job first.".into(),
+            )));
+            return self.snapshot();
+        }
         match cmd {
             UiCommand::Navigate { route } => {
                 if let Some(r) = parse_route(&route) {
@@ -834,7 +969,8 @@ impl AchromaController {
             }
             UiCommand::ImportDisplayCcss { path } => {
                 let pb = PathBuf::from(&path);
-                if pb.exists() {
+                if pb.is_file() {
+                    self.state.reduce(Action::SetCcmxSummary(None));
                     self.state.reduce(Action::SetDisplayCcssPath(Some(pb)));
                     self.state.reduce(Action::SetNotice(Some(format!(
                         "Loaded spectral correction: {path}"
@@ -860,47 +996,50 @@ impl AchromaController {
             }
             UiCommand::StartAutoCalibration => {
                 let stem = self.state.display_args.output_stem.clone();
-                let job_dir = self.ensure_job_dir(&stem);
-                let argv = self.state.display_args.to_argv();
-                let use_dweb = self.state.display_args.web_port;
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
+                self.state.verification = Default::default();
+                let job_dir = match create_session_job_dir(&self.state.jobs_root_dir(), &stem) {
+                    Ok(dir) => dir,
+                    Err(err) => {
+                        self.fail_job(format!("Cannot create calibration directory: {err}"));
+                        return self.snapshot();
+                    }
+                };
+                self.state
+                    .reduce(Action::SetActiveJobDir(Some(job_dir.clone())));
+                let argv = self.state.display_args.to_argv();
                 self.launch_argyll_tool(
                     "dispcal",
                     &argv[1..],
                     Some(job_dir),
                     ActiveJobKind::AutoDispcal { stem },
                 );
-                if self.live_job.is_none() {
-                    self.state
-                        .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
-                } else if let Some(port) = use_dweb {
+                if let Some(port) = self.state.display_args.web_port
+                    && self.live_job.is_some()
+                {
                     self.ensure_wayland_dweb_bridge(port);
                 }
             }
             UiCommand::ConfirmOsdTuningDone => {
-                if let Some(job) = self.live_job.as_mut() {
-                    let _ = job.send_raw_keys(b"7\n");
+                if self.state.auto_cal_stage == AutoCalStage::WaitingOsdConfirm
+                    && let Some(job) = self.live_job.as_mut()
+                    && job.send_raw_keys(b"7\n").is_ok()
+                {
+                    self.state.active_prompt = None;
+                    self.state
+                        .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
+                    self.state.push_log("achroma: OSD tuning confirmed".into());
                 }
-                self.state
-                    .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
-                self.state.push_log(
-                    "achroma: OSD tuning confirmed -> continuing automated measurement".to_owned(),
-                );
             }
-            UiCommand::CancelAutoCalibration => {
-                if let Some(mut job) = self.live_job.take() {
-                    let _ = job.stop();
-                }
-                if let Some(mut bridge) = self.dweb_bridge.take() {
-                    bridge.stop();
-                }
-                self.live_job_label = None;
-                self.active_job_kind = None;
+            UiCommand::CancelAutoCalibration | UiCommand::StopLiveJob => {
+                self.clear_live_job();
+                self.state.patch_progress = None;
+                self.state.active_prompt = None;
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
                 self.state.reduce(Action::SetNotice(Some(
-                    "Cancelled automated calibration wizard.".into(),
+                    "Stopped active ArgyllCMS job.".into(),
                 )));
             }
             // Uniformity
@@ -966,6 +1105,7 @@ impl AchromaController {
             }
             // Display closed-loop manual steps
             UiCommand::StartLiveDispcal => {
+                self.state.verification = Default::default();
                 let stem = self.state.display_args.output_stem.clone();
                 let job_dir = self.ensure_job_dir(&stem);
                 let argv = self.state.display_args.to_argv();
@@ -978,10 +1118,12 @@ impl AchromaController {
                 }
             }
             UiCommand::StartLiveDispread => {
+                self.state.verification = Default::default();
                 let stem = self.state.display_args.output_stem.clone();
-                self.start_dispread_internal(&stem, ActiveJobKind::Other);
+                self.start_dispread_internal(stem, false);
             }
             UiCommand::StartLiveDisplayColprof => {
+                self.state.verification = Default::default();
                 let stem = self.state.display_args.output_stem.clone();
                 let job_dir = self.ensure_job_dir(&stem);
                 let argv = self.state.display_colprof_args(stem.clone()).to_argv();
@@ -994,16 +1136,7 @@ impl AchromaController {
             }
             UiCommand::StartLiveDisplayProfcheck => {
                 let stem = self.state.display_args.output_stem.clone();
-                let job_dir = self.ensure_job_dir(&stem);
-                let ti3_path = job_dir.join(format!("{stem}.ti3"));
-                let icc_path = job_dir.join(format!("{stem}.icc"));
-                let argv = ProfCheckArgs { ti3_path, icc_path }.to_argv();
-                self.launch_argyll_tool(
-                    "profcheck",
-                    &argv[1..],
-                    Some(job_dir),
-                    ActiveJobKind::Other,
-                );
+                self.start_profcheck(&stem, false);
             }
             // Printer closed-loop pipeline
             UiCommand::StartLivePrinterTargen => {
@@ -1072,7 +1205,7 @@ impl AchromaController {
                     cht_path,
                     ref_path,
                     output_ti3: output_ti3.clone(),
-                    diagnostic_image: Some(job_dir.join(format!("{stem}_diag.tif"))),
+                    diagnostic_image: Some(output_ti3.with_extension("diag.tif")),
                 }
                 .to_argv();
                 self.launch_argyll_tool("scanin", &argv[1..], Some(job_dir), ActiveJobKind::Other);
@@ -1085,7 +1218,7 @@ impl AchromaController {
                     quality: self.state.display_args.quality,
                     description: format!("Scanner {}", self.state.scanner.target_kind.label()),
                     fwa_compensation: false,
-                    illuminant: "D50".to_owned(),
+                    illuminant: String::new(),
                     input_stem: stem.clone(),
                 }
                 .to_argv();
@@ -1104,21 +1237,6 @@ impl AchromaController {
                 }
                 .to_argv();
                 self.launch_argyll_tool("spotread", &argv[1..], None, ActiveJobKind::Other);
-            }
-            UiCommand::StopLiveJob => {
-                if let Some(mut job) = self.live_job.take() {
-                    let _ = job.stop();
-                }
-                if let Some(mut bridge) = self.dweb_bridge.take() {
-                    bridge.stop();
-                }
-                self.live_job_label = None;
-                self.active_job_kind = None;
-                self.state
-                    .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
-                self.state.reduce(Action::SetNotice(Some(
-                    "Stopped active ArgyllCMS job.".into(),
-                )));
             }
             UiCommand::SendPtyKey { key } => {
                 if let Some(job) = self.live_job.as_mut() {
@@ -1383,7 +1501,15 @@ impl AchromaController {
             UiCommand::SpotToggleAmbient => self.state.reduce(Action::SpotToggleAmbient),
             UiCommand::SpotToggleContinuous => self.state.reduce(Action::SpotToggleContinuous),
             UiCommand::SpotSetReference => self.state.reduce(Action::SpotSetReference),
-            UiCommand::SpotSimulateReading => self.state.reduce(Action::SpotSimulateReading),
+            UiCommand::SpotSimulateReading => {
+                if let Some(job) = self.live_job.as_mut() {
+                    if self.live_job_label.as_deref() == Some("spotread") {
+                        let _ = job.send_raw_keys(b" ");
+                    }
+                } else {
+                    self.state.reduce(Action::SpotSimulateReading);
+                }
+            }
             UiCommand::ApplyRecommendedLuminance => {
                 self.state.reduce(Action::ApplyRecommendedLuminance);
             }
@@ -1434,6 +1560,12 @@ impl AchromaController {
             UiCommand::DeploySelectedProfile => self.state.reduce(Action::DeploySelectedProfile),
             // Reports
             UiCommand::ExportHtmlReport { path } => {
+                if self.state.verification.patches.is_empty() {
+                    self.state.reduce(Action::SetNotice(Some(
+                        "Run profile verification before exporting the report.".into(),
+                    )));
+                    return self.snapshot();
+                }
                 let html = self.state.build_html_verification_report();
                 let msg = match std::fs::write(&path, html) {
                     Ok(()) => format!("Saved HTML verification report: {path}"),
@@ -1539,35 +1671,69 @@ impl AchromaController {
         self.snapshot()
     }
 
-    fn start_dispread_internal(&mut self, stem: &str, job_kind: ActiveJobKind) {
-        let job_dir = self.ensure_job_dir(stem);
-        let ti1 = job_dir.join(format!("{stem}.ti1"));
-        if !ti1.exists()
-            && let Some(bin_dir) = self.argyll_bin_dir()
-        {
-            let tg = TargetGenArgs {
-                color_space_flag: "-d3".to_owned(),
-                total_patches: 48,
-                gray_steps: 12,
-                total_ink_limit: None,
-                output_stem: stem.to_owned(),
-            };
-            let exe = resolve_tool_path(&bin_dir, "targen");
-            let _ = std::process::Command::new(exe)
-                .args(&tg.to_argv()[1..])
-                .current_dir(&job_dir)
-                .output();
+    fn start_dispread_internal(&mut self, stem: String, auto: bool) {
+        let job_dir = self.ensure_job_dir(&stem);
+        if job_dir.join(format!("{stem}.ti1")).is_file() {
+            self.launch_dispread(stem, auto);
+            return;
         }
+        let argv = TargetGenArgs {
+            color_space_flag: "-d3".to_owned(),
+            total_patches: 48,
+            gray_steps: 12,
+            total_ink_limit: None,
+            output_stem: stem.clone(),
+        }
+        .to_argv();
+        self.launch_argyll_tool(
+            "targen",
+            &argv[1..],
+            Some(job_dir),
+            ActiveJobKind::DisplayTargen { stem, auto },
+        );
+    }
+
+    fn launch_dispread(&mut self, stem: String, auto: bool) {
+        let job_dir = self.ensure_job_dir(&stem);
         let cal_path = job_dir.join(format!("{stem}.cal"));
-        let cal_opt = cal_path.exists().then_some(cal_path);
-        let argv = self.state.dispread_args(cal_opt, stem.to_owned()).to_argv();
-        let use_dweb = self.state.display_args.web_port;
-        self.launch_argyll_tool("dispread", &argv[1..], Some(job_dir), job_kind);
-        if let Some(port) = use_dweb
+        let cal_opt = cal_path.is_file().then_some(cal_path);
+        let argv = self.state.dispread_args(cal_opt, stem.clone()).to_argv();
+        let kind = if auto {
+            ActiveJobKind::AutoDispread { stem }
+        } else {
+            ActiveJobKind::Other
+        };
+        self.launch_argyll_tool("dispread", &argv[1..], Some(job_dir), kind);
+        if let Some(port) = self.state.display_args.web_port
             && self.live_job.is_some()
         {
             self.ensure_wayland_dweb_bridge(port);
         }
+    }
+
+    fn start_profcheck(&mut self, stem: &str, auto: bool) {
+        self.state.verification = Default::default();
+        let job_dir = self.ensure_job_dir(stem);
+        let icc_path = job_dir.join(format!("{stem}.icc"));
+        if let Err(err) = self.state.select_profile(icc_path.clone()) {
+            self.fail_job(err);
+            return;
+        }
+        let argv = ProfCheckArgs {
+            ti3_path: job_dir.join(format!("{stem}.ti3")),
+            icc_path: icc_path.clone(),
+        }
+        .to_argv();
+        self.launch_argyll_tool(
+            "profcheck",
+            &argv[1..],
+            Some(job_dir),
+            ActiveJobKind::Profcheck {
+                icc_path,
+                auto,
+                summary: None,
+            },
+        );
     }
 
     fn export_cube_lut(&mut self, output_path: &Path) {
@@ -1713,78 +1879,85 @@ impl AchromaController {
     }
 
     fn run_ccmx_wizard(&mut self) {
-        let display_name = self.state.primary_display_name();
-        let ref_inst = "i1Pro 3 (Reference)".to_owned();
-        let meter_inst = self
-            .state
-            .connected_instrument
-            .as_ref()
-            .map(|(m, _)| m.clone())
-            .unwrap_or_else(|| "i1DisplayPro".to_owned());
-
-        let scale_y = (self.state.live_tuning.luminance_nits / 120.0).clamp(0.4, 4.0);
+        // Illustrative XYZ pairs only. Never install this example as a meter correction.
         let measured = [
             Xyz {
-                x: 58.2 * scale_y,
-                y: 27.6 * scale_y,
-                z: 2.9 * scale_y,
+                x: 58.2,
+                y: 27.6,
+                z: 2.9,
             },
             Xyz {
-                x: 24.4 * scale_y,
-                y: 77.2 * scale_y,
-                z: 11.8 * scale_y,
+                x: 24.4,
+                y: 77.2,
+                z: 11.8,
             },
             Xyz {
-                x: 17.5 * scale_y,
-                y: 7.9 * scale_y,
-                z: 96.4 * scale_y,
+                x: 17.5,
+                y: 7.9,
+                z: 96.4,
             },
             Xyz {
-                x: 100.1 * scale_y,
-                y: 112.7 * scale_y,
-                z: 111.1 * scale_y,
+                x: 100.1,
+                y: 112.7,
+                z: 111.1,
             },
         ];
         let reference = [
             Xyz {
-                x: 60.4 * scale_y,
-                y: 28.1 * scale_y,
-                z: 3.1 * scale_y,
+                x: 60.4,
+                y: 28.1,
+                z: 3.1,
             },
             Xyz {
-                x: 25.1 * scale_y,
-                y: 78.6 * scale_y,
-                z: 12.2 * scale_y,
+                x: 25.1,
+                y: 78.6,
+                z: 12.2,
             },
             Xyz {
-                x: 18.2 * scale_y,
-                y: 8.3 * scale_y,
-                z: 101.4 * scale_y,
+                x: 18.2,
+                y: 8.3,
+                z: 101.4,
             },
             Xyz {
-                x: 103.7 * scale_y,
-                y: 115.0 * scale_y,
-                z: 116.7 * scale_y,
+                x: 103.7,
+                y: 115.0,
+                z: 116.7,
             },
         ];
 
-        match solve_ccmx_3x3(&measured, &reference, &display_name, &ref_inst, &meter_inst) {
+        match solve_ccmx_3x3(
+            &measured,
+            &reference,
+            "Example display",
+            "Example reference",
+            "Example meter",
+        ) {
             Ok(ccmx) => {
-                let job_dir = self.ensure_job_dir("ccmx_matrix");
-                let out_path = job_dir.join("display_correction.ccmx");
+                let job_dir =
+                    match create_session_job_dir(&self.state.jobs_root_dir(), "ccmx_example") {
+                        Ok(dir) => dir,
+                        Err(err) => {
+                            self.state.reduce(Action::SetNotice(Some(format!(
+                                "Cannot save CCMX example: {err}"
+                            ))));
+                            return;
+                        }
+                    };
+                let out_path = job_dir.join("example.ccmx");
                 match std::fs::write(&out_path, ccmx.to_cgats_ccmx()) {
                     Ok(()) => {
                         let summary = format!(
-                            "3×3 CCMX diag [{:.3}, {:.3}, {:.3}] -> {}",
+                            "{} [{:.3}, {:.3}, {:.3}] · {}",
+                            Localizer::new(self.state.locale).text("display-ccmx-example"),
                             ccmx.m[0][0],
                             ccmx.m[1][1],
                             ccmx.m[2][2],
                             out_path.display()
                         );
-                        self.state
-                            .reduce(Action::SetDisplayCcssPath(Some(out_path)));
-                        self.state
-                            .reduce(Action::SetCcmxSummary(Some(summary.clone())));
+                        if self.state.display_args.ccss_path.is_none() {
+                            self.state
+                                .reduce(Action::SetCcmxSummary(Some(summary.clone())));
+                        }
                         self.state.reduce(Action::SetNotice(Some(summary)));
                     }
                     Err(e) => self.state.reduce(Action::SetNotice(Some(format!(
@@ -1808,22 +1981,19 @@ impl AchromaController {
         let bin_dir = match &self.state.argyll_status {
             BinaryAvailability::Ready { bin_dir, .. } => bin_dir.clone(),
             BinaryAvailability::LegacySystemPackage { version, .. } => {
-                self.state.reduce(Action::SetNotice(Some(format!(
+                self.fail_job(format!(
                     "ArgyllCMS {version} is below 3.0.0. Install official 3.5.0 in Instruments or Settings."
-                ))));
+                ));
                 return;
             }
             BinaryAvailability::Missing => {
-                self.state.reduce(Action::SetNotice(Some(format!(
+                self.fail_job(format!(
                     "ArgyllCMS 3.0+ not found. Download/Import ArgyllCMS 3.5.0 or use Mock Replay to preview {tool}."
-                ))));
+                ));
                 return;
             }
         };
 
-        if let Some(mut old) = self.live_job.take() {
-            let _ = old.stop();
-        }
         let exe = resolve_tool_path(&bin_dir, tool);
         match JobRunner::start_pty(&exe, args, work_dir.as_deref()) {
             Ok(handle) => {
@@ -1839,9 +2009,7 @@ impl AchromaController {
                 ))));
             }
             Err(e) => {
-                self.state.reduce(Action::SetNotice(Some(format!(
-                    "PTY launch failed ({tool}): {e}"
-                ))));
+                self.fail_job(format!("PTY launch failed ({tool}): {e}"));
             }
         }
     }
@@ -2156,7 +2324,16 @@ impl AchromaController {
             uniformity_selected_col: s.uniformity.selected_col,
             uniformity_max_lum_delta_pct: s.uniformity.max_luminance_delta_pct(),
             uniformity_max_de: s.uniformity.max_delta_e(),
-            uniformity_passed: s.uniformity.iso12646_passed(),
+            uniformity_passed: !s.uniformity_demo && s.uniformity.iso12646_passed(),
+            uniformity_status: loc.text(if s.uniformity_demo {
+                "uniformity-sample"
+            } else if !s.uniformity.is_complete() {
+                "verify-pending"
+            } else if s.uniformity.iso12646_passed() {
+                "verify-pass"
+            } else {
+                "verify-fail"
+            }),
             lut_source_space: s.lut3d.source_space.slug().to_owned(),
             lut_grid_size: s.lut3d.grid_size,
             lut_intent: s.lut3d.intent.slug().to_owned(),
@@ -2391,6 +2568,7 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-ccss-import",
     "display-ccss-clear",
     "display-ccmx-wizard",
+    "display-ccmx-example",
     "display-wizard-start",
     "display-wizard-osd-done",
     "display-wizard-cancel",
@@ -2412,6 +2590,9 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-history-empty",
     "verify-pass",
     "verify-fail",
+    "verify-pending",
+    "uniformity-sample",
+    "uniformity-need-reading",
     "uniformity-title",
     "uniformity-grid-9",
     "uniformity-grid-25",
@@ -2595,6 +2776,175 @@ fn parse_preset(s: &str) -> Option<DisplayPreset> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn auto_calibration_only_deploys_a_fresh_verified_profile_to_the_selected_display() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        fn run(ctrl: &mut AchromaController) -> UiSnapshot {
+            ctrl.dispatch(UiCommand::StartAutoCalibration);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while ctrl.live_job.is_some() {
+                assert!(
+                    Instant::now() < deadline,
+                    "stalled at {:?}",
+                    ctrl.live_job_label
+                );
+                ctrl.poll_live_job();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ctrl.snapshot()
+        }
+
+        let tmp = create_session_job_dir(&std::env::temp_dir(), "achroma_wizard").unwrap();
+        let bin_dir = tmp.join("test tools");
+        fs::create_dir(&bin_dir).unwrap();
+        let tool = |name: &str, body: &str| {
+            let path = bin_dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\nset -e\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
+        ctrl.state.capabilities.profile_install_dir = tmp.join("profiles");
+        ctrl.state.capabilities.wayland = Default::default();
+        ctrl.state.display_args.web_port = None;
+        ctrl.state.display_args.display_index = 2;
+        ctrl.state.argyll_status = BinaryAvailability::Ready {
+            bin_dir: bin_dir.clone(),
+            version: achroma_argyll::ArgyllVersion::MIN_SUPPORTED,
+        };
+        fs::write(
+            bin_dir.join("source.icc"),
+            LutSourceSpace::Srgb.moxcms_profile().encode().unwrap(),
+        )
+        .unwrap();
+        tool("dispcal", "touch display_d65.cal");
+        tool("targen", "touch display_d65.ti1");
+        tool(
+            "dispread",
+            r#"test -f display_d65.ti1
+cat > display_d65.ti3 <<'END'
+CTI3
+DEVICE_CLASS "DISPLAY"
+TARGET_INSTRUMENT "Test meter"
+LUMINANCE_XYZ_CDM2 "114.05 120 130.66"
+BEGIN_DATA_FORMAT
+SAMPLE_ID RGB_R RGB_G RGB_B XYZ_X XYZ_Y XYZ_Z
+END_DATA_FORMAT
+BEGIN_DATA
+1 100 100 100 95.04 100 108.88
+2 0 0 0 0.1 0.1 0.1
+END_DATA
+END"#,
+        );
+        tool(
+            "colprof",
+            r#"cp "$(dirname "$0")/source.icc" display_d65.icc"#,
+        );
+        tool("dispwin", r#"echo "$@" >> "$(dirname "$0")/activated""#);
+        let check = "echo '[0.1] 1: 1 1 1 -> 100 0 0 should be 99.9 0 0'
+                     echo '[0.7] 2: 0 0 0 -> 0 0 0 should be 0.7 0 0'
+                     echo 'Profile check complete, errors(CIEDE2000): max. = 0.7, avg. = 0.4, RMS = 0.5'";
+        tool("profcheck", check);
+        let first = run(&mut ctrl);
+        assert_eq!(first.auto_cal_stage, "completed", "{:?}", first.notice);
+        assert!(first.verify_passed);
+        assert_eq!(first.verify_worst_patch, "2");
+        assert_eq!(first.verify_p95_de, 0.7);
+        assert_eq!(ctrl.state.verification.patches.len(), 2);
+        assert_eq!(ctrl.state.history_ledger.entries.len(), 1);
+        let entry = &ctrl.state.history_ledger.entries[0];
+        assert_eq!(entry.instrument, "Test meter");
+        assert_eq!(entry.luminance_nits, 120.0);
+        assert_eq!(entry.contrast_ratio, 1000.0);
+        let activated = bin_dir.join("activated");
+        assert!(
+            fs::read_to_string(&activated)
+                .unwrap()
+                .starts_with("-d2 -I ")
+        );
+
+        for body in [
+            "exit 0".to_owned(),
+            format!("{check}\nexit 9"),
+            check.lines().skip(1).collect::<Vec<_>>().join("\n"),
+        ] {
+            tool("profcheck", &body);
+            let retry = run(&mut ctrl);
+            assert_ne!(first.active_job_dir, retry.active_job_dir);
+            assert_eq!(retry.auto_cal_stage, "failed");
+            assert!(!retry.verify_passed);
+            assert_eq!(ctrl.state.history_ledger.entries.len(), 1);
+        }
+        tool("profcheck", &check.replace("0.7", "4.7"));
+        let failed = run(&mut ctrl);
+        assert_eq!(failed.auto_cal_stage, "failed");
+        assert!(!failed.verify_passed);
+        assert_eq!(failed.verify_max_de, 4.7);
+
+        tool("profcheck", check);
+        tool("dispwin", "exit 5");
+        let deploy_failed = run(&mut ctrl);
+        assert_eq!(deploy_failed.auto_cal_stage, "failed");
+        assert!(deploy_failed.verify_passed);
+        assert!(deploy_failed.notice.unwrap().contains("dispwin failed"));
+
+        tool("colprof", "exit 0");
+        let missing = run(&mut ctrl);
+        assert_eq!(missing.auto_cal_stage, "failed");
+        assert!(missing.notice.unwrap().contains("display_d65.icc"));
+        fs::remove_file(bin_dir.join("targen")).unwrap();
+        let unavailable = run(&mut ctrl);
+        assert_eq!(unavailable.auto_cal_stage, "failed");
+        assert!(unavailable.notice.unwrap().contains("targen"));
+        assert_eq!(fs::read_to_string(activated).unwrap().lines().count(), 1);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn ccmx_example_does_not_replace_the_active_correction() {
+        let tmp = create_session_job_dir(&std::env::temp_dir(), "achroma_ccmx").unwrap();
+        let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
+        let preview = ctrl.dispatch(UiCommand::GenerateCcmxWizard);
+        assert!(preview.display_ccss_path.is_none());
+        assert!(
+            preview
+                .display_ccmx_summary
+                .unwrap()
+                .contains("example.ccmx")
+        );
+        let selected = tmp.join("meter.ccmx");
+        std::fs::write(&selected, "user correction").unwrap();
+        let path = selected.display().to_string();
+        let loaded = ctrl.dispatch(UiCommand::ImportDisplayCcss { path: path.clone() });
+        assert!(loaded.display_ccmx_summary.is_none());
+        let again = ctrl.dispatch(UiCommand::GenerateCcmxWizard);
+        assert_eq!(again.display_ccss_path, Some(path));
+        assert!(again.display_ccmx_summary.is_none());
+        assert!(again.active_job_dir.is_none());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn cancellation_ignores_queued_pty_events_and_clears_the_prompt() {
+        let mut ctrl = AchromaController::new_with_data_dir(Some(
+            std::env::temp_dir().join("achroma-cancel-test"),
+        ));
+        ctrl.state.auto_cal_stage = AutoCalStage::RunningProfcheck;
+        ctrl.state.patch_progress = Some((3, 4));
+        ctrl.state.active_prompt = Some("Continue".into());
+        ctrl.live_job = Some(JobRunner::start_mock("Patch 4 of 4\n"));
+        ctrl.live_job_label = Some("profcheck".into());
+        let snap = ctrl.dispatch(UiCommand::CancelAutoCalibration);
+        assert!(!snap.live_job_running);
+        assert!(snap.patch_progress_current.is_none() && snap.active_prompt.is_none());
+        assert_eq!(snap.auto_cal_stage, "idle");
+        assert!(!ctrl.poll_live_job());
+        assert!(!snap.raw_pty_log.iter().any(|line| line.contains("Patch 4")));
+    }
+
     #[test]
     fn controller_v11_themes_uniformity_lut3d_spot_and_pan_work_end_to_end() {
         let tmp = std::env::temp_dir().join(format!("achroma-ctrl-v11-{}", std::process::id()));
@@ -2602,6 +2952,10 @@ mod tests {
         let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
         let snap = ctrl.snapshot();
         assert_eq!(snap.theme_mode, "system");
+        assert!(snap.history_entries.is_empty());
+        assert!(!snap.verify_passed);
+        assert!(!snap.uniformity_passed);
+        assert_eq!(snap.uniformity_status, snap.strings["verify-pending"]);
         assert!(!snap.effective_neutral_gray);
         for (k, v) in &snap.strings {
             assert_ne!(k, v, "missing FTL translation for key {k}");
@@ -2622,6 +2976,9 @@ mod tests {
         // Uniformity 9-pt & 25-pt chart
         let snap = ctrl.dispatch(UiCommand::SetUniformityGridSize { side: 5 });
         assert_eq!(snap.uniformity_side, 5);
+        let demo = ctrl.dispatch(UiCommand::UniformityPopulateDemo);
+        assert!(!demo.uniformity_passed);
+        assert_eq!(demo.uniformity_status, demo.strings["uniformity-sample"]);
         let u_dl = ctrl.build_chart(ChartKind::DisplayUniformity, 320.0, 260.0);
         assert!(!u_dl.ops.is_empty());
 
