@@ -49,10 +49,10 @@ jobs:
             . -> target
             apps/linux-adwaita -> apps/linux-adwaita/target
 
-      - name: Install GTK4 & Libadwaita 1.5 headers
+      - name: Install GTK4, Libadwaita 1.5 headers and ArgyllCMS runtime dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev libxss1
 
       - name: Test core & build Linux x86_64 app
         run: |
@@ -95,7 +95,10 @@ jobs:
           ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
           Corresponding official source archive: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
           EOF
-          timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 | head -n 3 || true
+          # ArgyllCMS prints the version on help and exits with a non-zero status.
+          BANNER="$(timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 || true)"
+          head -n 3 <<< "$BANNER"
+          grep -Fq "Version ${ARGYLL_VERSION}" <<< "$BANNER"
           tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
@@ -549,6 +552,7 @@ jobs:
           - 从逐色块验证结果计算 P95，并在报告中标出色差最大的色块。缺少测量数据时保留空值，新建历史记录不再预填示例。
           - 均匀度检测在全部测完后才判定是否通过。实测期间，演示数据不会覆盖仪器读数。生成 CCMX 示例会保留已选的校正文件。
           - 修正黑色背景、色调曲线、发光模式点测及扫描仪输出文件参数。
+          - Linux 版会提示缺少的运行库。如缺少 \`libXss.so.1\`，可在 Ubuntu 或 Debian 上运行 \`sudo apt install libxss1\` 后重新扫描。
 
           ### What's fixed
 
@@ -556,6 +560,7 @@ jobs:
           - Reports use per-patch measurements for P95 and identify the worst patch. Missing measurements stay blank and new histories start empty.
           - Uniformity checks wait for all readings. Demo data no longer replaces live readings, and generating a CCMX example preserves the selected correction.
           - Fixed ArgyllCMS options for black backgrounds, tone curves, emissive spot readings and scanner output files.
+          - Linux now identifies missing shared libraries. If \`libXss.so.1\` is missing on Ubuntu or Debian, run \`sudo apt install libxss1\` and rescan.
 
           ### Downloads / 下载说明
 

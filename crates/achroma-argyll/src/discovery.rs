@@ -90,7 +90,7 @@ pub fn discover_argyll(user_override_dir: Option<&Path>) -> BinaryAvailability {
         candidates.extend(std::env::split_paths(&path_var));
     }
 
-    let mut legacy_fallback: Option<BinaryAvailability> = None;
+    let mut fallback = BinaryAvailability::Missing;
     for dir in candidates {
         let dispcal = resolve_tool_path(&dir, "dispcal");
         if !dispcal.is_file() {
@@ -103,24 +103,37 @@ pub fn discover_argyll(user_override_dir: Option<&Path>) -> BinaryAvailability {
             .map(|t| resolve_tool_path(&dir, t))
             .find(|p| p.is_file())
             .unwrap_or(dispcal);
-        if let Some(version) = probe_binary_version(&probe_bin) {
-            let status = check_version_floor(dir, version);
-            match status {
-                BinaryAvailability::Ready { .. } => return status,
-                BinaryAvailability::LegacySystemPackage { .. } => {
-                    if legacy_fallback.is_none() {
-                        legacy_fallback = Some(status);
-                    }
-                }
-                BinaryAvailability::Missing => {}
+        if let Some(output) = probe_binary_output(&probe_bin) {
+            let status = probe_status(dir, &output);
+            if matches!(status, BinaryAvailability::Ready { .. }) {
+                return status;
+            }
+            if matches!(fallback, BinaryAvailability::Missing) {
+                fallback = status;
             }
         }
     }
 
-    legacy_fallback.unwrap_or(BinaryAvailability::Missing)
+    fallback
 }
 
-fn probe_binary_version(tool_path: &Path) -> Option<ArgyllVersion> {
+fn probe_status(dir: PathBuf, output: &str) -> BinaryAvailability {
+    // A loader diagnostic can contain the Achroma version in the executable path.
+    // Check for it before interpreting any version number as an ArgyllCMS banner.
+    if let Some((_, detail)) = output.split_once("error while loading shared libraries: ")
+        && let Some((library, _)) = detail.split_once(':')
+        && !library.is_empty()
+    {
+        return BinaryAvailability::MissingLibrary {
+            library: library.to_owned(),
+        };
+    }
+    ArgyllVersion::parse_from_banner(output)
+        .map(|version| check_version_floor(dir, version))
+        .unwrap_or(BinaryAvailability::Missing)
+}
+
+fn probe_binary_output(tool_path: &Path) -> Option<String> {
     use std::io::Read;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
@@ -156,12 +169,23 @@ fn probe_binary_version(tool_path: &Path) -> Option<ArgyllVersion> {
     if let Some(mut err) = child.stderr.take() {
         let _ = err.read_to_string(&mut combined);
     }
-    ArgyllVersion::parse_from_banner(&combined)
+    Some(combined)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loader_errors_do_not_use_the_bundle_path_as_the_argyll_version() {
+        let output = "/tmp/achroma-v3.5.0/argyll/bin/targen: error while loading shared libraries: libXss.so.1: cannot open shared object file: No such file or directory";
+        assert_eq!(
+            probe_status(PathBuf::new(), output),
+            BinaryAvailability::MissingLibrary {
+                library: "libXss.so.1".into()
+            }
+        );
+    }
 
     #[test]
     fn discovery_returns_valid_state_without_panic() {
@@ -173,6 +197,7 @@ mod tests {
             BinaryAvailability::LegacySystemPackage { version, .. } => {
                 assert!(version < ArgyllVersion::MIN_SUPPORTED);
             }
+            BinaryAvailability::MissingLibrary { library } => assert!(!library.is_empty()),
             BinaryAvailability::Missing => {}
         }
     }

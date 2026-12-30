@@ -57,6 +57,9 @@ pub enum BinaryAvailability {
         bin_dir: PathBuf,
         version: ArgyllVersion,
     },
+    MissingLibrary {
+        library: String,
+    },
     Missing,
 }
 

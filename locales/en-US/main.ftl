@@ -39,7 +39,7 @@ action-active = Active
 
 # Sidebar compact status
 sidebar-argyll-ready = ArgyllCMS Ready
-sidebar-argyll-missing = ArgyllCMS Missing
+sidebar-argyll-missing = ArgyllCMS Unavailable
 
 # KPI labels & wizard stages
 kpi-gamut = Gamut (sRGB / P3)
@@ -79,6 +79,8 @@ spot-section-telemetry = Chromaticity & Ambient
 status-no-instrument = No meter connected
 status-instrument-ready = {$model} · {$transport} · Ready
 status-argyll-missing = ArgyllCMS 3.0+ not found. Download 3.5.0 or choose a local directory.
+status-argyll-missing-library = ArgyllCMS needs {$library}. Install the missing system library and rescan.
+status-argyll-missing-xss = ArgyllCMS needs libXss.so.1. On Ubuntu or Debian, install libxss1 and rescan.
 status-argyll-legacy = System PATH has older ArgyllCMS ({$version}); install standalone 3.5.0 instead.
 status-argyll-ready = ArgyllCMS {$version}
 status-downloading = Downloading ArgyllCMS 3.5.0…

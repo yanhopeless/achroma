@@ -27,8 +27,10 @@
 ## 发行版本与平台支持
 
 桌面端提供两个版本：
-- **标准版（`*-bundled`）**：随包附带独立官方 **ArgyllCMS 3.5.0** 可执行文件（`argyll/bin`、`ref/`、`License.txt`），解压即可使用。
+- **标准版（`*-bundled`）**附带独立的 **ArgyllCMS 3.5.0** 可执行文件。Linux ARM64 版使用 Ubuntu 提供的原生 ArgyllCMS 软件包。
 - **精简版（`*-lite`）**：仅包含界面与核心，自动识别系统 `PATH`、偏好设置中的自定义路径，或从应用内下载官方 3.5.0。
+
+在 Linux x86_64 上，如果 ArgyllCMS 提示缺少 `libXss.so.1`，请安装该系统库后重新扫描。Ubuntu 或 Debian 用户可运行 `sudo apt install libxss1`。
 
 | 平台与架构 | 原生界面 | 主要能力 |
 | :--- | :--- | :--- |

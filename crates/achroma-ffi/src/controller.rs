@@ -1986,6 +1986,13 @@ impl AchromaController {
                 ));
                 return;
             }
+            BinaryAvailability::MissingLibrary { library } => {
+                self.fail_job(missing_library_message(
+                    &Localizer::new(self.state.locale),
+                    library,
+                ));
+                return;
+            }
             BinaryAvailability::Missing => {
                 self.fail_job(format!(
                     "ArgyllCMS 3.0+ not found. Download/Import ArgyllCMS 3.5.0 or use Mock Replay to preview {tool}."
@@ -2207,6 +2214,9 @@ impl AchromaController {
                 "status-argyll-legacy",
                 &[("version", FluentValue::from(version.to_string()))],
             ),
+            BinaryAvailability::MissingLibrary { library } => {
+                missing_library_message(&loc, library)
+            }
             BinaryAvailability::Missing => loc.text("status-argyll-missing"),
         };
 
@@ -2727,6 +2737,17 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "settings-dweb-port",
     "settings-about-body",
 ];
+
+fn missing_library_message(loc: &Localizer, library: &str) -> String {
+    if library == "libXss.so.1" {
+        loc.text("status-argyll-missing-xss")
+    } else {
+        loc.text_with_args(
+            "status-argyll-missing-library",
+            &[("library", FluentValue::from(library))],
+        )
+    }
+}
 
 fn route_to_str(r: Route) -> &'static str {
     match r {

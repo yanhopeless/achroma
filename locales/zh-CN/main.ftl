@@ -39,7 +39,7 @@ action-active = 当前
 
 # 侧栏状态简讯
 sidebar-argyll-ready = ArgyllCMS 就绪
-sidebar-argyll-missing = 未安装 ArgyllCMS
+sidebar-argyll-missing = ArgyllCMS 不可用
 
 # KPI 摘要标签与向导阶段
 kpi-gamut = 色域 (sRGB / P3)
@@ -79,6 +79,8 @@ spot-section-telemetry = 色度与环境光
 status-no-instrument = 未检测到测色仪
 status-instrument-ready = {$model} · {$transport} · 就绪
 status-argyll-missing = 未检测到 ArgyllCMS 3.0+，可直接下载 3.5.0 或手动指定目录
+status-argyll-missing-library = ArgyllCMS 缺少系统库 {$library}，请安装后重新扫描。
+status-argyll-missing-xss = ArgyllCMS 缺少系统库 libXss.so.1。在 Ubuntu 或 Debian 上，请安装 libxss1 后重新扫描。
 status-argyll-legacy = 系统 PATH 为旧版 ArgyllCMS（{$version}），建议安装独立 3.5.0
 status-argyll-ready = ArgyllCMS {$version}
 status-downloading = 正在下载并校验 ArgyllCMS 3.5.0…

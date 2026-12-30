@@ -27,8 +27,10 @@ Open-source cross-platform GUI for **ArgyllCMS 3.5+**. Built on a shared pure-Ru
 ## Editions & Platforms
 
 Desktop releases ship in two variants:
-- **Standard (`*-bundled`)**: Includes unmodified standalone official **ArgyllCMS 3.5.0** binaries (`argyll/bin`, `ref/`, `License.txt`).
+- **Standard (`*-bundled`)** includes standalone **ArgyllCMS 3.5.0** binaries. Linux ARM64 uses Ubuntu's native ArgyllCMS package.
 - **Lite (`*-lite`)**: Interface and core only; uses ArgyllCMS from `PATH`, a custom folder in Preferences, or the built-in downloader.
+
+On Linux x86_64, if ArgyllCMS reports a missing `libXss.so.1`, install the system library and rescan. On Ubuntu or Debian, run `sudo apt install libxss1`.
 
 | Platform & Arch | Native Interface | Highlights |
 | :--- | :--- | :--- |
