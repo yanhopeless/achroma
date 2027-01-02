@@ -156,6 +156,15 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("display_luminance_nits")] public float? DisplayLuminanceNits { get; set; }
     [JsonPropertyName("display_tone_curve")] public string DisplayToneCurve { get; set; } = "gamma22";
     [JsonPropertyName("display_quality")] public string DisplayQuality { get; set; } = "medium";
+    [JsonPropertyName("display_mode_flag")] public string DisplayModeFlag { get; set; } = "";
+    [JsonPropertyName("display_patch_count")] public uint DisplayPatchCount { get; set; } = 128;
+    [JsonPropertyName("display_colprof_algorithm")] public string DisplayColprofAlgorithm { get; set; } = "curves_matrix";
+    [JsonPropertyName("verification_standard")] public string VerificationStandard { get; set; } = "iso12646";
+    [JsonPropertyName("independent_verification")] public bool IndependentVerification { get; set; }
+    [JsonPropertyName("tuning_is_live")] public bool TuningIsLive { get; set; }
+    [JsonPropertyName("spot_is_live")] public bool SpotIsLive { get; set; }
+    [JsonPropertyName("scanner_is_demo")] public bool ScannerIsDemo { get; set; } = true;
+    [JsonPropertyName("vcgt_guard_supported")] public bool VcgtGuardSupported { get; set; }
     [JsonPropertyName("display_ccss_path")] public string? DisplayCcssPath { get; set; }
     [JsonPropertyName("display_ccmx_summary")] public string? DisplayCcmxSummary { get; set; }
     [JsonPropertyName("dispcal_cli")] public string DispcalCli { get; set; } = "";
@@ -195,6 +204,8 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("verify_mean_de")] public double VerifyMeanDe { get; set; }
     [JsonPropertyName("verify_p95_de")] public double VerifyP95De { get; set; }
     [JsonPropertyName("verify_max_de")] public double VerifyMaxDe { get; set; }
+    [JsonPropertyName("verify_rms_de")] public double VerifyRmsDe { get; set; }
+    [JsonPropertyName("verify_gray_max_dc")] public double VerifyGrayMaxDc { get; set; }
     [JsonPropertyName("verify_worst_patch")] public string VerifyWorstPatch { get; set; } = "";
     [JsonPropertyName("verify_passed")] public bool VerifyPassed { get; set; }
     // Printer
@@ -228,6 +239,8 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("scanner_image_width")] public uint ScannerImageWidth { get; set; }
     [JsonPropertyName("scanner_image_height")] public uint ScannerImageHeight { get; set; }
     [JsonPropertyName("scanner_image_bpp")] public byte ScannerImageBpp { get; set; }
+    [JsonPropertyName("scanner_clip_pct")] public float ScannerClipPct { get; set; }
+    [JsonPropertyName("scanner_clipped_pixels")] public ulong ScannerClippedPixels { get; set; }
     [JsonPropertyName("scanner_corners_norm")] public float[][] ScannerCornersNorm { get; set; } = Array.Empty<float[]>();
     [JsonPropertyName("scanner_active_corner")] public int? ScannerActiveCorner { get; set; }
     [JsonPropertyName("scanner_flagged_patches")] public List<string> ScannerFlaggedPatches { get; set; } = new();
@@ -253,9 +266,18 @@ public sealed class UiSnapshotDto
     [JsonPropertyName("profile_compare_label")] public string? ProfileCompareLabel { get; set; }
     [JsonPropertyName("profile_class")] public string ProfileClass { get; set; } = "";
     [JsonPropertyName("profile_color_space")] public string ProfileColorSpace { get; set; } = "";
+    [JsonPropertyName("profile_icc_version")] public string ProfileIccVersion { get; set; } = "4.3";
+    [JsonPropertyName("profile_rendering_intent")] public string ProfileRenderingIntent { get; set; } = "Perceptual";
+    [JsonPropertyName("profile_luminance_nits")] public double? ProfileLuminanceNits { get; set; }
     [JsonPropertyName("profile_size_bytes")] public int ProfileSizeBytes { get; set; }
     [JsonPropertyName("profile_has_vcgt")] public bool ProfileHasVcgt { get; set; }
     [JsonPropertyName("profile_has_mhc2")] public bool ProfileHasMhc2 { get; set; }
+    [JsonPropertyName("profile_cct_k")] public double? ProfileCctK { get; set; }
+    [JsonPropertyName("profile_srgb_pct")] public double? ProfileSrgbPct { get; set; }
+    [JsonPropertyName("profile_p3_pct")] public double? ProfileP3Pct { get; set; }
+    [JsonPropertyName("profile_adobe_pct")] public double? ProfileAdobePct { get; set; }
+    [JsonPropertyName("profile_rec2020_pct")] public double? ProfileRec2020Pct { get; set; }
+    [JsonPropertyName("profile_tags")] public List<string> ProfileTags { get; set; } = new();
     [JsonPropertyName("deploy_plan")] public DeployPlanDto DeployPlan { get; set; } = new();
     [JsonPropertyName("history_entries")] public List<HistoryEntryDto> HistoryEntries { get; set; } = new();
     [JsonPropertyName("wireless_running")] public bool WirelessRunning { get; set; }

@@ -43,11 +43,11 @@ On Linux x86_64, if ArgyllCMS reports a missing `libXss.so.1`, install the syste
 ## Overview
 
 - **Appearance & Charts**: Follow System, Light, Dark, and strict zero-chroma ISO 12646 Neutral Gray modes. Reference neutral surrounds stay scoped to the 16-bit scanner stage and spot swatch comparator without changing the window theme. Includes adaptive CIE 1931 xy / 1976 u'v', 1D TRC / VCGT, 72-band visible-spectrum SPD, and ΔE2000 charts.
-- **Display Calibration**: Five-stage calibration (`dispcal` → `dispread` → `colprof` → `profcheck` → apply), custom white point (`3000–10000 K` or CIE `x, y`), luminance (`40–1000 cd/m²`), Gamma / L* / BT.1886, OLED 10% ABL guard, CCSS / 3×3 CCMX correction, 9-pt / 25-pt uniformity testing (ISO 12646), and offline HTML / CSV reports.
-- **ICC & 3D LUT**: Inspects ICC v2/v4 profiles (`vcgt`, `MHC2`), overlays two profiles on CIE plots, and exports `17³ / 33³ / 65³` `.cube` 3D LUTs for DaVinci Resolve, OBS, mpv, and madVR.
-- **Printer (`.colproj`)**: RGB / CMYK / Grayscale chart layouts, FWA compensation, untagged 16-bit chart TIFF export, click-any-row strip re-scanning, and resumable `.colproj` archives.
-- **Scanner & Camera**: 16-bit linear TIFF pre-flight audit, corner-drag / pan toggle, 2.5× loupe, variance/dust outlier flagging, and `scanin` → `colprof`.
-- **Spot & Spectral**: Parses `spotread -s` XYZ / Lab / xy / u'v' / CCT / Lux / SPD, displays split measured/reference swatches, estimates CRI `Ra / R9`, and suggests display luminance from ambient Lux.
+- **Display Calibration**: Five-stage calibration (`dispcal` → `dispread` → `colprof` → `profcheck` → apply), custom white point (`3000–10000 K` or CIE `x, y`), luminance (`40–1000 cd/m²`), Gamma / L* / BT.1886 / PQ / HLG, measurement mode (`-y`), patch count (`32–512`), profile algorithm (`-as`/`-ag`/`-ax`/`-al`), OLED 10% ABL guard, CCSS / live `ccxxmake` CCMX / `oeminst` correction, optional independent validation chart, calibration bypass, background VCGT guard, 9-pt / 25-pt ISO 12646 chromaticity+luminance uniformity testing, and offline HTML / CSV / JSON reports.
+- **ICC & 3D LUT**: Inspects ICC v2/v4 profiles (including `chad` inversion, `lumi`, LUT-profile sampling, `vcgt`, `MHC2`, and tag table), overlays two profiles on CIE plots, and exports `17³ / 33³ / 65³` `.cube` 3D LUTs (Rec.709 BT.1886, sRGB, Display P3, Adobe RGB, Rec.2020, Rec.2020 PQ) with VCGT baking for DaVinci Resolve, OBS, mpv, and madVR.
+- **Printer (`.colproj`)**: RGB / CMYK / Grayscale chart layouts with CMYK total ink limit & illuminant control, FWA compensation, real `printtarg` untagged 16-bit chart TIFF export, click-any-row strip re-scanning, and resumable `.colproj` archives.
+- **Scanner & Camera**: 16-bit linear TIFF pre-flight audit with highlight clipping alerts, corner-drag / pan toggle, projective homography alignment + perspective-rectified 16-bit TIFF export for `scanin`, 2.5× loupe, variance/dust outlier flagging, and `scanin` → `colprof`.
+- **Spot & Spectral**: Parses multi-line `spotread -s` / `-T` XYZ / Lab / xy / u'v' / CCT / Duv / Lux / SPD, displays split measured/reference swatches, computes authentic CIE 13.3-1995 CRI `Ra / R9`, and suggests display luminance from ambient Lux.
 
 ## Structure
 
@@ -101,9 +101,23 @@ xcodebuild -project apps/ios-swiftui/AchromaIOS.xcodeproj -scheme AchromaIOS \
 cargo build -p achroma-ffi --target x86_64-pc-windows-msvc --release
 dotnet publish apps/windows-winui3/AchromaWinUI.csproj -c Release -f net8.0-windows10.0.19041.0 -r win-x64 -p:Platform=x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o dist\winui3
 
-# 6. Android (arm64-v8a)
+# 6. Android (arm64-v8a; requires Android NDK r27+ & JDK 17)
+NDK_DIR="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n 1)}"
+TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+cargo build -p achroma-ffi --target aarch64-linux-android --release
+mkdir -p apps/android-compose/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/libachroma_ffi.so apps/android-compose/app/src/main/jniLibs/arm64-v8a/
 gradle -p apps/android-compose assembleRelease
 ```
+
+## Security & Releases
+
+- All built-in and CI ArgyllCMS 3.5.0 archive downloads verify pinned SHA-256 digests and guard against path traversal and zip bombs.
+- Wireless LAN patch servers require a per-session pairing token embedded in the QR URL for non-loopback clients.
+- See [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md) for details.
 
 ## License
 

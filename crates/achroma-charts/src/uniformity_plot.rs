@@ -104,3 +104,23 @@ pub fn build_uniformity_plot(
 
     dl
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_9pt_and_25pt_uniformity_grids() {
+        let mut grid3 = UniformityGrid::new(3);
+        let unmeasured = build_uniformity_plot(320.0, 260.0, &grid3, ChartTheme::Dark);
+        assert!(unmeasured.ops.len() >= 27);
+
+        grid3.populate_reference_sample(120.0, 6500.0);
+        let measured = build_uniformity_plot(320.0, 260.0, &grid3, ChartTheme::Light);
+        assert!(measured.ops.len() > unmeasured.ops.len());
+
+        let grid5 = UniformityGrid::new(5);
+        let dl5 = build_uniformity_plot(420.0, 320.0, &grid5, ChartTheme::Dark);
+        assert!(dl5.ops.len() >= 75);
+    }
+}

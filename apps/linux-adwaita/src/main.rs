@@ -709,14 +709,9 @@ fn build_ui(app: &adw::Application) {
     split.set_min_sidebar_width(214.0);
     split.set_max_sidebar_width(250.0);
 
-    // Sidebar HeaderBar + primary menu
+    // Sidebar HeaderBar + localized primary menu
     let sidebar_header = adw::HeaderBar::new();
     let menu = gio::Menu::new();
-    menu.append(Some("Preferences"), Some("win.preferences"));
-    menu.append(Some("Tuning HUD"), Some("win.tuning-hud"));
-    menu.append(Some("EN / 中文"), Some("win.toggle-locale"));
-    menu.append(Some("Rescan"), Some("win.rescan"));
-
     let menu_btn = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
         .menu_model(&menu)
@@ -865,6 +860,8 @@ fn build_ui(app: &adw::Application) {
 
     let last_page_key: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
     let last_locale: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let last_rendered_ver: Rc<RefCell<u64>> = Rc::new(RefCell::new(0));
+    let last_stage: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
     let updating_nav: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let updating_theme_ui: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
     let refresh_slot: Rc<RefCell<Option<views::RefreshFn>>> = Rc::new(RefCell::new(None));
@@ -878,23 +875,31 @@ fn build_ui(app: &adw::Application) {
     let theme_dd_c = theme_dropdown.clone();
     let locale_btn_c = locale_btn.clone();
     let prefs_btn_c = prefs_btn.clone();
+    let menu_c = menu.clone();
+    let menu_btn_c = menu_btn.clone();
     let footer_dot_c = footer_dot.clone();
     let footer_rt_c = footer_rt.clone();
     let footer_dev_c = footer_dev.clone();
     let last_page_c = Rc::clone(&last_page_key);
     let last_loc_c = Rc::clone(&last_locale);
+    let last_ver_c = Rc::clone(&last_rendered_ver);
+    let last_stage_c = Rc::clone(&last_stage);
     let updating_nav_c = Rc::clone(&updating_nav);
     let updating_theme_c = Rc::clone(&updating_theme_ui);
     let refresh_slot_c = Rc::clone(&refresh_slot);
 
     let refresh_fn: views::RefreshFn = Rc::new(move || {
-        let snap = ctrl_c.borrow().snapshot();
+        let Ok(ctrl_guard) = ctrl_c.try_borrow() else {
+            return;
+        };
+        let snap = ctrl_guard.snapshot();
+        drop(ctrl_guard);
 
         // Apply bespoke Studio Optical Palette for the active explicit mode
         let style_mgr = adw::StyleManager::default();
         apply_studio_window_classes(&win_c, &style_mgr, &snap.theme_mode);
 
-        // Update theme dropdown & sidebar labels ONLY when locale actually changes
+        // Update theme dropdown, primary menu & sidebar labels ONLY when locale actually changes
         let locale_changed = *last_loc_c.borrow() != snap.locale;
         if locale_changed {
             *last_loc_c.borrow_mut() = snap.locale.clone();
@@ -908,6 +913,13 @@ fn build_ui(app: &adw::Application) {
             theme_dd_c.set_model(Some(&theme_model));
             *updating_theme_c.borrow_mut() = false;
 
+            menu_c.remove_all();
+            menu_c.append(Some(s(&snap, "menu-preferences")), Some("win.preferences"));
+            menu_c.append(Some(s(&snap, "menu-hud")), Some("win.tuning-hud"));
+            menu_c.append(Some(s(&snap, "locale-switch")), Some("win.toggle-locale"));
+            menu_c.append(Some(s(&snap, "menu-rescan")), Some("win.rescan"));
+            menu_btn_c.set_tooltip_text(Some(s(&snap, "shell-menu-title")));
+
             for (sec_key, sec_lbl) in &section_labels {
                 sec_lbl.set_label(s(&snap, sec_key));
             }
@@ -916,6 +928,22 @@ fn build_ui(app: &adw::Application) {
             }
             locale_btn_c.set_label(s(&snap, "locale-switch"));
             prefs_btn_c.set_tooltip_text(Some(s(&snap, "settings-title")));
+        }
+
+        // Auto-open live Tuning HUD when dispcal pauses at interactive OSD confirmation
+        let prev_stage = last_stage_c.borrow().clone();
+        if prev_stage != snap.auto_cal_stage {
+            *last_stage_c.borrow_mut() = snap.auto_cal_stage.clone();
+            if snap.auto_cal_stage == "osd_confirm"
+                && let Some(rf) = refresh_slot_c.borrow().as_ref()
+            {
+                let win_h = win_c.clone();
+                let c_h = Rc::clone(&ctrl_c);
+                let rf_h = Rc::clone(rf);
+                glib::idle_add_local_once(move || {
+                    views::show_tuning_hud_dialog(&win_h, &c_h, &rf_h);
+                });
+            }
         }
 
         let theme_idx = match snap.theme_mode.as_str() {
@@ -970,11 +998,17 @@ fn build_ui(app: &adw::Application) {
             banner_c.set_revealed(false);
         }
 
+        // Skip tearing down the widget tree if snapshot_version hasn't changed
         let page_key = format!(
             "{}:{}:{}",
             snap.route, snap.display_subtab, snap.profiles_subtab
         );
         let page_changed = *last_page_c.borrow() != page_key;
+        if !page_changed && !locale_changed && *last_ver_c.borrow() == snap.snapshot_version {
+            return;
+        }
+        *last_ver_c.borrow_mut() = snap.snapshot_version;
+
         let target_v = if page_changed {
             *last_page_c.borrow_mut() = page_key;
             0.0
@@ -1146,22 +1180,69 @@ fn build_ui(app: &adw::Application) {
         app.set_accels_for_action("win.rescan", &["<Primary>r"]);
     }
 
+    // Navigation & Stop-Job keyboard shortcuts (`Ctrl+1..6`, `Escape`)
+    for (idx, route_id) in [
+        ("1", "display"),
+        ("2", "printer"),
+        ("3", "scanner"),
+        ("4", "spot"),
+        ("5", "profiles"),
+        ("6", "instruments"),
+    ] {
+        let act_name = format!("nav-{route_id}");
+        let act = gio::SimpleAction::new(&act_name, None);
+        let c = Rc::clone(&ctrl);
+        let rf = Rc::clone(&refresh_fn);
+        let r_owned = route_id.to_owned();
+        act.connect_activate(move |_, _| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                g.dispatch(UiCommand::Navigate {
+                    route: r_owned.clone(),
+                });
+            }
+            let rf2 = Rc::clone(&rf);
+            glib::idle_add_local_once(move || rf2());
+        });
+        win.add_action(&act);
+        app.set_accels_for_action(&format!("win.{act_name}"), &[&format!("<Primary>{idx}")]);
+    }
+    {
+        let act_stop = gio::SimpleAction::new("stop-job", None);
+        let c = Rc::clone(&ctrl);
+        let rf = Rc::clone(&refresh_fn);
+        act_stop.connect_activate(move |_, _| {
+            if let Ok(mut g) = c.try_borrow_mut()
+                && g.snapshot().live_job_running
+            {
+                g.dispatch(UiCommand::CancelAutoCalibration);
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
+            }
+        });
+        win.add_action(&act_stop);
+        app.set_accels_for_action("win.stop-job", &["Escape"]);
+    }
+
     // Poll live ArgyllCMS PTY stream, background installer & optional continuous Spot polling
     {
         let c = Rc::clone(&ctrl);
         let rf = Rc::clone(&refresh_fn);
         let tick = Rc::new(RefCell::new(0_u32));
         glib::timeout_add_local(Duration::from_millis(125), move || {
-            let mut changed = c.borrow_mut().poll_live_job();
+            let Ok(mut guard) = c.try_borrow_mut() else {
+                return glib::ControlFlow::Continue;
+            };
+            let mut changed = guard.poll_live_job();
             let mut t = tick.borrow_mut();
             *t = t.wrapping_add(1);
             if (*t).is_multiple_of(8)
-                && c.borrow().state().spot.continuous_mode
-                && c.borrow().route_slug() == "spot"
+                && guard.state().spot.continuous_mode
+                && guard.route_slug() == "spot"
             {
-                c.borrow_mut().dispatch(UiCommand::SpotSimulateReading);
+                guard.dispatch(UiCommand::SpotSimulateReading);
                 changed = true;
             }
+            drop(guard);
             if changed {
                 rf();
             }
@@ -1256,21 +1337,57 @@ pub fn show_preferences_dialog(
 
     let vcgt_row = adw::SwitchRow::builder()
         .title(s(&snap, "settings-vcgt-guard"))
+        .subtitle(if snap.vcgt_guard_supported {
+            s(
+                &snap,
+                if snap.vcgt_tray_guard_active {
+                    "tray-vcgt-active"
+                } else {
+                    "tray-vcgt-paused"
+                },
+            )
+        } else {
+            s(&snap, "wayland-status-inactive")
+        })
         .active(snap.vcgt_tray_guard_active)
+        .sensitive(snap.vcgt_guard_supported)
         .build();
     {
         let c = Rc::clone(ctrl);
         let rf = Rc::clone(refresh);
         vcgt_row.connect_active_notify(move |sw| {
-            let live = c.borrow().state().vcgt_tray_guard_active;
-            if sw.is_active() != live {
-                c.borrow_mut().dispatch(UiCommand::ToggleVcgtGuard);
+            if let Ok(mut guard) = c.try_borrow_mut()
+                && sw.is_active() != guard.state().vcgt_tray_guard_active
+            {
+                guard.dispatch(UiCommand::ToggleVcgtGuard);
                 let rf2 = Rc::clone(&rf);
                 glib::idle_add_local_once(move || rf2());
             }
         });
     }
     appearance.add(&vcgt_row);
+
+    if snap.vcgt_guard_supported {
+        let autostart_row = adw::ActionRow::builder()
+            .title(esc(s(&snap, "profiles-vcgt-autostart")))
+            .subtitle("~/.config/autostart/achroma-vcgt-loader.desktop")
+            .build();
+        let auto_btn = gtk::Button::with_label(s(&snap, "dialog-install"));
+        auto_btn.set_valign(gtk::Align::Center);
+        {
+            let c = Rc::clone(ctrl);
+            let rf = Rc::clone(refresh);
+            auto_btn.connect_clicked(move |_| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    g.dispatch(UiCommand::InstallVcgtAutostart);
+                }
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
+            });
+        }
+        autostart_row.add_suffix(&auto_btn);
+        appearance.add(&autostart_row);
+    }
 
     let locale_row = adw::ActionRow::builder()
         .title(s(&snap, "locale-switch"))
@@ -1293,6 +1410,79 @@ pub fn show_preferences_dialog(
     general_page.add(&appearance);
     dialog.add(&general_page);
 
+    // Dedicated Defaults & Workflow Preferences Page
+    let targets_page = adw::PreferencesPage::builder()
+        .title(s(&snap, "settings-tab-targets"))
+        .icon_name("preferences-color-symbolic")
+        .build();
+    let targets_group = adw::PreferencesGroup::builder()
+        .title(esc(s(&snap, "display-section-wizard")))
+        .build();
+    let skip_osd_row = adw::SwitchRow::builder()
+        .title(esc(s(&snap, "display-wizard-skip-osd")))
+        .active(snap.skip_osd_tuning)
+        .build();
+    {
+        let c = Rc::clone(ctrl);
+        let rf = Rc::clone(refresh);
+        skip_osd_row.connect_active_notify(move |sw| {
+            if let Ok(mut g) = c.try_borrow_mut()
+                && sw.is_active() != g.state().skip_osd_tuning
+            {
+                g.dispatch(UiCommand::SetSkipOsdTuning {
+                    skip: sw.is_active(),
+                });
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
+            }
+        });
+    }
+    targets_group.add(&skip_osd_row);
+
+    let auto_dep_row = adw::SwitchRow::builder()
+        .title(esc(s(&snap, "display-wizard-auto-deploy")))
+        .active(snap.auto_deploy_on_pass)
+        .build();
+    {
+        let c = Rc::clone(ctrl);
+        let rf = Rc::clone(refresh);
+        auto_dep_row.connect_active_notify(move |sw| {
+            if let Ok(mut g) = c.try_borrow_mut()
+                && sw.is_active() != g.state().auto_deploy_on_pass
+            {
+                g.dispatch(UiCommand::SetAutoDeployOnPass {
+                    enabled: sw.is_active(),
+                });
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
+            }
+        });
+    }
+    targets_group.add(&auto_dep_row);
+
+    let ind_ver_row = adw::SwitchRow::builder()
+        .title(esc(s(&snap, "display-independent-verify")))
+        .active(snap.independent_verification)
+        .build();
+    {
+        let c = Rc::clone(ctrl);
+        let rf = Rc::clone(refresh);
+        ind_ver_row.connect_active_notify(move |sw| {
+            if let Ok(mut g) = c.try_borrow_mut()
+                && sw.is_active() != g.state().independent_verification
+            {
+                g.dispatch(UiCommand::SetIndependentVerification {
+                    enabled: sw.is_active(),
+                });
+                let rf2 = Rc::clone(&rf);
+                glib::idle_add_local_once(move || rf2());
+            }
+        });
+    }
+    targets_group.add(&ind_ver_row);
+    targets_page.add(&targets_group);
+    dialog.add(&targets_page);
+
     let runtime_page = adw::PreferencesPage::builder()
         .title(s(&snap, "settings-tab-runtime"))
         .icon_name("utilities-terminal-symbolic")
@@ -1308,14 +1498,44 @@ pub fn show_preferences_dialog(
         .text(&snap.config_custom_argyll_dir)
         .show_apply_button(true)
         .build();
+    let argyll_pick = gtk::Button::with_label(s(&snap, "action-browse"));
+    argyll_pick.set_valign(gtk::Align::Center);
+    {
+        let win_p = win.clone();
+        let entry_c = argyll_entry.clone();
+        let c = Rc::clone(ctrl);
+        let rf = Rc::clone(refresh);
+        let title = s(&snap, "settings-argyll-path").to_owned();
+        argyll_pick.connect_clicked(move |_| {
+            let fd = gtk::FileDialog::builder().title(&title).build();
+            let entry_c2 = entry_c.clone();
+            let c2 = Rc::clone(&c);
+            let rf2 = Rc::clone(&rf);
+            fd.select_folder(Some(&win_p), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let p_str = path.display().to_string();
+                    entry_c2.set_text(&p_str);
+                    if let Ok(mut g) = c2.try_borrow_mut() {
+                        g.dispatch(UiCommand::SetCustomArgyllDir { path: Some(p_str) });
+                    }
+                    rf2();
+                }
+            });
+        });
+    }
+    argyll_entry.add_suffix(&argyll_pick);
     {
         let c = Rc::clone(ctrl);
         let rf = Rc::clone(refresh);
         argyll_entry.connect_apply(move |entry| {
             let txt = entry.text().to_string();
-            c.borrow_mut().dispatch(UiCommand::SetCustomArgyllDir {
-                path: (!txt.trim().is_empty()).then_some(txt),
-            });
+            if let Ok(mut g) = c.try_borrow_mut() {
+                g.dispatch(UiCommand::SetCustomArgyllDir {
+                    path: (!txt.trim().is_empty()).then_some(txt),
+                });
+            }
             let rf2 = Rc::clone(&rf);
             glib::idle_add_local_once(move || rf2());
         });
@@ -1327,14 +1547,44 @@ pub fn show_preferences_dialog(
         .text(&snap.config_custom_jobs_dir)
         .show_apply_button(true)
         .build();
+    let jobs_pick = gtk::Button::with_label(s(&snap, "action-browse"));
+    jobs_pick.set_valign(gtk::Align::Center);
+    {
+        let win_p = win.clone();
+        let entry_c = jobs_entry.clone();
+        let c = Rc::clone(ctrl);
+        let rf = Rc::clone(refresh);
+        let title = s(&snap, "settings-jobs-path").to_owned();
+        jobs_pick.connect_clicked(move |_| {
+            let fd = gtk::FileDialog::builder().title(&title).build();
+            let entry_c2 = entry_c.clone();
+            let c2 = Rc::clone(&c);
+            let rf2 = Rc::clone(&rf);
+            fd.select_folder(Some(&win_p), gio::Cancellable::NONE, move |res| {
+                if let Ok(file) = res
+                    && let Some(path) = file.path()
+                {
+                    let p_str = path.display().to_string();
+                    entry_c2.set_text(&p_str);
+                    if let Ok(mut g) = c2.try_borrow_mut() {
+                        g.dispatch(UiCommand::SetCustomJobsDir { path: Some(p_str) });
+                    }
+                    rf2();
+                }
+            });
+        });
+    }
+    jobs_entry.add_suffix(&jobs_pick);
     {
         let c = Rc::clone(ctrl);
         let rf = Rc::clone(refresh);
         jobs_entry.connect_apply(move |entry| {
             let txt = entry.text().to_string();
-            c.borrow_mut().dispatch(UiCommand::SetCustomJobsDir {
-                path: (!txt.trim().is_empty()).then_some(txt),
-            });
+            if let Ok(mut g) = c.try_borrow_mut() {
+                g.dispatch(UiCommand::SetCustomJobsDir {
+                    path: (!txt.trim().is_empty()).then_some(txt),
+                });
+            }
             let rf2 = Rc::clone(&rf);
             glib::idle_add_local_once(move || rf2());
         });
@@ -1425,4 +1675,38 @@ pub fn show_preferences_dialog(
     dialog.add(&about_page);
 
     dialog.present(Some(win));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use achroma_ffi::ChartKind;
+
+    #[test]
+    fn escapes_pango_markup_and_builds_all_charts() {
+        assert_eq!(esc("R&G <B>").as_str(), "R&amp;G &lt;B&gt;");
+        let tmp = std::env::temp_dir().join(format!("achroma-gtk-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
+        let snap = ctrl.snapshot();
+        assert!(!s(&snap, "nav-display").is_empty());
+        assert!(!s(&snap, "onboarding-title").is_empty());
+        for kind in [
+            ChartKind::DisplayCie,
+            ChartKind::DisplayTrc,
+            ChartKind::DeltaEHeatmap,
+            ChartKind::HistoryTrend,
+            ChartKind::DisplayUniformity,
+            ChartKind::PrinterStrips,
+            ChartKind::ScannerOverlay,
+            ChartKind::SpotSpd,
+            ChartKind::ProfileDualCie,
+            ChartKind::ProfileTrc,
+            ChartKind::WirelessQr,
+        ] {
+            let dl = ctrl.build_chart(kind, 400.0, 220.0);
+            assert!(!dl.ops.is_empty(), "empty draw list for {kind:?}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

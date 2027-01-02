@@ -98,3 +98,50 @@ pub fn build_delta_e_heatmap_themed(
 
     dl
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use achroma_color::Lab;
+
+    #[test]
+    fn renders_delta_e_heatmap_with_pass_warn_fail_bars() {
+        let lab = Lab {
+            l: 50.0,
+            a: 0.0,
+            b: 0.0,
+        };
+        let patches = vec![
+            PatchVerification {
+                id: "A1".into(),
+                delta_e_2000: 0.4,
+                target_rgb: [240, 240, 240],
+                measured_rgb: [239, 240, 240],
+                target_lab: lab,
+                measured_lab: lab,
+            },
+            PatchVerification {
+                id: "A2".into(),
+                delta_e_2000: 1.8,
+                target_rgb: [120, 120, 120],
+                measured_rgb: [124, 118, 120],
+                target_lab: lab,
+                measured_lab: lab,
+            },
+            PatchVerification {
+                id: "A3".into(),
+                delta_e_2000: 3.6,
+                target_rgb: [20, 20, 20],
+                measured_rgb: [35, 20, 22],
+                target_lab: lab,
+                measured_lab: lab,
+            },
+        ];
+        let dark = build_delta_e_heatmap(360.0, 120.0, &patches, 3);
+        let light = build_delta_e_heatmap_themed(360.0, 120.0, &patches, 3, ChartTheme::Light);
+        assert!(dark.ops.len() >= 12);
+        assert_eq!(dark.ops.len(), light.ops.len());
+        let empty = build_delta_e_heatmap(360.0, 120.0, &[], 3);
+        assert_eq!(empty.ops.len(), 2);
+    }
+}

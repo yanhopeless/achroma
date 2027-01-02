@@ -32,10 +32,9 @@ impl DwebPatchBridge {
 
                 while !stop_bg.load(Ordering::Relaxed) {
                     seq = seq.wrapping_add(1);
-                    // Probe Argyll's standard AJAX patch endpoint first, then fallback to root HTML.
+                    // Poll Argyll's AJAX patch endpoint only — never scrape root HTML CSS colors.
                     let path = format!("/ajax/messages?seq={seq}");
-                    let rgb =
-                        poll_dweb_endpoint(addr, &path).or_else(|| poll_dweb_endpoint(addr, "/"));
+                    let rgb = poll_dweb_endpoint(addr, &path);
 
                     if let Some((r, g, b)) = rgb {
                         let changed = match last {
@@ -102,17 +101,48 @@ fn poll_dweb_endpoint(addr: SocketAddr, path: &str) -> Option<(f32, f32, f32)> {
         return None;
     }
     let raw = String::from_utf8_lossy(&bytes);
-    let body = raw
+    let (head, body) = raw
         .split_once("\r\n\r\n")
         .or_else(|| raw.split_once("\n\n"))
-        .map(|(_, b)| b)
-        .unwrap_or(&raw);
-    parse_dweb_rgb(body)
+        .unwrap_or(("", &raw));
+    // Require HTTP 200 OK and ignore full HTML documents so CSS colors never spoof patches.
+    let status_line = head.lines().next().unwrap_or("");
+    if !status_line.contains(" 200") {
+        return None;
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty()
+        || trimmed.to_ascii_lowercase().starts_with("<!doctype")
+        || trimmed.to_ascii_lowercase().starts_with("<html")
+    {
+        return None;
+    }
+    parse_dweb_rgb(trimmed)
 }
 
-/// Parses ArgyllCMS `-dweb` color payloads in `#RRGGBB`, `rgb(r, g, b)`, or JSON `{r, g, b}` form.
+/// Parses ArgyllCMS `-dweb` color payloads in JSON `{r, g, b}`, `#RRGGBB`, or `rgb(r, g, b)` form.
 pub fn parse_dweb_rgb(body: &str) -> Option<(f32, f32, f32)> {
-    // 1. Hex color `#RRGGBB` (Argyll webdisp.c AJAX format: e.g. `#ff8040` or `background:#ff8040`)
+    // 1. JSON `{"r": ..., "g": ..., "b": ...}` (supports float 10-bit/16-bit precision)
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim())
+        && let (Some(r), Some(g), Some(b)) = (
+            val.get("r").and_then(|v| v.as_f64()),
+            val.get("g").and_then(|v| v.as_f64()),
+            val.get("b").and_then(|v| v.as_f64()),
+        )
+    {
+        let scale = if r > 1.0 || g > 1.0 || b > 1.0 {
+            255.0
+        } else {
+            1.0
+        };
+        return Some((
+            (r / scale).clamp(0.0, 1.0) as f32,
+            (g / scale).clamp(0.0, 1.0) as f32,
+            (b / scale).clamp(0.0, 1.0) as f32,
+        ));
+    }
+
+    // 2. Hex color `#RRGGBB` (Argyll webdisp.c AJAX format: e.g. `#ff8040` or `background:#ff8040`)
     for (idx, _) in body.match_indices('#') {
         let rest = &body[idx + 1..];
         if rest.len() >= 6 && rest.as_bytes()[..6].iter().all(|b| b.is_ascii_hexdigit()) {
@@ -127,7 +157,7 @@ pub fn parse_dweb_rgb(body: &str) -> Option<(f32, f32, f32)> {
         }
     }
 
-    // 2. CSS `rgb(r, g, b)`
+    // 3. CSS `rgb(r, g, b)`
     let lower = body.to_ascii_lowercase();
     if let Some(idx) = lower.find("rgb(") {
         let rest = &lower[idx + 4..];
@@ -168,6 +198,10 @@ mod tests {
         assert_eq!(
             parse_dweb_rgb("rgb(0, 255, 128)"),
             Some((0.0, 1.0, 128.0 / 255.0))
+        );
+        assert_eq!(
+            parse_dweb_rgb(r#"{"r": 0.5, "g": 0.25, "b": 0.75}"#),
+            Some((0.5, 0.25, 0.75))
         );
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

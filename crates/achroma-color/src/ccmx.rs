@@ -34,6 +34,7 @@ impl CcmxMatrix {
 
     /// Formats the correction matrix as an ArgyllCMS-compatible `.ccmx` CGATS file.
     pub fn to_cgats_ccmx(&self) -> String {
+        let esc = |s: &str| s.replace(['"', '\r', '\n'], " ");
         format!(
             "CCMX\n\
              DESCRIPTOR \"Achroma Colorimeter Correction Matrix\"\n\
@@ -51,9 +52,9 @@ impl CcmxMatrix {
              {:.6} {:.6} {:.6}\n\
              {:.6} {:.6} {:.6}\n\
              END_DATA\n",
-            self.display_name,
-            self.reference_instrument,
-            self.colorimeter_instrument,
+            esc(&self.display_name),
+            esc(&self.reference_instrument),
+            esc(&self.colorimeter_instrument),
             self.m[0][0],
             self.m[0][1],
             self.m[0][2],

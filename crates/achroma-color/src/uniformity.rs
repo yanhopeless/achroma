@@ -1,7 +1,7 @@
 //! Display Luminance & White-Point Uniformity Grid (3x3 = 9-point & 5x5 = 25-point)
 //! evaluated against ISO 12646 center-relative luminance (%) and ΔE2000 tolerances.
 
-use crate::cie::{Lab, delta_e_2000};
+use crate::cie::{Lab, delta_c_2000, delta_e_2000};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -14,8 +14,11 @@ pub struct UniformityCell {
     pub lab: [f64; 3],
     /// Signed percentage deviation vs center cell luminance (`(L - L_center) / L_center * 100`).
     pub luminance_delta_pct: f64,
-    /// CIEDE2000 chromaticity/luminance deviation vs center cell.
+    /// Full CIEDE2000 deviation vs center cell.
     pub delta_e_to_center: f64,
+    /// Chromaticity-only ΔC2000 (isolates white-point tint from luminance falloff).
+    #[serde(default)]
+    pub delta_c_to_center: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +52,7 @@ impl UniformityGrid {
                     lab: [100.0, 0.0, 0.0],
                     luminance_delta_pct: 0.0,
                     delta_e_to_center: 0.0,
+                    delta_c_to_center: 0.0,
                 });
             }
         }
@@ -122,17 +126,17 @@ impl UniformityGrid {
         for cell in &mut self.cells {
             if center.measured && ref_nits > 0.0 && cell.measured {
                 cell.luminance_delta_pct = ((cell.luminance_nits - ref_nits) / ref_nits) * 100.0;
-                cell.delta_e_to_center = delta_e_2000(
-                    Lab {
-                        l: cell.lab[0],
-                        a: cell.lab[1],
-                        b: cell.lab[2],
-                    },
-                    ref_lab,
-                );
+                let cell_lab = Lab {
+                    l: cell.lab[0],
+                    a: cell.lab[1],
+                    b: cell.lab[2],
+                };
+                cell.delta_e_to_center = delta_e_2000(cell_lab, ref_lab);
+                cell.delta_c_to_center = delta_c_2000(cell_lab, ref_lab);
             } else {
                 cell.luminance_delta_pct = 0.0;
                 cell.delta_e_to_center = 0.0;
+                cell.delta_c_to_center = 0.0;
             }
         }
     }
@@ -149,6 +153,14 @@ impl UniformityGrid {
         self.cells
             .iter()
             .filter(|c| c.measured)
+            .map(|c| c.delta_c_to_center)
+            .fold(0.0_f64, f64::max)
+    }
+
+    pub fn max_full_delta_e(&self) -> f64 {
+        self.cells
+            .iter()
+            .filter(|c| c.measured)
             .map(|c| c.delta_e_to_center)
             .fold(0.0_f64, f64::max)
     }
@@ -157,14 +169,14 @@ impl UniformityGrid {
         !self.cells.is_empty() && self.cells.iter().all(|cell| cell.measured)
     }
 
-    /// ISO 12646 uniformity criterion: max luminance deviation <= 10% and max ΔE <= 3.0.
+    /// ISO 12646 uniformity criterion: max luminance deviation <= 10% and chromaticity ΔC <= 3.0.
     pub fn iso12646_passed(&self) -> bool {
         self.is_complete()
             && self.cells.iter().all(|cell| {
                 cell.luminance_nits.is_finite()
                     && cell.luminance_nits > 0.0
                     && cell.luminance_delta_pct.abs() <= 10.0
-                    && cell.delta_e_to_center <= 3.0
+                    && cell.delta_c_to_center <= 3.0
             })
     }
 }

@@ -22,9 +22,43 @@
     <string>__VERSION__</string>
     <key>CFBundleVersion</key>
     <string>__VERSION__</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © Achroma Contributors. Apache-2.0 License.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Achroma runs a local-network wireless patch server to display calibration patches on phones, tablets, and TVs.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>ICC Color Profile</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.apple.colorsync-profile</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>icc</string>
+                <string>icm</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Achroma Printer Calibration Project</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>colproj</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>

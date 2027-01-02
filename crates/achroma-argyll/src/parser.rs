@@ -9,6 +9,11 @@ pub enum InstrumentFamily {
     I1Pro,
     Spyder,
     ColorMunki,
+    ColorHug,
+    Jeti,
+    Klein,
+    Myiro,
+    Dtp94,
     Unknown,
 }
 
@@ -22,6 +27,8 @@ pub enum InstrumentPrompt {
     InteractiveMenuReady,
     /// Wait for user to place sensor on display patch and press key.
     PlaceSensorOnDisplay,
+    /// Sensor dark calibration / cap-on / ambient diffuser prompt.
+    SensorActionRequired { instruction: String },
     /// Strip read ready for a specific row label (e.g., "A", "H").
     ReadyToScanStrip { row_label: String },
 }
@@ -42,6 +49,14 @@ pub struct SpotReading {
     pub lab: [f64; 3],
     pub cct_kelvin: Option<f64>,
     pub lux: Option<f64>,
+    #[serde(default)]
+    pub cri_ra: Option<f64>,
+    #[serde(default)]
+    pub cri_r9: Option<f64>,
+    #[serde(default)]
+    pub tlci: Option<f64>,
+    #[serde(default)]
+    pub duv: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +114,8 @@ pub struct PtyStreamParser {
     last_spot: Option<SpotReading>,
     expecting_spectrum_values: bool,
     spectrum_range: (f32, f32),
+    spectrum_expected_steps: usize,
+    spectrum_accum: Vec<f32>,
     verification_patches: Vec<ProfCheckPatch>,
 }
 
@@ -107,10 +124,12 @@ impl PtyStreamParser {
         let mut events = Vec::new();
         for ch in chunk.chars() {
             if ch == '\n' || ch == '\r' {
-                let line = self.buffer.trim().to_owned();
+                let raw = self.buffer.trim().to_owned();
                 self.buffer.clear();
+                let line = strip_ansi_escapes(&raw);
+                let line = line.trim();
                 if !line.is_empty() {
-                    events.extend(self.parse_line(&line));
+                    events.extend(self.parse_line(line));
                 }
             } else {
                 self.buffer.push(ch);
@@ -119,31 +138,62 @@ impl PtyStreamParser {
         events
     }
 
+    /// Flushes any accumulated multi-line spectrum buffer on stream EOF.
+    pub fn finish(&mut self) -> Vec<ArgyllEvent> {
+        let mut out = Vec::new();
+        if let Some(ev) = self.flush_spectrum() {
+            out.push(ev);
+        }
+        out
+    }
+
+    fn flush_spectrum(&mut self) -> Option<ArgyllEvent> {
+        self.expecting_spectrum_values = false;
+        let vals = std::mem::take(&mut self.spectrum_accum);
+        self.spectrum_expected_steps = 0;
+        if vals.len() < 4 {
+            return None;
+        }
+        let (lo, hi) = self.spectrum_range;
+        let max_v = vals.iter().copied().fold(0.001_f32, f32::max);
+        let n = vals.len();
+        let pairs: Vec<(f32, f32)> = vals
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let wl = lo + (hi - lo) * (i as f32 / (n - 1).max(1) as f32);
+                (wl, (v / max_v).clamp(0.0, 1.0))
+            })
+            .collect();
+        Some(ArgyllEvent::SpectralUpdate(pairs))
+    }
+
     pub fn parse_line(&mut self, line: &str) -> Vec<ArgyllEvent> {
         let mut out = Vec::new();
         let lower = line.to_ascii_lowercase();
 
-        // Multi-line `spotread -s` spectral continuation
+        // Multi-line `spotread -s` spectral continuation (real Argyll wraps 36–107 bands across multiple lines)
         if self.expecting_spectrum_values {
-            self.expecting_spectrum_values = false;
-            let vals: Vec<f32> = line
+            let tokens: Vec<&str> = line
                 .split(|c: char| c == ',' || c.is_whitespace())
                 .filter(|s| !s.is_empty())
-                .filter_map(|s| s.parse::<f32>().ok())
                 .collect();
-            if vals.len() >= 8 {
-                let (lo, hi) = self.spectrum_range;
-                let max_v = vals.iter().copied().fold(0.001_f32, f32::max);
-                let n = vals.len();
-                let pairs: Vec<(f32, f32)> = vals
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        let wl = lo + (hi - lo) * (i as f32 / (n - 1).max(1) as f32);
-                        (wl, (v / max_v).clamp(0.0, 1.0))
-                    })
-                    .collect();
-                out.push(ArgyllEvent::SpectralUpdate(pairs));
+            let parsed: Vec<f32> = tokens
+                .iter()
+                .filter_map(|s| s.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .collect();
+            let is_numeric_line = !parsed.is_empty() && parsed.len() == tokens.len();
+            if is_numeric_line {
+                self.spectrum_accum.extend(parsed);
+                if self.spectrum_expected_steps > 0
+                    && self.spectrum_accum.len() >= self.spectrum_expected_steps
+                    && let Some(ev) = self.flush_spectrum()
+                {
+                    out.push(ev);
+                }
+            } else if let Some(ev) = self.flush_spectrum() {
+                out.push(ev);
             }
         }
 
@@ -155,27 +205,25 @@ impl PtyStreamParser {
                 .collect();
             if nums.len() >= 2 {
                 self.spectrum_range = (nums[0], nums[1]);
+                self.spectrum_expected_steps = nums
+                    .get(2)
+                    .map(|&n| n.round().clamp(0.0, 512.0) as usize)
+                    .unwrap_or(0);
+                self.spectrum_accum.clear();
                 self.expecting_spectrum_values = true;
             }
         }
 
-        if lower.contains("instrument:")
-            || lower.contains("i1 display")
-            || lower.contains("i1pro")
-            || lower.contains("spyder")
-            || lower.contains("colormunki")
+        let family = detect_family(&lower);
+        if family != InstrumentFamily::Unknown
+            && (lower.contains("instrument")
+                || lower.contains("found")
+                || lower.contains("opening"))
         {
-            let family = detect_family(&lower);
-            if family != InstrumentFamily::Unknown
-                && (lower.contains("instrument")
-                    || lower.contains("found")
-                    || lower.contains("opening"))
-            {
-                out.push(ArgyllEvent::InstrumentDetected {
-                    model: line.to_owned(),
-                    family,
-                });
-            }
+            out.push(ArgyllEvent::InstrumentDetected {
+                model: line.to_owned(),
+                family,
+            });
         }
 
         if (lower.contains("place instrument on") && lower.contains("calibration"))
@@ -194,6 +242,16 @@ impl PtyStreamParser {
             out.push(ArgyllEvent::Prompt(InstrumentPrompt::PlaceSensorOnDisplay));
         } else if lower.contains("7) continue on to calibration") {
             out.push(ArgyllEvent::Prompt(InstrumentPrompt::InteractiveMenuReady));
+        } else if lower.contains("cover sensor")
+            || lower.contains("dark calibration")
+            || lower.contains("ambient diffuser")
+            || lower.contains("hit esc or q to give up")
+        {
+            out.push(ArgyllEvent::Prompt(
+                InstrumentPrompt::SensorActionRequired {
+                    instruction: line.to_owned(),
+                },
+            ));
         }
 
         if lower.contains("eacces")
@@ -217,7 +275,7 @@ impl PtyStreamParser {
             self.last_spot = Some(spot);
             out.push(ArgyllEvent::SpotUpdate(spot));
         } else if let Some(mut last) = self.last_spot {
-            // Real `spotread` prints CCT and Ambient Lux on lines following `Result is XYZ:`.
+            // Real `spotread -T` prints CCT, Duv, Ambient Lux, CRI Ra/R9, and TLCI on following lines.
             let mut updated = false;
             if let Some(cct) = extract_number_after(line, "CCT = ")
                 .or_else(|| extract_number_after(line, "temperature = "))
@@ -228,6 +286,30 @@ impl PtyStreamParser {
             }
             if let Some(lux) = extract_number_after(line, "Ambient = ") {
                 last.lux = Some(lux);
+                updated = true;
+            }
+            if let Some(ra) = extract_number_after(line, "Color Rendering Index (Ra) = ")
+                .or_else(|| extract_number_after(line, "CRI Ra = "))
+            {
+                last.cri_ra = Some(ra);
+                updated = true;
+            }
+            if let Some(r9) = extract_number_after(line, "R9 = ")
+                .or_else(|| extract_number_after(line, "CRI R9 = "))
+            {
+                last.cri_r9 = Some(r9);
+                updated = true;
+            }
+            if let Some(tlci) = extract_number_after(line, "TLCI = ")
+                .or_else(|| extract_number_after(line, "TLCI-2012 = "))
+            {
+                last.tlci = Some(tlci);
+                updated = true;
+            }
+            if let Some(duv) = extract_number_after(line, "delta E = ")
+                .or_else(|| extract_number_after(line, "Duv = "))
+            {
+                last.duv = Some(duv);
                 updated = true;
             }
             if updated {
@@ -268,6 +350,26 @@ impl PtyStreamParser {
     }
 }
 
+fn strip_ansi_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ('@'..='~').contains(&ch) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn detect_family(lower: &str) -> InstrumentFamily {
     if lower.contains("i1display") || lower.contains("i1 display") || lower.contains("calibrite") {
         InstrumentFamily::I1Display
@@ -277,6 +379,16 @@ fn detect_family(lower: &str) -> InstrumentFamily {
         InstrumentFamily::Spyder
     } else if lower.contains("colormunki") {
         InstrumentFamily::ColorMunki
+    } else if lower.contains("colorhug") {
+        InstrumentFamily::ColorHug
+    } else if lower.contains("jeti") || lower.contains("specbos") {
+        InstrumentFamily::Jeti
+    } else if lower.contains("klein") || lower.contains("k-10") || lower.contains("k10") {
+        InstrumentFamily::Klein
+    } else if lower.contains("myiro") || lower.contains("fd-5") || lower.contains("fd-7") {
+        InstrumentFamily::Myiro
+    } else if lower.contains("dtp94") {
+        InstrumentFamily::Dtp94
     } else {
         InstrumentFamily::Unknown
     }
@@ -296,6 +408,16 @@ fn parse_patch_progress(line: &str) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+fn mccamy_cct(x: f64, y: f64) -> Option<f64> {
+    let denom = 0.1858 - y;
+    if denom.abs() <= 1e-6 || !(0.1..=0.7).contains(&x) || !(0.1..=0.7).contains(&y) {
+        return None;
+    }
+    let n = (x - 0.3320) / denom;
+    let cct = 449.0 * n.powi(3) + 3525.0 * n.powi(2) + 6823.3 * n + 5520.33;
+    cct.is_finite().then(|| cct.clamp(1500.0, 25000.0))
 }
 
 fn parse_tuning_line(line: &str) -> Option<TuningReading> {
@@ -322,36 +444,29 @@ fn parse_tuning_line(line: &str) -> Option<TuningReading> {
     if line.contains("Current Br ") && line.contains("DE") {
         let lum = extract_number_after(line, "Current Br ")?;
         let de = extract_number_after(line, "DE ")?;
-        let cct = extract_number_after(line, "CCT ").unwrap_or(6500.0);
-        let r = if line.contains("R++") {
-            -2.5
-        } else if line.contains("R+") {
-            -1.0
-        } else if line.contains("R--") {
-            2.5
-        } else if line.contains("R-") {
-            1.0
-        } else {
-            0.0
+        let cct = extract_number_after(line, "CCT ")
+            .or_else(|| {
+                let x = extract_number_after(line, "x ")?;
+                let y = extract_number_after(line, "y ")?;
+                mccamy_cct(x, y)
+            })
+            .unwrap_or(6500.0);
+        let channel_delta = |ch: &str| -> f64 {
+            if line.contains(&format!("{ch}++")) {
+                -2.5
+            } else if line.contains(&format!("{ch}+")) {
+                -1.0
+            } else if line.contains(&format!("{ch}--")) {
+                2.5
+            } else if line.contains(&format!("{ch}-")) {
+                1.0
+            } else {
+                0.0
+            }
         };
-        let g = if line.contains("G+") {
-            -1.0
-        } else if line.contains("G-") {
-            1.0
-        } else {
-            0.0
-        };
-        let b = if line.contains("B++") {
-            -2.5
-        } else if line.contains("B+") {
-            -1.0
-        } else if line.contains("B--") {
-            2.5
-        } else if line.contains("B-") {
-            1.0
-        } else {
-            0.0
-        };
+        let r = channel_delta("R");
+        let g = channel_delta("G");
+        let b = channel_delta("B");
         return Some(TuningReading {
             luminance_nits: lum,
             cct_kelvin: cct,
@@ -450,21 +565,28 @@ fn parse_spot_line(line: &str) -> Option<SpotReading> {
         lab,
         cct_kelvin: extract_number_after(line, "CCT "),
         lux: extract_number_after(line, "Lux "),
+        cri_ra: None,
+        cri_r9: None,
+        tlci: None,
+        duv: None,
     })
 }
 
 fn parse_ready_strip_row(line: &str) -> Option<String> {
     let marker = "Ready to read strip ";
     let idx = line.find(marker)?;
-    let row = line[idx + marker.len()..]
-        .split_whitespace()
-        .next()?
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    if row.is_empty() {
-        None
-    } else {
-        Some(row.to_owned())
+    for tok in line[idx + marker.len()..].split_whitespace() {
+        let cleaned = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if matches!(lower.as_str(), "pass" | "strip" | "row" | "sheet") {
+            continue;
+        }
+        return Some(cleaned.to_owned());
     }
+    None
 }
 
 #[cfg(test)]
@@ -493,5 +615,37 @@ mod tests {
                 .any(|e| matches!(e, ArgyllEvent::SpectralUpdate(s) if s.len() == 10))
         );
         assert!(evs.iter().any(|e| matches!(e, ArgyllEvent::VerificationSummary { mean_de, max_de, .. } if (*mean_de - 0.38).abs() < 1e-4 && (*max_de - 1.24).abs() < 1e-4)));
+    }
+
+    #[test]
+    fn parses_wrapped_multiline_spectrum_cri_strip_pass_and_real_cct() {
+        let mut p = PtyStreamParser::default();
+        let evs = p.push_chunk(
+            "\x1b[1mCurrent Br 119.20, x 0.3127+, y 0.3290-  DE  0.42  R=  G++  B-\x1b[0m\n\
+             Ready to read strip pass B\n\
+             Result is XYZ: 95.0 100.0 108.9, D50 Lab: 100.0 0.0 0.0\n\
+             Color Rendering Index (Ra) = 96.4\n\
+             R9 = 88.2\n\
+             Spectrum from 380.0 to 730.0 nm in 12 steps\n\
+             0.10 0.20 0.30 0.40 0.50 0.60\n\
+             0.70 0.80 0.90 1.00 0.65 0.25\n",
+        );
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            ArgyllEvent::TuningUpdate(t)
+                if (t.cct_kelvin - 6504.0).abs() < 30.0 && (t.green_offset_pct + 2.5).abs() < 1e-6
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            ArgyllEvent::Prompt(InstrumentPrompt::ReadyToScanStrip { row_label }) if row_label == "B"
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            ArgyllEvent::SpotUpdate(s) if s.cri_ra == Some(96.4) && s.cri_r9 == Some(88.2)
+        )));
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, ArgyllEvent::SpectralUpdate(s) if s.len() == 12))
+        );
     }
 }

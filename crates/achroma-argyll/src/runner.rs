@@ -91,7 +91,16 @@ impl JobRunner {
         args: &[String],
         working_dir: Option<&Path>,
     ) -> Result<LiveJobHandle, PtyError> {
-        let mut session = ArgyllPtySession::spawn(program, args, working_dir)?;
+        Self::start_pty_with_env(program, args, working_dir, &[])
+    }
+
+    pub fn start_pty_with_env(
+        program: &Path,
+        args: &[String],
+        working_dir: Option<&Path>,
+        env_vars: &[(&str, &str)],
+    ) -> Result<LiveJobHandle, PtyError> {
+        let mut session = ArgyllPtySession::spawn_with_env(program, args, working_dir, env_vars)?;
         let mut reader = session.take_reader().inspect_err(|_| {
             let _ = session.kill();
         })?;
@@ -106,6 +115,9 @@ impl JobRunner {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    // On Linux, closing the PTY slave naturally raises EIO (errno 5) on master read.
+                    #[cfg(target_os = "linux")]
+                    Err(e) if e.raw_os_error() == Some(5) => break,
                     Err(e) => {
                         let _ = tx.send(ArgyllEvent::RawLine(format!("PTY read failed: {e}")));
                         break;
@@ -133,6 +145,9 @@ impl JobRunner {
                 }
             }
             for ev in parser.push_chunk("\n") {
+                let _ = tx.send(ev);
+            }
+            for ev in parser.finish() {
                 let _ = tx.send(ev);
             }
         });

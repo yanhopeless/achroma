@@ -226,14 +226,23 @@ struct IOSDisplayView: View {
                 get: { s.oled_panel_guard },
                 set: { _ in store.send("toggle_oled_guard") }
             ))
-            Picker("Preset", selection: Binding(
+            Picker(s.t("display-target-preset"), selection: Binding(
                 get: { s.preset },
                 set: { p in store.send(["type": "apply_display_preset", "preset": p]) }
             )) {
                 Text("sRGB").tag("srgb_d65")
                 Text("P3").tag("display_p3")
                 Text("D50").tag("soft_proof_d50")
-                Text("Native").tag("native")
+                Text(s.t("curve-native")).tag("native")
+            }
+            .pickerStyle(.segmented)
+            Picker(s.t("display-target-quality"), selection: Binding(
+                get: { s.display_quality },
+                set: { q in store.send(["type": "set_display_quality", "quality": q]) }
+            )) {
+                Text(s.t("display-quality-low")).tag("low")
+                Text(s.t("display-quality-medium")).tag("medium")
+                Text(s.t("display-quality-high")).tag("high")
             }
             .pickerStyle(.segmented)
         }
@@ -245,6 +254,7 @@ struct IOSDisplayView: View {
                         s.verify_worst_patch.isEmpty ? s.t("verify-pending") : String(format: "%.2f", s.verify_mean_de)))
                 .font(.headline.monospacedDigit())
             IOSLiveChartView(store: store, kind: "display_cie", height: 210)
+            IOSLiveChartView(store: store, kind: "display_trc", height: 176)
             IOSLiveChartView(store: store, kind: "delta_e_heatmap", height: 108)
             IOSLiveChartView(store: store, kind: "history_trend", height: 130)
             HStack(spacing: 8) {
@@ -315,9 +325,11 @@ struct IOSProfilesView: View {
                             Text("Rec.709").tag("rec709")
                             Text("sRGB").tag("srgb")
                             Text("P3").tag("display_p3")
+                            Text("Adobe RGB").tag("adobe_rgb")
                             Text("Rec.2020").tag("rec2020")
+                            Text("Rec.2020 PQ").tag("rec2020_pq")
                         }
-                        .pickerStyle(.segmented)
+                        .pickerStyle(.menu)
 
                         Picker(s.t("profiles-lut-grid"), selection: Binding(
                             get: { Int(s.lut_grid_size) },
@@ -333,9 +345,9 @@ struct IOSProfilesView: View {
                             get: { s.lut_intent },
                             set: { intent in store.send(["type": "set_lut_intent", "intent": intent]) }
                         )) {
-                            Text("Perceptual").tag("perceptual")
-                            Text("Relative").tag("relative")
-                            Text("Absolute").tag("absolute")
+                            Text(s.t("intent-perceptual")).tag("perceptual")
+                            Text(s.t("intent-relative")).tag("relative")
+                            Text(s.t("intent-absolute")).tag("absolute")
                         }
                         .pickerStyle(.segmented)
 
@@ -352,7 +364,7 @@ struct IOSProfilesView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(s.t("profiles-section-inspector")).font(.headline)
-                        Text("\(s.profile_selected_label) · \(s.profile_class)/\(s.profile_color_space) · \(s.profile_size_bytes) B")
+                        Text("\(s.profile_selected_label) · ICC \(s.profile_icc_version) · \(s.profile_class)/\(s.profile_color_space) · \(s.profile_rendering_intent) · \(s.profile_size_bytes) B")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
@@ -420,6 +432,15 @@ struct IOSScannerView: View {
     @State private var importType: String = "tiff"
     @State private var showImporter: Bool = false
 
+    private func targetCode(for kind: String) -> String {
+        switch kind {
+        case "It871Transmissive": return "it8_7_1"
+        case "ColorChecker24": return "cc24"
+        case "ColorCheckerSg": return "ccsg"
+        default: return "it8_7_2"
+        }
+    }
+
     var body: some View {
         let s = store.snapshot
         ScrollView {
@@ -429,11 +450,26 @@ struct IOSScannerView: View {
                     Text("\(s.scanner_image_label) · \(s.scanner_image_width)×\(s.scanner_image_height) \(s.scanner_image_bpp)-bit · Zoom \(Int(s.scanner_zoom * 100))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                    Text(s.scanner_clipped_pixels > 0
+                        ? "\(s.t("scanner-clip-banner")) (\(s.scanner_clipped_pixels) px)"
+                        : s.t("scanner-input-ok"))
+                        .font(.caption2)
+                        .foregroundStyle(s.scanner_clipped_pixels > 0 ? .red : .secondary)
                     HStack(spacing: 8) {
                         Button(s.t("scanner-action-import-tiff")) { importType = "tiff"; showImporter = true }
                             .buttonStyle(.borderedProminent)
                         Button(s.t("scanner-action-import-ref")) { importType = "ref"; showImporter = true }
                             .buttonStyle(.bordered)
+                        Picker(s.t("scanner-target-label"), selection: Binding(
+                            get: { targetCode(for: s.scanner_target_kind) },
+                            set: { k in store.send(["type": "set_scanner_target", "kind": k]) }
+                        )) {
+                            Text("IT8.7/2").tag("it8_7_2")
+                            Text("IT8.7/1").tag("it8_7_1")
+                            Text("CC 24").tag("cc24")
+                            Text("CC SG").tag("ccsg")
+                        }
+                        .pickerStyle(.menu)
                     }
                     Picker("", selection: Binding(
                         get: { s.scanner_pan_mode },
@@ -447,6 +483,7 @@ struct IOSScannerView: View {
                         Button(s.t("scanner-zoom-in")) { store.send(["type": "scanner_zoom_by", "factor": 1.25]) }.buttonStyle(.bordered)
                         Button(s.t("scanner-zoom-out")) { store.send(["type": "scanner_zoom_by", "factor": 0.8]) }.buttonStyle(.bordered)
                         Button(s.t("scanner-margin-down")) { store.send(["type": "adjust_scanner_shrink", "delta": -0.05]) }.buttonStyle(.bordered)
+                        Button(s.t("scanner-margin-up")) { store.send(["type": "adjust_scanner_shrink", "delta": 0.05]) }.buttonStyle(.bordered)
                         Button(s.t("scanner-action-reset-view")) { store.send("scanner_reset_view") }.buttonStyle(.bordered)
                     }
                 }
@@ -587,6 +624,27 @@ struct IOSPrinterView: View {
                             .buttonStyle(.bordered)
                     }
 
+                    HStack(spacing: 10) {
+                        Picker(s.t("printer-color-space"), selection: Binding(
+                            get: { s.printer_color_space.lowercased() },
+                            set: { sp in store.send(["type": "set_printer_color_space", "space": sp]) }
+                        )) {
+                            Text("RGB").tag("rgb")
+                            Text("CMYK").tag("cmyk")
+                            Text(s.t("color-space-gray")).tag("grayscale")
+                        }
+                        .pickerStyle(.segmented)
+                        Picker(s.t("printer-paper-size"), selection: Binding(
+                            get: { s.printer_paper_size },
+                            set: { p in store.send(["type": "set_printer_paper_size", "paper": p]) }
+                        )) {
+                            Text("A4").tag("A4")
+                            Text("Letter").tag("Letter")
+                            Text("A3").tag("A3")
+                        }
+                        .pickerStyle(.menu)
+                    }
+
                     HStack(spacing: 8) {
                         Button(s.t("printer-action-save-proj")) {
                             if let data = store.generateExportData(commandType: "export_col_proj", tempName: "job.colproj") {
@@ -660,6 +718,8 @@ struct IOSInstrumentsView: View {
                                 .buttonStyle(.bordered)
                             Button(s.t("wireless-patch-gray")) { store.send(["type": "set_wireless_patch_color", "r": 0.5, "g": 0.5, "b": 0.5]) }
                                 .buttonStyle(.bordered)
+                            Button(s.t("wireless-patch-red")) { store.send(["type": "set_wireless_patch_color", "r": 1.0, "g": 0.0, "b": 0.0]) }
+                                .buttonStyle(.bordered)
                         }
                     }
                     if s.wireless_running {
@@ -674,6 +734,9 @@ struct IOSInstrumentsView: View {
         }
         .onAppear {
             if receiverUrl.isEmpty { receiverUrl = s.wireless_receiver_url }
+        }
+        .onChange(of: s.wireless_receiver_url) { _, newUrl in
+            if !newUrl.isEmpty { receiverUrl = newUrl }
         }
     }
 }

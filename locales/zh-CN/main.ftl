@@ -1,7 +1,7 @@
 # Achroma 中文界面文案（克制、精准、专业工具风格）
 
 app-name = Achroma
-app-version = Achroma v1.3.2 · Apache-2.0
+app-version = Achroma v1.4.0 · Apache-2.0
 
 # 导航分组与一级入口
 group-calibration = 校准
@@ -119,6 +119,14 @@ display-ccss-import = 光谱校正 (CCSS / CCMX)
 display-ccss-clear = 清除
 display-ccmx-wizard = 生成 CCMX 示例
 display-ccmx-example = CCMX 示例（未应用）
+display-ccmx-live = 双仪实测 CCMX (ccxxmake)
+display-oeminst = 导入 OEM 校正 (oeminst)
+display-mode-flag = 测量模式
+display-patch-count = 特性化色块数
+display-colprof-algo = 建档算法
+display-verify-standard = 验证标准
+display-independent-verify = 独立验证色卡（避免自拟合偏差）
+display-bypass-now = 校准前直通
 display-wizard-start = 开始校准
 display-wizard-osd-done = 完成 OSD 调校，继续
 display-wizard-cancel = 停止
@@ -173,6 +181,11 @@ hud-rgb-gain = RGB 增益偏差
 hud-hint-cool = 偏冷（{$current} K / 目标 {$target} K）：调低蓝色增益
 hud-hint-warm = 偏暖（{$current} K / 目标 {$target} K）：调高蓝色增益
 hud-hint-ok = 白点与亮度已达容差，可继续测量
+hud-osd-black = 1 黑电平
+hud-osd-white-point = 2 白点
+hud-osd-white-level = 3 白亮度
+hud-osd-check-all = 6 综合检查
+hud-waiting-live = 等待实机读数（未收到实时测量）
 
 # 打印机模块
 printer-title = 工程名称
@@ -313,7 +326,7 @@ settings-vcgt-guard = VCGT 守护（防休眠或全屏应用重置 LUT）
 settings-argyll-path = ArgyllCMS bin 目录
 settings-jobs-path = 校准工作目录
 settings-dweb-port = Wayland 桥接端口
-settings-about-body = Achroma v1.3.2（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
+settings-about-body = Achroma v1.4.0（Apache-2.0），基于纯 Rust 核心与各平台原生界面。桌面标准版附带独立 ArgyllCMS 3.5.0 外部工具（AGPL-3.0，授权见随附 License.txt）。
 
 # 托盘与操作按钮
 tray-vcgt-active = VCGT 守护：运行中
@@ -323,3 +336,66 @@ dialog-cancel = 取消
 dialog-install = 安装配置
 action-rescan = 重新扫描
 action-close = 关闭
+
+# v1.4.0 新增：界面控件、本地化提示与首次引导
+menu-preferences = 偏好设置
+menu-hud = 硬件预调 HUD
+menu-rescan = 重新扫描环境
+menu-quit = 退出 Achroma
+onboarding-title = 未检测到 ArgyllCMS 3.0+
+onboarding-body = 下载经 SHA-256 校验的官方 ArgyllCMS 3.5.0，或在设置中指定本地 bin 目录即可开始实机校准。
+profiles-search-placeholder = 搜索配置文件…
+profiles-builtin-p3 = 内置 Display P3
+profiles-builtin-srgb = 内置 sRGB
+profiles-vcgt-autostart = 安装开机 VCGT 加载项
+profiles-tags-label = 标签
+profiles-icc-version = 版本
+intent-perceptual = 感知
+intent-relative = 相对色度
+intent-absolute = 绝对色度
+color-space-gray = 灰度
+curve-native = 原生
+curve-pq = PQ (ST.2084 HDR)
+curve-hlg = HLG (HDR)
+badge-sample-data = 示例数据
+badge-live-data = 实机读数
+scanner-clip-banner = 检测到高光裁切（{$pct}%），建议降低扫描曝光
+display-export-verify-csv = 导出色块 CSV
+display-export-verify-json = 导出验证 JSON
+
+# 运行时提示与通知（全双语）
+prompt-white-tile = 请将分光光度计放于白色校准瓷砖上，然后按 Space。
+prompt-interactive-menu = 交互菜单就绪：请通过显示器 OSD 调校 RGB/亮度，完成后点击继续 (7)。
+prompt-place-sensor = 请将测色仪紧贴屏幕测试色块区，然后按 Space。
+prompt-ready-strip = 准备扫描第 {$row} 行条带（从左向右匀速滑动）。
+notice-job-busy = 请先等待或停止当前正在运行的 ArgyllCMS 任务。
+notice-job-stopped = 已停止当前 ArgyllCMS 任务。
+notice-job-started = 已启动 ArgyllCMS 实时任务：{$tool}
+notice-job-failed = {$tool} 执行失败，请查看 PTY 终端日志。
+notice-verify-passed = 精度验证通过（均值 ΔE {$mean}，最大 ΔE {$max}）。
+notice-verify-failed = 精度验证未通过（均值 ΔE {$mean}，最大 ΔE {$max}），未自动应用配置。
+notice-verify-missing = profcheck 未返回有效的 CIEDE2000 摘要。
+notice-profile-built = 已生成并载入 ICC 配置：{$path}
+notice-argyll-missing = 未找到 ArgyllCMS 3.0+，请下载/导入 3.5.0 或使用样本回放预览 {$tool}。
+notice-argyll-legacy = 系统 ArgyllCMS {$version} 低于 3.0.0，请在仪器页或设置中安装 3.5.0。
+notice-argyll-installed = 已安装 {$count} 个 ArgyllCMS 文件至 {$dir}
+notice-argyll-downloading = 正在后台下载并校验 ArgyllCMS {$version}…
+notice-argyll-already-running = ArgyllCMS 下载或安装任务正在进行中…
+notice-config-reset = 已将偏好设置恢复为出厂默认值。
+notice-defaults-saved = 已将当前校准目标保存为启动默认值。
+notice-argyll-dir-saved = 已保存 ArgyllCMS 目录并重新扫描。
+notice-jobs-dir-saved = 已保存校准工作目录。
+notice-snapshot-saved = 已记录第 #{$index} 条校准历史快照。
+notice-verify-first = 请先完成精度验证后再保存快照或导出报告。
+notice-scanner-need-tiff = 请先导入 16-bit 色卡 TIFF 原图后再执行 scanin。
+notice-scanner-need-ref = 请先选择色卡参考文件（.txt / .cie）后再执行 scanin。
+notice-lut-exported = 已导出 {$size}³ 3D LUT (.cube)：{$path}
+notice-lut-failed = 3D LUT 导出失败：{$err}
+notice-tiff-exported = 已导出无 ICC 16-bit 色表 TIFF：{$path}
+notice-tiff-need-argyll = 需先运行 printtarg（或安装 ArgyllCMS）以导出真实可扫描的打印色表。
+notice-colproj-saved = 已保存 .colproj 工程归档（{$count} 个文件）：{$path}
+notice-colproj-failed = .colproj 操作失败：{$err}
+notice-html-saved = 已导出离线 HTML 验证报告：{$path}
+notice-csv-saved = 已导出 CSV 数据：{$path}
+notice-json-saved = 已导出 JSON 验证报告：{$path}
+notice-ambient-applied = 已套用环境光建议亮度：{$nits} cd/m²

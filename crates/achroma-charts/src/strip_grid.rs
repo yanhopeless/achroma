@@ -83,21 +83,25 @@ pub fn build_strip_workbench_grid_themed(
     let mut dl = DrawList::new(width, height);
     dl.fill_background(pal);
 
-    let rows = rows.clamp(1, 24);
-    let cols = cols.clamp(1, 24);
-    let pad_l = 22.0_f32;
+    let rows = rows.clamp(1, 40);
+    let cols = cols.clamp(1, 40);
+    let pad_l = 24.0_f32;
     let pad = 10.0_f32;
     let gap = 2.0_f32;
-    let cell_w = ((width - pad_l - pad - gap * (cols - 1) as f32) / cols as f32).max(4.0);
-    let cell_h = ((height - pad * 2.0 - gap * (rows - 1) as f32) / rows as f32).max(4.0);
+    let cell_w = ((width - pad_l - pad - gap * (cols - 1) as f32) / cols as f32).max(3.0);
+    let cell_h = ((height - pad * 2.0 - gap * (rows - 1) as f32) / rows as f32).max(3.0);
 
     for r in 0..rows {
         let y = pad + r as f32 * (cell_h + gap);
         let is_active = r == active_row;
         let is_failed = failed_row == Some(r);
 
-        // Row letter label (A..X) on left gutter — avoid overlapping adjacent labels on dense grids
-        let letter = ((b'A' + (r % 26) as u8) as char).to_string();
+        // Bijective base-26 row label (A..Z, AA..AN)
+        let letter = if r < 26 {
+            ((b'A' + r as u8) as char).to_string()
+        } else {
+            format!("A{}", (b'A' + ((r - 26) % 26) as u8) as char)
+        };
         let near_active = r.abs_diff(active_row) == 1;
         let show_label = if cell_h >= 11.5 {
             true

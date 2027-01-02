@@ -31,9 +31,21 @@ pub fn build_history_trend_plot_themed(
 
     dl.fill_background(pal);
 
-    // Horizontal ΔE reference lines (1.0, 2.0, 3.0)
-    let y_max = 3.0_f32;
-    for level in [1.0_f32, 2.0_f32, 3.0_f32] {
+    // Dynamic Y scale so failed runs (> 3.0 ΔE) are never clipped flat against the top axis.
+    let peak_de = points
+        .iter()
+        .map(|p| p.max_de2000.max(p.mean_de2000))
+        .fold(0.0_f32, f32::max);
+    let y_max = (peak_de * 1.15).ceil().max(3.0);
+    let step = if y_max <= 4.0 {
+        1.0
+    } else if y_max <= 10.0 {
+        2.0
+    } else {
+        (y_max / 4.0).ceil()
+    };
+    let mut level = step;
+    while level <= y_max + 1e-3 {
         let gy = height - pad_b - (level / y_max) * ph;
         dl.push(DrawOp::StrokePolyline {
             points: vec![(pad_l, gy), (width - pad_r, gy)],
@@ -49,6 +61,7 @@ pub fn build_history_trend_plot_themed(
             color: pal.text_muted,
             align: TextAlign::Right,
         });
+        level += step;
     }
 
     dl.push(DrawOp::DrawText {

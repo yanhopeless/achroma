@@ -6,7 +6,8 @@
 use crate::i18n::Locale;
 use achroma_argyll::command::{
     CalQuality, ChartReadArgs, ColProfAlgorithm, ColProfArgs, DispReadArgs, DisplayCalArgs,
-    PrintTargArgs, ScanInArgs, SpotReadArgs, TargetGenArgs, ToneCurveTarget,
+    PrintTargArgs, ScanInArgs, SpotReadArgs, TargetGenArgs, ToneCurveTarget, sanitize_argyll_stem,
+    sanitize_flag_token,
 };
 use achroma_argyll::mock::{
     MOCK_COLORMUNKI_DIAL_PROMPT, MOCK_I1DISPLAY_DISPCAL, MOCK_I1PRO_CHARTREAD,
@@ -20,20 +21,22 @@ use achroma_charts::{CornerQuad, SheetLayoutSpec, compute_sheet_layout};
 use achroma_color::{
     DISPLAY_P3_PRIMARIES, Decoded16BitImage, GamutMetrics, IccSummary, Lab, Lut3dSpec, LutIntent,
     LutSourceSpace, PatchVerification, SRGB_PRIMARIES, TargetKind, TargetTemplate, UniformityGrid,
-    VerificationReport, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
+    VerificationReport, VerificationStandard, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
     decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, estimate_cri_ra_r9,
     inspect_icc_bytes, inspect_icc_file, lab_to_srgb_u8, recommended_nits_for_ambient_lux,
-    synthesize_demo_target_16bit, verify::summarize_patches,
+    synthesize_demo_target_16bit, verify::summarize_patches_for_standard,
 };
 use achroma_hal::{
     CompositorDeployPlan, PlatformCapabilities, build_deploy_plan_for_display,
-    deploy_icc_profile_for_display, detect_platform_capabilities, scan_installed_profiles,
+    bypass_display_calibration, deploy_icc_profile_for_display, detect_platform_capabilities,
+    scan_installed_profiles,
 };
 use achroma_session::{
     AchromaConfig, CalibrationHistoryEntry, CalibrationHistoryLedger, ColProjBundle,
     HtmlReportInput, PrinterColorSpace, default_app_data_dir, render_self_contained_html_report,
     row_index_to_label, utc_now_iso8601,
 };
+use fluent_bundle::FluentValue;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -198,10 +201,10 @@ impl Default for PrinterState {
             fwa_compensation: false,
             illuminant: "D50".to_owned(),
             layout,
-            completed_rows: 3,
+            completed_rows: 0,
             failed_row: None,
             audio_cue_enabled: true,
-            white_tile_calibrated: true,
+            white_tile_calibrated: false,
             last_status_note: None,
         }
     }
@@ -294,27 +297,33 @@ impl PrinterState {
     }
 
     pub fn load_from_bundle(&mut self, bundle: &ColProjBundle) {
-        self.project_name = bundle.manifest.name.clone();
+        self.project_name = sanitize_argyll_stem(&bundle.manifest.name, "printer_project");
         if let Some(cs) = bundle.manifest.color_space {
             self.color_space = cs;
         }
         if let Some(paper) = &bundle.manifest.paper_size {
-            self.paper_size = paper.clone();
+            self.paper_size = sanitize_flag_token(paper, "A4");
         }
         if let Some(sp) = &bundle.manifest.strip_progress {
-            let total_patches = sp.total_rows * sp.cols_per_row * sp.pages.max(1);
+            let pages = sp.pages.clamp(1, 64);
+            let rows = sp.total_rows.clamp(1, 200);
+            let cols = sp.cols_per_row.clamp(1, 200);
+            let total_patches = rows
+                .saturating_mul(cols)
+                .saturating_mul(pages)
+                .clamp(24, 16384);
             self.total_patches = total_patches;
             self.layout = SheetLayoutSpec {
-                pages: sp.pages.max(1),
-                rows_per_page: sp.total_rows,
-                cols_per_row: sp.cols_per_row,
+                pages,
+                rows_per_page: rows,
+                cols_per_row: cols,
                 total_patches,
             };
-            self.completed_rows = sp.completed_rows.len() as u32;
+            self.completed_rows = (sp.completed_rows.len() as u32).min(rows.saturating_mul(pages));
             self.failed_row = sp
                 .failed_row
                 .as_deref()
-                .and_then(|label| (0..sp.total_rows).find(|&idx| row_index_to_label(idx) == label));
+                .and_then(|label| (0..rows).find(|&idx| row_index_to_label(idx) == label));
         }
     }
 }
@@ -488,6 +497,10 @@ impl Default for SpotState {
                 lab: [99.80, -0.21, 0.45],
                 cct_kelvin: Some(6510.0),
                 lux: Some(185.0),
+                cri_ra: None,
+                cri_r9: None,
+                tlci: None,
+                duv: None,
             },
             reference_lab: None,
             delta_e_to_ref: None,
@@ -508,13 +521,23 @@ impl Default for SpotState {
 }
 
 impl SpotState {
-    pub fn cli_preview(&self) -> String {
+    pub fn spotread_args(
+        &self,
+        ccss_path: Option<PathBuf>,
+        mode_flag: Option<char>,
+    ) -> SpotReadArgs {
         SpotReadArgs {
             ambient: self.ambient_mode,
             spectral: true,
-            display_mode: (!self.ambient_mode).then_some('l'),
+            display_mode: (!self.ambient_mode).then(|| mode_flag.unwrap_or('l')),
+            ccss_path,
+            measure_cri_tlci: true,
+            high_res: false,
         }
-        .preview_command_line()
+    }
+
+    pub fn cli_preview(&self) -> String {
+        self.spotread_args(None, Some('l')).preview_command_line()
     }
 
     pub fn xy(&self) -> (f64, f64) {
@@ -532,7 +555,15 @@ impl SpotState {
     }
 
     pub fn cri_ra_r9(&self) -> (f64, f64) {
-        estimate_cri_ra_r9(&self.spectrum, self.current.cct_kelvin.unwrap_or(6500.0))
+        if let (Some(ra), Some(r9)) = (self.current.cri_ra, self.current.cri_r9) {
+            return (ra, r9);
+        }
+        let (est_ra, est_r9) =
+            estimate_cri_ra_r9(&self.spectrum, self.current.cct_kelvin.unwrap_or(6500.0));
+        (
+            self.current.cri_ra.unwrap_or(est_ra),
+            self.current.cri_r9.unwrap_or(est_r9),
+        )
     }
 
     pub fn measured_swatch_rgb(&self) -> [u8; 3] {
@@ -680,9 +711,18 @@ pub struct AppState {
     pub selected_display_index: usize,
     pub preset: DisplayPreset,
     pub display_args: DisplayCalArgs,
+    /// `0` means automatic by quality (Low=24, Medium=48, High=128); otherwise explicit patch count.
+    pub display_patch_count: u32,
+    pub display_colprof_algorithm: ColProfAlgorithm,
+    pub verification_standard: VerificationStandard,
+    /// When `true`, Auto Calibration generates and reads an independent validation chart before `profcheck`.
+    pub independent_verification: bool,
     pub auto_cal_stage: AutoCalStage,
     pub skip_osd_tuning: bool,
     pub auto_deploy_on_pass: bool,
+    pub tuning_is_live: bool,
+    pub spot_is_live: bool,
+    pub scanner_is_demo: bool,
     pub uniformity: UniformityGrid,
     pub uniformity_demo: bool,
     spot_reading_state: SpotReadingState,
@@ -749,7 +789,7 @@ impl AppState {
             })
             .unwrap_or(0);
 
-        let ledger_path = data_dir.join("history.json");
+        let ledger_path = data_dir.join("history.toml");
         let history_ledger = CalibrationHistoryLedger::load_or_default(&ledger_path);
 
         let mut display_args = DisplayCalArgs {
@@ -816,7 +856,14 @@ impl AppState {
             selected_display_index,
             preset: DisplayPreset::SrgbD65,
             display_args,
+            display_patch_count: 0,
+            display_colprof_algorithm: ColProfAlgorithm::CurvesMatrix,
+            verification_standard: VerificationStandard::Iso12646,
+            independent_verification: false,
             auto_cal_stage: AutoCalStage::Idle,
+            tuning_is_live: false,
+            spot_is_live: false,
+            scanner_is_demo: true,
             uniformity: UniformityGrid::default(),
             uniformity_demo: false,
             spot_reading_state: SpotReadingState::Preview,
@@ -864,7 +911,20 @@ impl AppState {
     }
 
     pub fn history_ledger_path(&self) -> PathBuf {
-        self.data_dir.join("history.json")
+        self.data_dir.join("history.toml")
+    }
+
+    pub fn resolved_display_patch_count(&self) -> (u32, u32) {
+        if self.display_patch_count >= 16 {
+            let p = self.display_patch_count.clamp(16, 1024);
+            let gray = (p / 4).clamp(8, 64);
+            return (p, gray);
+        }
+        match self.display_args.quality {
+            CalQuality::Low => (24, 8),
+            CalQuality::Medium => (48, 12),
+            CalQuality::High => (128, 24),
+        }
     }
 
     pub fn persist_config(&self) {
@@ -886,7 +946,7 @@ impl AppState {
 
     pub fn display_colprof_args(&self, stem: String) -> ColProfArgs {
         ColProfArgs {
-            algorithm: ColProfAlgorithm::CurvesMatrix,
+            algorithm: self.display_colprof_algorithm,
             quality: self.display_args.quality,
             description: format!(
                 "{} {}K",
@@ -930,6 +990,12 @@ pub enum Action {
     SetDisplayToneCurve(ToneCurveTarget),
     SetDisplayCustomGamma(f32),
     SetDisplayQuality(CalQuality),
+    SetDisplayModeFlag(Option<char>),
+    SetDisplayPatchCount(u32),
+    SetDisplayColprofAlgorithm(ColProfAlgorithm),
+    SetVerificationStandard(VerificationStandard),
+    SetIndependentVerification(bool),
+    ExecuteCalibrationBypass,
     SetDisplayCcssPath(Option<PathBuf>),
     SetCcmxSummary(Option<String>),
     SetActiveJobDir(Option<PathBuf>),
@@ -1087,13 +1153,28 @@ impl AppState {
             .unwrap_or_else(|| "DP-1".to_owned())
     }
 
-    fn dispwin_path(&self) -> PathBuf {
+    pub fn dispwin_path(&self) -> PathBuf {
         match &self.argyll_status {
             BinaryAvailability::Ready { bin_dir, .. } => {
                 achroma_argyll::resolve_tool_path(bin_dir, "dispwin")
             }
             _ => PathBuf::from("dispwin"),
         }
+    }
+
+    pub fn execute_calibration_bypass(&mut self) -> bool {
+        let outcome = bypass_display_calibration(
+            &self.primary_connector(),
+            &self.capabilities.wayland,
+            self.display_args.display_index,
+            &self.dispwin_path(),
+        );
+        self.last_notice = Some(outcome.message.clone());
+        self.push_log(format!(
+            "achroma: bypass [{}] -> {}",
+            outcome.command_executed, outcome.message
+        ));
+        outcome.ok
     }
 
     pub fn current_deploy_plan(&self) -> CompositorDeployPlan {
@@ -1321,6 +1402,28 @@ impl AppState {
             Action::SetDisplayQuality(q) => {
                 self.display_args.quality = q;
             }
+            Action::SetDisplayModeFlag(flag) => {
+                self.display_args.mode_flag = flag;
+            }
+            Action::SetDisplayPatchCount(count) => {
+                self.display_patch_count = if count == 0 { 0 } else { count.clamp(16, 1024) };
+            }
+            Action::SetDisplayColprofAlgorithm(algo) => {
+                self.display_colprof_algorithm = algo;
+            }
+            Action::SetVerificationStandard(std) => {
+                self.verification_standard = std;
+                if !self.verification.patches.is_empty() {
+                    let patches = std::mem::take(&mut self.verification.patches);
+                    self.verification = summarize_patches_for_standard(patches, std);
+                }
+            }
+            Action::SetIndependentVerification(enabled) => {
+                self.independent_verification = enabled;
+            }
+            Action::ExecuteCalibrationBypass => {
+                self.execute_calibration_bypass();
+            }
             Action::SetDisplayCcssPath(path) => {
                 self.display_args.ccss_path = path;
             }
@@ -1480,18 +1583,19 @@ impl AppState {
                 self.wireless.receiver_url.clear();
                 self.argyll_status = discover_argyll(None);
                 self.persist_config();
-                self.last_notice = Some("Reset preferences to factory defaults.".to_owned());
+                self.last_notice =
+                    Some(crate::i18n::Localizer::new(self.locale).text("notice-config-reset"));
             }
             Action::ApplyArgyllEvent(ev) => match ev {
                 ArgyllEvent::InstrumentDetected { model, family } => {
                     self.connected_instrument = Some((model, family));
                 }
                 ArgyllEvent::Prompt(prompt) => {
+                    let loc = crate::i18n::Localizer::new(self.locale);
                     let msg = match prompt {
                         InstrumentPrompt::CalibrateWhiteTile => {
                             self.printer.white_tile_calibrated = false;
-                            "Place spectrophotometer on white reference tile and press Space."
-                                .to_owned()
+                            loc.text("prompt-white-tile")
                         }
                         InstrumentPrompt::RotateDial { instruction } => instruction,
                         InstrumentPrompt::InteractiveMenuReady => {
@@ -1500,23 +1604,24 @@ impl AppState {
                             {
                                 self.auto_cal_stage = AutoCalStage::WaitingOsdConfirm;
                             }
-                            "Interactive menu ready: adjust OSD gains, then click Continue (7)."
-                                .to_owned()
+                            loc.text("prompt-interactive-menu")
                         }
-                        InstrumentPrompt::PlaceSensorOnDisplay => {
-                            "Place instrument on display patch window and press Space.".to_owned()
-                        }
-                        InstrumentPrompt::ReadyToScanStrip { row_label } => {
-                            format!("Ready to scan strip {row_label} (L -> R).")
-                        }
+                        InstrumentPrompt::PlaceSensorOnDisplay => loc.text("prompt-place-sensor"),
+                        InstrumentPrompt::SensorActionRequired { instruction } => instruction,
+                        InstrumentPrompt::ReadyToScanStrip { row_label } => loc.text_with_args(
+                            "prompt-ready-strip",
+                            &[("row", FluentValue::from(row_label))],
+                        ),
                     };
                     self.active_prompt = Some(msg.clone());
                     self.push_log(format!("achroma: [prompt] {msg}"));
                 }
                 ArgyllEvent::TuningUpdate(reading) => {
+                    self.tuning_is_live = true;
                     self.live_tuning = reading;
                 }
                 ArgyllEvent::SpotUpdate(spot) => {
+                    self.spot_is_live = true;
                     self.spot_reading_state = if !self.spot.ambient_mode && spot.lux.is_none() {
                         SpotReadingState::FreshEmissive
                     } else {
@@ -1542,7 +1647,17 @@ impl AppState {
                 }
                 ArgyllEvent::StripAccepted { row_label } => {
                     self.printer.failed_row = None;
-                    if self.printer.completed_rows < self.printer.layout.rows_per_page {
+                    let total_rows = self
+                        .printer
+                        .layout
+                        .rows_per_page
+                        .saturating_mul(self.printer.layout.pages.max(1));
+                    if let Some(row_idx) = (0..total_rows)
+                        .find(|&idx| row_index_to_label(idx).eq_ignore_ascii_case(&row_label))
+                    {
+                        self.printer.completed_rows =
+                            self.printer.completed_rows.max(row_idx.saturating_add(1));
+                    } else if self.printer.completed_rows < total_rows {
                         self.printer.completed_rows += 1;
                     }
                     self.printer.last_status_note = Some(format!("Strip {row_label} accepted"));
@@ -1556,8 +1671,8 @@ impl AppState {
                 ArgyllEvent::VerificationSummary {
                     mean_de,
                     max_de,
+                    rms_de,
                     patches,
-                    ..
                 } => {
                     let lab = |[l, a, b]: [f64; 3]| Lab { l, a, b };
                     let patches = patches
@@ -1575,11 +1690,17 @@ impl AppState {
                             }
                         })
                         .collect();
-                    let mut report = summarize_patches(patches, 1.5, 3.0);
-                    // The summary is computed before rounding the individual patch errors.
+                    let std = self.verification_standard;
+                    let (mean_lim, max_lim, gray_lim) = std.tolerances();
+                    let mut report = summarize_patches_for_standard(patches, std);
+                    // Preserve exact Argyll profcheck summary stats before patch-level rounding.
                     report.mean_de = mean_de;
                     report.max_de = max_de;
-                    report.passed = !report.patches.is_empty() && mean_de <= 1.5 && max_de <= 3.0;
+                    report.rms_de = rms_de;
+                    report.passed = !report.patches.is_empty()
+                        && mean_de <= mean_lim
+                        && max_de <= max_lim
+                        && report.gray_max_dc <= gray_lim;
                     if let Some(gamut) = self.profile_inspector.selected.gamut {
                         self.gamut_metrics = gamut;
                     }
@@ -1608,9 +1729,7 @@ impl AppState {
                     InstrumentFamily::I1Display => MOCK_I1DISPLAY_DISPCAL,
                     InstrumentFamily::I1Pro => MOCK_I1PRO_CHARTREAD,
                     InstrumentFamily::Spyder => MOCK_SPYDER_PERMISSION_ERROR,
-                    InstrumentFamily::ColorMunki | InstrumentFamily::Unknown => {
-                        MOCK_COLORMUNKI_DIAL_PROMPT
-                    }
+                    _ => MOCK_COLORMUNKI_DIAL_PROMPT,
                 };
                 for ev in replay_transcript(transcript) {
                     self.reduce(Action::ApplyArgyllEvent(ev));
@@ -1649,9 +1768,9 @@ impl AppState {
                 );
             }
             Action::RecordCalibrationSnapshot => {
+                let loc = crate::i18n::Localizer::new(self.locale);
                 if self.verification.patches.is_empty() {
-                    self.last_notice =
-                        Some("Run profile verification before saving a snapshot.".into());
+                    self.last_notice = Some(loc.text("notice-verify-first"));
                     return;
                 }
                 let idx = self.history_ledger.entries.len() + 1;
@@ -1674,7 +1793,10 @@ impl AppState {
                 self.history_ledger.push_entry(entry);
                 let ledger_path = self.history_ledger_path();
                 self.last_notice = Some(match self.history_ledger.save(&ledger_path) {
-                    Ok(()) => format!("Saved history snapshot #{idx}"),
+                    Ok(()) => loc.text_with_args(
+                        "notice-snapshot-saved",
+                        &[("index", FluentValue::from(idx))],
+                    ),
                     Err(err) => {
                         self.history_ledger.entries.pop();
                         self.push_log(format!("achroma: history save failed: {err}"));
@@ -1685,9 +1807,9 @@ impl AppState {
             Action::SetNotice(msg) => self.last_notice = msg,
             // Printer
             Action::SetPrinterProjectName(name) => {
-                let trimmed = name.trim();
-                if !trimmed.is_empty() {
-                    self.printer.project_name = trimmed.to_owned();
+                let safe = sanitize_argyll_stem(name.trim(), "");
+                if !safe.is_empty() {
+                    self.printer.project_name = safe;
                 }
             }
             Action::SetPrinterPatchCount(n) => {
@@ -1818,6 +1940,7 @@ impl AppState {
             Action::ScannerLoadTiffBytes { path, label, bytes } => {
                 match decode_16bit_tiff_bytes(&label, &bytes) {
                     Ok(decoded) => {
+                        self.scanner_is_demo = false;
                         self.scanner.load_decoded_image(decoded, path);
                         self.last_notice = Some(format!("Loaded TIFF: {label}"));
                     }
@@ -1855,15 +1978,21 @@ impl AppState {
                     lab: [82.4 + jitter * 2.0, -3.2 + jitter * 4.5, 6.8 - jitter * 3.0],
                     cct_kelvin: Some(6485.0 + jitter * 45.0),
                     lux: Some((190.0 + jitter * 55.0).max(20.0)),
+                    cri_ra: None,
+                    cri_r9: None,
+                    tlci: None,
+                    duv: None,
                 };
                 self.reduce(Action::ApplyArgyllEvent(ArgyllEvent::SpotUpdate(next)));
+                self.spot_is_live = false;
                 self.spot_reading_state = SpotReadingState::Preview;
             }
             Action::ApplyRecommendedLuminance => {
                 let rec = self.spot.recommended_display_nits();
                 self.display_args.white_level_nits = Some(rec);
-                self.last_notice = Some(format!(
-                    "Applied ambient-recommended target luminance: {rec:.0} cd/m²"
+                self.last_notice = Some(crate::i18n::Localizer::new(self.locale).text_with_args(
+                    "notice-ambient-applied",
+                    &[("nits", FluentValue::from(format!("{rec:.0}")))],
                 ));
             }
             // ICC Inspector
@@ -1995,6 +2124,8 @@ pub fn parse_tone_curve(s: &str) -> ToneCurveTarget {
         "srgb" => ToneCurveTarget::Srgb,
         "lstar" | "l*" => ToneCurveTarget::LStar,
         "bt1886" | "2.4" => ToneCurveTarget::Bt1886,
+        "pq" | "st2084" | "pq_st2084" => ToneCurveTarget::PqSt2084,
+        "hlg" => ToneCurveTarget::Hlg,
         "native" => ToneCurveTarget::Native,
         _ => ToneCurveTarget::Gamma22,
     }
@@ -2006,6 +2137,8 @@ pub fn tone_curve_to_str(tc: ToneCurveTarget) -> String {
         ToneCurveTarget::Srgb => "srgb".to_owned(),
         ToneCurveTarget::LStar => "lstar".to_owned(),
         ToneCurveTarget::Bt1886 => "bt1886".to_owned(),
+        ToneCurveTarget::PqSt2084 => "pq".to_owned(),
+        ToneCurveTarget::Hlg => "hlg".to_owned(),
         ToneCurveTarget::CustomGamma(g) => format!("gamma:{g:.2}"),
         ToneCurveTarget::Native => "native".to_owned(),
     }
@@ -2070,6 +2203,10 @@ fn fallback_summary(desc: &str, primaries: [achroma_color::Xy; 3]) -> IccSummary
         description: desc.to_owned(),
         profile_class: "Display".to_owned(),
         color_space: "Rgb".to_owned(),
+        icc_version: "4.3.0".to_owned(),
+        rendering_intent: "Relative Colorimetric".to_owned(),
+        luminance_nits: None,
+        has_chad: false,
         file_size_bytes: 0,
         has_vcgt: false,
         has_mhc2: false,
@@ -2082,6 +2219,7 @@ fn fallback_summary(desc: &str, primaries: [achroma_color::Xy; 3]) -> IccSummary
         cct_kelvin: Some(6504.0),
         gamut: Some(compute_gamut_metrics(&primaries)),
         trc_curves: None,
+        vcgt_curves: None,
         tag_signatures: Vec::new(),
         vcgt: None,
     }
@@ -2122,6 +2260,10 @@ mod tests {
                 lab: [90.0, 0.0, 0.0],
                 cct_kelvin: Some(6500.0),
                 lux: None,
+                cri_ra: None,
+                cri_r9: None,
+                tlci: None,
+                duv: None,
             }))
         };
         state.reduce(reading(100.0));
@@ -2173,6 +2315,50 @@ mod tests {
 
         state.reduce(Action::SetUniformityGridSize(5));
         assert_eq!(state.uniformity.cells.len(), 25);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pro_v140_controls_and_honest_printer_defaults() {
+        let tmp = std::env::temp_dir().join(format!("achroma-state-v140-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut state = AppState::new_with_data_dir(Some(tmp.clone()));
+
+        // Honest initial printer state
+        assert_eq!(state.printer.completed_rows, 0);
+        assert!(!state.printer.white_tile_calibrated);
+        assert!(!state.tuning_is_live);
+        assert!(!state.spot_is_live);
+        assert!(state.scanner_is_demo);
+
+        // Display pro controls
+        state.reduce(Action::SetDisplayModeFlag(Some('c')));
+        state.reduce(Action::SetDisplayPatchCount(256));
+        state.reduce(Action::SetDisplayColprofAlgorithm(
+            achroma_argyll::ColProfAlgorithm::XyzLut,
+        ));
+        state.reduce(Action::SetVerificationStandard(
+            achroma_color::VerificationStandard::Rec709Bt1886,
+        ));
+        state.reduce(Action::SetIndependentVerification(true));
+
+        let dispcal = state.display_args.preview_command_line();
+        assert!(dispcal.contains("-yc"));
+        assert_eq!(state.display_patch_count, 256);
+        assert!(state.independent_verification);
+        let colprof_argv = state.display_colprof_args("display_d65".into()).to_argv();
+        assert!(colprof_argv.contains(&"-ax".to_owned()));
+
+        // Printer ink limit clamping
+        state.reduce(Action::SetPrinterInkLimit(999));
+        assert_eq!(state.printer.cmyk_ink_limit, 400);
+        state.reduce(Action::SetPrinterInkLimit(50));
+        assert_eq!(state.printer.cmyk_ink_limit, 160);
+
+        // Spot reference ΔE
+        state.reduce(Action::SpotSetReference);
+        assert!(state.spot.delta_e_to_ref.is_some());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -1,6 +1,9 @@
 package dev.achroma.app.core
 
 import org.json.JSONObject
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 object AchromaBridge {
     init {
@@ -19,36 +22,50 @@ object AchromaBridge {
 }
 
 class AchromaSession(dataDir: String? = null) {
+    private val lock = ReentrantReadWriteLock()
     private var handle: Long = if (!dataDir.isNullOrEmpty()) {
         AchromaBridge.nativeCreateWithDataDir(dataDir)
     } else {
         AchromaBridge.nativeCreate()
     }
 
-    fun snapshot(): JSONObject =
+    fun snapshot(): JSONObject = lock.read {
+        if (handle == 0L) return JSONObject()
         runCatching { JSONObject(AchromaBridge.nativeSnapshotJson(handle)) }.getOrDefault(JSONObject())
+    }
 
-    fun pollJob(): JSONObject =
+    fun pollJob(): JSONObject = lock.read {
+        if (handle == 0L) return JSONObject()
         runCatching { JSONObject(AchromaBridge.nativePollJobJson(handle)) }.getOrDefault(JSONObject())
+    }
 
-    fun dispatch(cmd: JSONObject): JSONObject =
+    fun dispatch(cmd: JSONObject): JSONObject = lock.read {
+        if (handle == 0L) return JSONObject()
         runCatching { JSONObject(AchromaBridge.nativeDispatchJson(handle, cmd.toString())) }.getOrDefault(JSONObject())
+    }
 
     fun dispatch(type: String): JSONObject = dispatch(JSONObject().put("type", type))
 
-    fun chartJson(kind: String, width: Float, height: Float): String =
+    fun chartJson(kind: String, width: Float, height: Float): String = lock.read {
+        if (handle == 0L) return "{}"
         AchromaBridge.nativeChartJson(handle, kind, width, height)
+    }
 
-    fun scannerRgba(width: Int, height: Int): ByteArray =
+    fun scannerRgba(width: Int, height: Int): ByteArray = lock.read {
+        if (handle == 0L) return ByteArray(0)
         AchromaBridge.nativeScannerRgba(handle, width, height)
+    }
 
-    fun scannerLoupeRgba(size: Int): ByteArray =
+    fun scannerLoupeRgba(size: Int): ByteArray = lock.read {
+        if (handle == 0L) return ByteArray(0)
         AchromaBridge.nativeScannerLoupeRgba(handle, size)
+    }
 
-    fun close() {
+    fun close() = lock.write {
         if (handle != 0L) {
-            AchromaBridge.nativeDestroy(handle)
+            val h = handle
             handle = 0L
+            AchromaBridge.nativeDestroy(h)
         }
     }
 }

@@ -43,11 +43,11 @@
 ## 功能概览
 
 - **外观与图表**：提供跟随系统、浅色、深色与 ISO 12646 零色偏中性暗灰四种外观；16-bit 色卡舞台与点测比色视窗保持独立中性围框，切换页签不改变整窗配色。内置浅/深色自适应 CIE 1931 xy / 1976 u'v'、1D TRC / VCGT、72 段彩虹光谱与 ΔE2000 热力图。
-- **显示器校准**：支持五步自动校准（`dispcal` → `dispread` → `colprof` → `profcheck` → 应用配置）、自定义色温（`3000–10000 K`）与 CIE `(x, y)`、亮度（`40–1000 cd/m²`）、Gamma / L* / BT.1886、OLED 10% 防 ABL、CCSS / 3×3 CCMX 校正、9 点 / 25 点均匀度测试（ISO 12646）及离线 HTML / CSV 报告。
-- **ICC 与 3D LUT**：解析 ICC v2/v4（含 `vcgt`、`MHC2`），支持双 ICC 色域叠加对比，并导出 `17³ / 33³ / 65³` `.cube` 3D LUT（适用于 DaVinci Resolve、OBS、mpv、madVR）。
-- **打印机（`.colproj`）**：支持 RGB / CMYK / 灰度、纸张拼版、FWA 荧光增白剂补偿、导出无 ICC 16-bit 色表 TIFF、条带图点击任意行重扫以及断点续扫工程归档。
-- **扫描仪与翻拍**：16-bit 线性 TIFF 审计、角点定位与画布平移切换、2.5× 放大镜、方差与灰尘异常色块标记、`scanin` → `colprof` 建档。
-- **点测与光谱**：解析 `spotread -s` 的 XYZ / Lab / xy / u'v' / CCT / Lux / SPD，并排呈现冷暖对比色块，估算 CRI `Ra / R9`，依据环境照度换算建议屏幕亮度并一键套用。
+- **显示器校准**：支持五步自动校准（`dispcal` → `dispread` → `colprof` → `profcheck` → 应用配置）、自定义色温（`3000–10000 K`）与 CIE `(x, y)`、亮度（`40–1000 cd/m²`）、Gamma / L* / BT.1886 / PQ / HLG、测量模式（`-y`）、色块数（`32–512`）、建档算法（`-as`/`-ag`/`-ax`/`-al`）、OLED 10% 防 ABL、CCSS / 实时 `ccxxmake` CCMX / `oeminst` 校正、可选独立验证色表、校准旁路、后台 VCGT 守护、9 点 / 25 点 ISO 12646 色度与亮度均匀度测试及离线 HTML / CSV / JSON 报告。
+- **ICC 与 3D LUT**：解析 ICC v2/v4（含 `chad` 逆变换、`lumi`、LUT 采样、`vcgt`、`MHC2` 与标签表），支持双 ICC 色域叠加对比，并导出 `17³ / 33³ / 65³` `.cube` 3D LUT（Rec.709 BT.1886、sRGB、Display P3、Adobe RGB、Rec.2020、Rec.2020 PQ，含 VCGT 烘焙，适用于 DaVinci Resolve、OBS、mpv、madVR）。
+- **打印机（`.colproj`）**：支持 RGB / CMYK / 灰度、CMYK 总墨量与光源设置、纸张拼版、FWA 荧光增白剂补偿、真实 `printtarg` 无 ICC 16-bit 色表 TIFF 导出、条带图点击任意行重扫以及断点续扫工程归档。
+- **扫描仪与翻拍**：16-bit 线性 TIFF 审计与高光裁切告警、角点定位与画布平移切换、射影单应性透视校正后供 `scanin` 提取、2.5× 放大镜、方差与灰尘异常色块标记、`scanin` → `colprof` 建档。
+- **点测与光谱**：解析多行 `spotread -s` / `-T` 的 XYZ / Lab / xy / u'v' / CCT / Duv / Lux / SPD，并排呈现冷暖对比色块，按 CIE 13.3-1995 标准计算 CRI `Ra / R9`，依据环境照度换算建议屏幕亮度并一键套用。
 
 ## 源码结构
 
@@ -101,9 +101,23 @@ xcodebuild -project apps/ios-swiftui/AchromaIOS.xcodeproj -scheme AchromaIOS \
 cargo build -p achroma-ffi --target x86_64-pc-windows-msvc --release
 dotnet publish apps/windows-winui3/AchromaWinUI.csproj -c Release -f net8.0-windows10.0.19041.0 -r win-x64 -p:Platform=x64 --self-contained true -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -o dist\winui3
 
-# 6. Android (arm64-v8a)
+# 6. Android (arm64-v8a，需 Android NDK r27+ 与 JDK 17)
+NDK_DIR="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n 1)}"
+TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$TOOLCHAIN/aarch64-linux-android26-clang"
+export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android26-clang"
+export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+cargo build -p achroma-ffi --target aarch64-linux-android --release
+mkdir -p apps/android-compose/app/src/main/jniLibs/arm64-v8a
+cp target/aarch64-linux-android/release/libachroma_ffi.so apps/android-compose/app/src/main/jniLibs/arm64-v8a/
 gradle -p apps/android-compose assembleRelease
 ```
+
+## 安全与更新日志
+
+- 应用内与 CI 下载的官方 ArgyllCMS 3.5.0 压缩包均强制校验固定 SHA-256 摘要，并防御路径穿越与 ZIP 炸弹。
+- 局域网无线色块服务对非本机客户端启用随机会话配对令牌（自动内嵌于二维码 URL）。
+- 详见 [SECURITY.md](SECURITY.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 开源协议
 

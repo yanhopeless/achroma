@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.achroma.app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Achroma</name>
+  <summary>Cross-platform color calibration GUI for ArgyllCMS 3.5+</summary>
+  <summary xml:lang="zh-CN">面向 ArgyllCMS 3.5+ 的跨平台色彩校准工具</summary>
+  <description>
+    <p>
+      Achroma is an open-source, pure-Rust color science and hardware calibration suite built around ArgyllCMS 3.5+.
+      It supports display calibration and ISO 12646 uniformity verification, printer profiling with resumable .colproj
+      bundles, 16-bit scanner target profiling, live spectral spot metering (CIE 13.3 CRI Ra/R9), ICC v2/v4 profile
+      inspection, and 3D LUT (.cube) export.
+    </p>
+    <p>
+      On Linux, Achroma provides native GTK 4 / Libadwaita ergonomics alongside native Wayland wp_color_manager_v1
+      10-bit SHM test patches and compositor ICC deployment for KDE KWin, GNOME Mutter, Hyprland, and X11.
+    </p>
+  </description>
+  <launchable type="desktop-id">dev.achroma.app.desktop</launchable>
+  <url type="homepage">https://github.com/yanhopeless/achroma</url>
+  <url type="bugtracker">https://github.com/yanhopeless/achroma/issues</url>
+  <developer id="dev.achroma">
+    <name>Achroma Contributors</name>
+  </developer>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.4.0" date="2027-01-02">
+      <description>
+        <p>Authentic CIE 13.3 CRI Ra/R9, ICC v4 chad/lumi/LUT parsing, BT.1886 and Rec.2020 PQ 3D LUTs, live VCGT guard, calibration bypass, independent validation charts, SHA-256 verified ArgyllCMS 3.5.0 downloads, and full five-platform UI parity.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -41,9 +41,21 @@ pub fn build_spd_plot_themed(
         });
     }
 
+    let max_sample_nm = samples
+        .iter()
+        .map(|s| s.wavelength_nm)
+        .fold(730.0_f32, f32::max);
+    let wl_min = 380.0_f32;
+    let wl_max = if max_sample_nm > 735.0 {
+        780.0_f32
+    } else {
+        730.0_f32
+    };
+    let wl_span = (wl_max - wl_min).max(1.0);
+
     // Wavelength vertical grid & ticks (400, 500, 600, 700 nm)
     for nm in [400.0_f32, 500.0, 600.0, 700.0] {
-        let t = (nm - 380.0) / (730.0 - 380.0);
+        let t = (nm - wl_min) / wl_span;
         let gx = pad_l + t * pw;
         dl.push(DrawOp::StrokePolyline {
             points: vec![(gx, pad_t), (gx, height - pad_b)],
@@ -79,7 +91,7 @@ pub fn build_spd_plot_themed(
     let col_w = pw / cols as f32;
     for i in 0..cols {
         let t = (i as f32 + 0.5) / cols as f32;
-        let nm = 380.0 + t * (730.0 - 380.0);
+        let nm = wl_min + t * wl_span;
         let p = sample_spd_linear(samples, nm) / max_power;
         let bar_h = (p.clamp(0.0, 1.0) * ph).max(1.0);
         let c = wavelength_to_rgba(
@@ -110,7 +122,7 @@ pub fn build_spd_plot_themed(
     let pts: Vec<(f32, f32)> = samples
         .iter()
         .map(|s| {
-            let t = ((s.wavelength_nm - 380.0) / (730.0 - 380.0)).clamp(0.0, 1.0);
+            let t = ((s.wavelength_nm - wl_min) / wl_span).clamp(0.0, 1.0);
             let x = pad_l + t * pw;
             let y = base_y - (s.relative_power / max_power).clamp(0.0, 1.0) * ph;
             (x, y)
@@ -128,7 +140,7 @@ pub fn build_spd_plot_themed(
     dl.push(DrawOp::DrawText {
         x: width - pad_r,
         y: 14.0,
-        text: format!("Peak {:.0} nm · 380–730 nm", peak_nm),
+        text: format!("Peak {:.0} nm · {:.0}–{:.0} nm", peak_nm, wl_min, wl_max),
         size: 10.0,
         color: pal.text_muted,
         align: TextAlign::Right,
@@ -176,4 +188,36 @@ fn wavelength_to_rgba(wl: f32, alpha: u8) -> Rgba8 {
     };
     let to_u8 = |v: f32| ((v * factor).clamp(0.0, 1.0).powf(0.8) * 255.0).round() as u8;
     Rgba8::new(to_u8(r), to_u8(g), to_u8(b), alpha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_72_band_spd_and_adapts_780nm_range() {
+        let samples_730: Vec<SpdSample> = (380..=730)
+            .step_by(10)
+            .map(|nm| SpdSample {
+                wavelength_nm: nm as f32,
+                relative_power: if nm == 550 { 1.0 } else { 0.4 },
+            })
+            .collect();
+        let dl730 = build_spd_plot(480.0, 200.0, &samples_730);
+        assert!(dl730.ops.iter().any(|op| matches!(
+            op,
+            DrawOp::DrawText { text, .. } if text.contains("550 nm") && text.contains("380–730 nm")
+        )));
+
+        let mut samples_780 = samples_730;
+        samples_780.push(SpdSample {
+            wavelength_nm: 780.0,
+            relative_power: 0.1,
+        });
+        let dl780 = build_spd_plot_themed(480.0, 200.0, &samples_780, ChartTheme::Light);
+        assert!(dl780.ops.iter().any(|op| matches!(
+            op,
+            DrawOp::DrawText { text, .. } if text.contains("380–780 nm")
+        )));
+    }
 }

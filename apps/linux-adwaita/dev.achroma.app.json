@@ -30,6 +30,7 @@
         "cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release",
         "install -Dm755 apps/linux-adwaita/target/release/achroma /app/bin/achroma",
         "install -Dm644 assets/packaging/dev.achroma.app.desktop /app/share/applications/dev.achroma.app.desktop",
+        "install -Dm644 assets/packaging/dev.achroma.app.metainfo.xml /app/share/metainfo/dev.achroma.app.metainfo.xml",
         "install -Dm644 assets/icons/achroma.svg /app/share/icons/hicolor/scalable/apps/dev.achroma.app.svg"
       ],
       "sources": [

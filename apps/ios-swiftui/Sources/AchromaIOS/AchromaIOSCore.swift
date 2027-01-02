@@ -155,6 +155,7 @@ struct UiSnapshotDTO: Decodable {
     let scanner_image_width: UInt32
     let scanner_image_height: UInt32
     let scanner_image_bpp: UInt8
+    let scanner_clipped_pixels: UInt64
     let scanner_corners_norm: [[Float]]
     let scanner_active_corner: Int?
     let scanner_flagged_patches: [String]
@@ -176,9 +177,12 @@ struct UiSnapshotDTO: Decodable {
     let profile_compare_label: String?
     let profile_class: String
     let profile_color_space: String
+    let profile_icc_version: String
+    let profile_rendering_intent: String
     let profile_size_bytes: Int
     let profile_has_vcgt: Bool
     let profile_has_mhc2: Bool
+    let profile_tags: [String]
     let history_entries: [HistoryEntryDTO]
     let wireless_running: Bool
     let wireless_lan_url: String
@@ -258,6 +262,7 @@ struct UiSnapshotDTO: Decodable {
         scanner_image_width: 0,
         scanner_image_height: 0,
         scanner_image_bpp: 16,
+        scanner_clipped_pixels: 0,
         scanner_corners_norm: [[0.06, 0.07], [0.94, 0.07], [0.94, 0.93], [0.06, 0.93]],
         scanner_active_corner: nil,
         scanner_flagged_patches: [],
@@ -279,9 +284,12 @@ struct UiSnapshotDTO: Decodable {
         profile_compare_label: nil,
         profile_class: "Display",
         profile_color_space: "RGB",
+        profile_icc_version: "4.3",
+        profile_rendering_intent: "Perceptual",
         profile_size_bytes: 0,
         profile_has_vcgt: false,
         profile_has_mhc2: false,
+        profile_tags: [],
         history_entries: [],
         wireless_running: false,
         wireless_lan_url: "",
@@ -321,6 +329,8 @@ final class AchromaIOSStore: ObservableObject {
     nonisolated(unsafe) private var handle: OpaquePointer?
     @Published var snapshot: UiSnapshotDTO
     nonisolated(unsafe) private var timer: Timer?
+    private let pollQueue = DispatchQueue(label: "dev.achroma.ios.wireless", qos: .userInitiated)
+    private var wirelessPollInFlight: Bool = false
     private var spotTickCount: Int = 0
 
     private var cachedScannerKey: String = ""
@@ -350,7 +360,7 @@ final class AchromaIOSStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if self.snapshot.wireless_receiver_active {
-                    self.send("poll_wireless_receiver")
+                    self.pollWirelessInBackground()
                 } else if self.snapshot.spot_continuous_mode && self.snapshot.route == "spot" {
                     self.spotTickCount += 1
                     if self.spotTickCount >= 6 {
@@ -364,8 +374,28 @@ final class AchromaIOSStore: ObservableObject {
 
     deinit {
         timer?.invalidate()
+        pollQueue.sync {}
         if let h = handle {
             achroma_destroy(h)
+        }
+    }
+
+    private func pollWirelessInBackground() {
+        guard !wirelessPollInFlight, let h = handle else { return }
+        wirelessPollInFlight = true
+        let expectedVer = snapshot.snapshot_version
+        pollQueue.async { [weak self] in
+            let cmd = "{\"type\":\"poll_wireless_receiver\"}"
+            let raw = cmd.withCString { achroma_dispatch_json(h, $0) }
+            let decoded = AchromaIOSStore.decodeSnapshot(from: raw)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.wirelessPollInFlight = false
+                if let next = decoded, next.snapshot_version != expectedVer {
+                    self.snapshot = next
+                    UIApplication.shared.isIdleTimerDisabled = next.wireless_receiver_active
+                }
+            }
         }
     }
 
@@ -468,7 +498,7 @@ final class AchromaIOSStore: ObservableObject {
         return UIImage(cgImage: cg)
     }
 
-    private static func decodeSnapshot(from raw: UnsafeMutablePointer<CChar>?) -> UiSnapshotDTO? {
+    nonisolated private static func decodeSnapshot(from raw: UnsafeMutablePointer<CChar>?) -> UiSnapshotDTO? {
         guard let raw else { return nil }
         defer { achroma_free_string(raw) }
         let str = String(cString: raw)

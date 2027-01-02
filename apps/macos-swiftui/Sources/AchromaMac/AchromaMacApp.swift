@@ -12,8 +12,8 @@ struct AchromaMacApp: App {
         .commands {
             CommandGroup(after: .sidebar) {
                 Button(store.snapshot.t("display-action-hud")) { store.showTuningHud.toggle() }
-                    .keyboardShortcut("h", modifiers: [.command])
-                Button("Inspector") { store.showInspector.toggle() }
+                    .keyboardShortcut("h", modifiers: [.shift, .command])
+                Button(store.snapshot.t("shell-inspector-toggle")) { store.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.option, .command])
                 Button(store.snapshot.t("theme-neutral-gray")) {
                     let next = store.snapshot.theme_mode == "neutral_gray" ? "system" : "neutral_gray"
@@ -41,7 +41,7 @@ struct AchromaMacApp: App {
             }
             Button(store.snapshot.t("action-rescan")) { store.send("rescan_environment") }
             Divider()
-            Button("Quit Achroma") { NSApplication.shared.terminate(nil) }
+            Button(store.snapshot.t("menu-quit")) { NSApplication.shared.terminate(nil) }
         }
     }
 }
@@ -169,7 +169,7 @@ struct MainSplitShell: View {
                 Button {
                     store.showInspector.toggle()
                 } label: {
-                    Label("Inspector", systemImage: "sidebar.right")
+                    Label(s.t("shell-inspector-toggle"), systemImage: "sidebar.right")
                 }
             }
         }
@@ -179,11 +179,33 @@ struct MainSplitShell: View {
 struct TuningHudSheet: View {
     @ObservedObject var store: AchromaStore
 
+    private func guidanceText(_ s: UiSnapshotDTO) -> String {
+        if !s.tuning_is_live {
+            return s.t("hud-waiting-live")
+        }
+        if s.tuning_delta_e <= 1.0 {
+            return s.t("hud-hint-ok")
+        }
+        let targetK = Double(s.display_white_point_k ?? 6500)
+        if s.tuning_cct_k > targetK + 80.0 {
+            return s.t("hud-hint-cool")
+        }
+        if s.tuning_cct_k < targetK - 80.0 {
+            return s.t("hud-hint-warm")
+        }
+        return s.t("hud-hint-ok")
+    }
+
     var body: some View {
         let s = store.snapshot
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text(s.t("hud-title")).font(.headline)
+                Text(s.tuning_is_live ? s.t("badge-live-data") : s.t("badge-sample-data"))
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((s.tuning_is_live ? Color.green : Color.secondary).opacity(0.22), in: Capsule())
                 Spacer()
                 Button(s.t("action-close")) { store.showTuningHud = false }
             }
@@ -198,6 +220,9 @@ struct TuningHudSheet: View {
                     Text(String(format: "%.2f", s.tuning_delta_e)).font(.title3.monospacedDigit())
                 }
             }
+            Text(guidanceText(s))
+                .font(.caption)
+                .foregroundStyle(s.tuning_is_live && s.tuning_delta_e <= 1.0 ? .green : .orange)
             GroupBox(s.t("hud-rgb-gain")) {
                 VStack(alignment: .leading, spacing: 8) {
                     gainRow("R", s.tuning_r_pct, .red)
@@ -206,15 +231,27 @@ struct TuningHudSheet: View {
                 }
                 .padding(6)
             }
+            HStack(spacing: 6) {
+                Button(s.t("hud-osd-black")) { store.send(["type": "send_pty_key", "key": "1\n"]) }
+                Button(s.t("hud-osd-white-point")) { store.send(["type": "send_pty_key", "key": "2\n"]) }
+                Button(s.t("hud-osd-white-level")) { store.send(["type": "send_pty_key", "key": "3\n"]) }
+                Button(s.t("hud-osd-check-all")) { store.send(["type": "send_pty_key", "key": "6\n"]) }
+            }
+            .controlSize(.small)
             HStack(spacing: 8) {
                 Button(s.t("pty-key-space")) { store.send(["type": "send_pty_key", "key": "Space"]) }
                     .buttonStyle(.borderedProminent)
                 Button(s.t("pty-key-continue")) { store.send(["type": "send_pty_key", "key": "7"]) }
+                if s.auto_cal_stage == "osd_confirm" {
+                    Button(s.t("display-wizard-osd-done")) { store.send("confirm_osd_tuning_done") }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                }
                 Button(s.t("pty-key-esc")) { store.send(["type": "send_pty_key", "key": "Esc"]) }
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 520)
         .background(Color(red: 0.11, green: 0.11, blue: 0.11))
         .preferredColorScheme(.dark)
     }
@@ -246,7 +283,7 @@ struct InspectorPane: View {
                 }
                 if let cur = s.patch_progress_current, let tot = s.patch_progress_total {
                     ProgressView(value: Double(cur), total: Double(max(tot, 1)))
-                    Text("Patch \(cur) / \(tot)").font(.caption2.monospacedDigit())
+                    Text("\(s.t("kpi-patches")) \(cur) / \(tot)").font(.caption2.monospacedDigit())
                 }
             }
             Section(s.t("profiles-section-gamut")) {
@@ -307,10 +344,14 @@ struct MacSettingsView: View {
             .tabItem { Label(s.t("settings-tab-general"), systemImage: "gearshape") }
 
             Form {
-                LabeledContent(s.t("display-target-wp"), value: s.display_white_point_k.map { "\($0) K" } ?? "Native")
-                LabeledContent(s.t("display-target-lum"), value: s.display_luminance_nits.map { String(format: "%.0f cd/m²", $0) } ?? "Native")
+                LabeledContent(s.t("display-target-wp"), value: s.display_white_point_k.map { "\($0) K" } ?? s.t("curve-native"))
+                LabeledContent(s.t("display-target-lum"), value: s.display_luminance_nits.map { String(format: "%.0f cd/m²", $0) } ?? s.t("curve-native"))
                 LabeledContent(s.t("display-target-curve"), value: s.display_tone_curve)
                 LabeledContent(s.t("display-target-quality"), value: s.display_quality)
+                Toggle(s.t("display-independent-verify"), isOn: Binding(
+                    get: { s.independent_verification },
+                    set: { v in store.send(["type": "set_independent_verification", "enabled": v]) }
+                ))
                 HStack {
                     Button(s.t("settings-tab-targets")) { store.send("save_default_targets") }
                         .buttonStyle(.borderedProminent)
@@ -327,20 +368,36 @@ struct MacSettingsView: View {
                 Text(s.argyll_manifest_summary).font(.caption).foregroundStyle(.secondary)
                 HStack {
                     TextField(s.t("settings-argyll-path"), text: $customArgyll)
+                        .onSubmit {
+                            let trimmed = customArgyll.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.send(["type": "set_custom_argyll_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
+                        }
                     Button(s.t("action-browse")) {
                         if let dir = openDirectoryPanel(title: s.t("settings-argyll-path")) {
                             customArgyll = dir
                             store.send(["type": "set_custom_argyll_dir", "path": dir])
                         }
                     }
+                    Button(s.t("spot-apply-recommended")) {
+                        let trimmed = customArgyll.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.send(["type": "set_custom_argyll_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
+                    }
                 }
                 HStack {
                     TextField(s.t("settings-jobs-path"), text: $customJobs)
+                        .onSubmit {
+                            let trimmed = customJobs.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.send(["type": "set_custom_jobs_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
+                        }
                     Button(s.t("action-browse")) {
                         if let dir = openDirectoryPanel(title: s.t("settings-jobs-path")) {
                             customJobs = dir
                             store.send(["type": "set_custom_jobs_dir", "path": dir])
                         }
+                    }
+                    Button(s.t("spot-apply-recommended")) {
+                        let trimmed = customJobs.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.send(["type": "set_custom_jobs_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
                     }
                 }
                 HStack {
@@ -353,6 +410,8 @@ struct MacSettingsView: View {
                 customArgyll = s.config_custom_argyll_dir
                 customJobs = s.config_custom_jobs_dir
             }
+            .onChange(of: s.config_custom_argyll_dir) { _, v in customArgyll = v }
+            .onChange(of: s.config_custom_jobs_dir) { _, v in customJobs = v }
             .tabItem { Label(s.t("settings-tab-runtime"), systemImage: "terminal") }
 
             VStack(alignment: .leading, spacing: 10) {

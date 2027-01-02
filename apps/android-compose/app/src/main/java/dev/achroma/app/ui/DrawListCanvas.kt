@@ -155,17 +155,17 @@ fun DrawListCanvas(drawListJson: String, modifier: Modifier = Modifier) {
                     drawPath(
                         path = path,
                         color = op.color,
-                        style = Stroke(width = op.width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        style = Stroke(width = (op.width * scaleMin).coerceAtLeast(1f), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
                 is ParsedOp.Circle -> drawCircle(
                     color = op.color,
-                    radius = op.radius,
+                    radius = (op.radius * scaleMin).coerceAtLeast(1.5f),
                     center = Offset(op.cx * sx, op.cy * sy)
                 )
                 is ParsedOp.DrawText -> {
                     textPaint.color = op.color.toArgb()
-                    textPaint.textSize = (op.size * scaleMin).coerceAtLeast(18f)
+                    textPaint.textSize = (op.size * scaleMin).coerceIn(11f, 36f)
                     textPaint.textAlign = when (op.align) {
                         "center" -> Paint.Align.CENTER
                         "right" -> Paint.Align.RIGHT

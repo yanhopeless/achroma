@@ -41,15 +41,33 @@ impl CgatsDocument {
     /// CTI3 usually normalizes patch XYZ to white Y=100. Only the header
     /// (or explicitly unnormalized patch data) provides absolute luminance.
     pub fn display_measurements(&self) -> DisplayMeasurements {
-        let patch = |level: f64| -> Option<Xyz> {
-            let rgb = [
+        let rgb_cols = (|| -> Option<[usize; 3]> {
+            Some([
                 self.field_index("RGB_R")?,
                 self.field_index("RGB_G")?,
                 self.field_index("RGB_B")?,
-            ];
+            ])
+        })();
+        // Auto-detect 0..100 vs 0..1 RGB scaling
+        let max_rgb = rgb_cols
+            .map(|cols| {
+                self.rows
+                    .iter()
+                    .flat_map(|row| cols.iter().filter_map(|&i| row.get(i)?.parse::<f64>().ok()))
+                    .fold(0.0_f64, f64::max)
+            })
+            .unwrap_or(100.0);
+        let white_level = if max_rgb <= 1.05 { 1.0 } else { 100.0 };
+        let tol = white_level * 0.005;
+
+        let patch = |level: f64| -> Option<Xyz> {
+            let rgb = rgb_cols?;
             let row = self.rows.iter().find(|row| {
-                rgb.iter()
-                    .all(|&i| row.get(i).and_then(|v| v.parse::<f64>().ok()) == Some(level))
+                rgb.iter().all(|&i| {
+                    row.get(i)
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .is_some_and(|v| (v - level).abs() <= tol)
+                })
             })?;
             let value = |name| row.get(self.field_index(name)?)?.parse().ok();
             Some(Xyz {
@@ -66,12 +84,23 @@ impl CgatsDocument {
                 z: values.next()?.parse().ok()?,
             })
         });
-        let white = patch(100.0);
+        let white = patch(white_level);
+        let black = patch(0.0);
         let absolute = self
             .keywords
             .get("NORMALIZED_TO_Y_100")
             .is_some_and(|s| s == "NO");
         let positive = |v: &f64| v.is_finite() && *v > 0.0;
+        let contrast_ratio = white.zip(black).and_then(|(w, b)| {
+            if !w.y.is_finite() || w.y <= 0.0 {
+                None
+            } else if !b.y.is_finite() || b.y <= 1e-6 {
+                // OLED true-black: clamp finite sentinel to keep JSON/CSV serialization valid.
+                Some(1_000_000.0)
+            } else {
+                Some(w.y / b.y)
+            }
+        });
         DisplayMeasurements {
             instrument: self
                 .keywords
@@ -88,11 +117,64 @@ impl CgatsDocument {
                 .or(white.filter(|_| absolute))
                 .map(|v| v.y)
                 .filter(positive),
-            contrast_ratio: white
-                .zip(patch(0.0))
-                .map(|(w, b)| w.y / b.y)
-                .filter(positive),
+            contrast_ratio,
         }
+    }
+
+    /// Parses all CGATS tables in a multi-table file (e.g., `.ti3` or `.ccss` containing multiple blocks).
+    pub fn parse_all(input: &str) -> Result<Vec<Self>, CgatsError> {
+        let mut docs = Vec::new();
+        let mut chunk = String::new();
+        let mut in_table = false;
+        for line in input.lines() {
+            let trimmed = line.trim();
+            if trimmed == "END_DATA" {
+                chunk.push_str(line);
+                chunk.push('\n');
+                docs.push(Self::parse(&chunk)?);
+                chunk.clear();
+                in_table = false;
+            } else {
+                if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    in_table = true;
+                }
+                chunk.push_str(line);
+                chunk.push('\n');
+            }
+        }
+        if docs.is_empty() && (in_table || !chunk.trim().is_empty()) {
+            docs.push(Self::parse(&chunk)?);
+        }
+        if docs.is_empty() {
+            return Err(CgatsError::Empty);
+        }
+        Ok(docs)
+    }
+
+    /// Serializes this CGATS document back into standards-compliant ASCII CGATS text.
+    pub fn to_cgats_string(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&self.signature);
+        out.push('\n');
+        for (k, v) in &self.keywords {
+            if k == "NUMBER_OF_FIELDS" || k == "NUMBER_OF_SETS" {
+                continue;
+            }
+            let safe_v = v.replace(['"', '\r', '\n'], " ");
+            out.push_str(&format!("{k} \"{safe_v}\"\n"));
+        }
+        out.push_str(&format!("NUMBER_OF_FIELDS {}\n", self.fields.len()));
+        out.push_str("BEGIN_DATA_FORMAT\n");
+        out.push_str(&self.fields.join(" "));
+        out.push_str("\nEND_DATA_FORMAT\n");
+        out.push_str(&format!("NUMBER_OF_SETS {}\n", self.rows.len()));
+        out.push_str("BEGIN_DATA\n");
+        for row in &self.rows {
+            out.push_str(&row.join(" "));
+            out.push('\n');
+        }
+        out.push_str("END_DATA\n");
+        out
     }
 
     pub fn parse(input: &str) -> Result<Self, CgatsError> {
@@ -252,5 +334,8 @@ END_DATA
         let readings = doc.display_measurements();
         assert_eq!(readings.luminance_nits, Some(100.0));
         assert!((readings.white_point_cct_k.unwrap() - 6504.0).abs() < 10.0);
+
+        let roundtrip = CgatsDocument::parse(&doc.to_cgats_string()).unwrap();
+        assert_eq!(roundtrip.rows.len(), doc.rows.len());
     }
 }

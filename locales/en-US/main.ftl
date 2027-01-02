@@ -1,7 +1,7 @@
 # Achroma English UI copy (concise, instrument-grade)
 
 app-name = Achroma
-app-version = Achroma v1.3.2 · Apache-2.0
+app-version = Achroma v1.4.0 · Apache-2.0
 
 # Navigation groups & routes
 group-calibration = Calibration
@@ -83,7 +83,7 @@ status-argyll-missing-library = ArgyllCMS needs {$library}. Install the missing 
 status-argyll-missing-xss = ArgyllCMS needs libXss.so.1. On Ubuntu or Debian, install libxss1 and rescan.
 status-argyll-legacy = System PATH has older ArgyllCMS ({$version}); install standalone 3.5.0 instead.
 status-argyll-ready = ArgyllCMS {$version}
-status-downloading = Downloading ArgyllCMS 3.5.0…
+status-downloading = Downloading & verifying SHA-256 for ArgyllCMS 3.5.0…
 
 # Display module
 display-title = Display Calibration
@@ -119,6 +119,14 @@ display-ccss-import = Spectral Correction (CCSS / CCMX)
 display-ccss-clear = Clear
 display-ccmx-wizard = Create CCMX example
 display-ccmx-example = CCMX example (not applied)
+display-ccmx-live = Measure CCMX (ccxxmake)
+display-oeminst = Import OEM Corrections (oeminst)
+display-mode-flag = Measurement Mode
+display-patch-count = Profiling Patches
+display-colprof-algo = Profile Algorithm
+display-verify-standard = Verification Standard
+display-independent-verify = Independent validation chart
+display-bypass-now = Calibration Bypass
 display-wizard-start = Start Calibration
 display-wizard-osd-done = OSD Done — Continue
 display-wizard-cancel = Stop
@@ -173,6 +181,11 @@ hud-rgb-gain = RGB Gain Offset
 hud-hint-cool = Too cool ({$current} K vs {$target} K): lower blue gain
 hud-hint-warm = Too warm ({$current} K vs {$target} K): raise blue gain
 hud-hint-ok = Within tolerance — ready to continue
+hud-osd-black = 1 Black Level
+hud-osd-white-point = 2 White Point
+hud-osd-white-level = 3 White Level
+hud-osd-check-all = 6 Check All
+hud-waiting-live = Waiting for live instrument telemetry
 
 # Printer module
 printer-title = Project Name
@@ -313,7 +326,7 @@ settings-vcgt-guard = VCGT Guard (Reapply LUT after wake or fullscreen apps)
 settings-argyll-path = ArgyllCMS bin Directory
 settings-jobs-path = Session Jobs Directory
 settings-dweb-port = Wayland Bridge Port
-settings-about-body = Achroma v1.3.2 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
+settings-about-body = Achroma v1.4.0 (Apache-2.0). Pure-Rust core with native OS interfaces. Desktop Standard packages include standalone ArgyllCMS 3.5.0 binaries (AGPL-3.0; see bundled License.txt).
 
 # Tray & Dialog Actions
 tray-vcgt-active = VCGT Guard: Active
@@ -323,3 +336,66 @@ dialog-cancel = Cancel
 dialog-install = Install Profile
 action-rescan = Rescan
 action-close = Close
+
+# v1.4.0 UI controls, localized runtime notices & onboarding
+menu-preferences = Preferences
+menu-hud = Tuning HUD
+menu-rescan = Rescan Environment
+menu-quit = Quit Achroma
+onboarding-title = ArgyllCMS 3.0+ Required
+onboarding-body = Download SHA-256 verified official ArgyllCMS 3.5.0 or choose your local bin directory in Settings to run live calibrations.
+profiles-search-placeholder = Filter profiles…
+profiles-builtin-p3 = Built-in Display P3
+profiles-builtin-srgb = Built-in sRGB
+profiles-vcgt-autostart = Install Login VCGT Loader
+profiles-tags-label = Tags
+profiles-icc-version = Version
+intent-perceptual = Perceptual
+intent-relative = Relative Colorimetric
+intent-absolute = Absolute Colorimetric
+color-space-gray = Grayscale
+curve-native = Native
+curve-pq = PQ (ST.2084 HDR)
+curve-hlg = HLG (HDR)
+badge-sample-data = Sample Data
+badge-live-data = Live Telemetry
+scanner-clip-banner = Highlight clipping detected ({$pct}%) — lower scan exposure
+display-export-verify-csv = Export Patches CSV
+display-export-verify-json = Export Verify JSON
+
+# Runtime prompts & notices (localized)
+prompt-white-tile = Place spectrophotometer on white reference tile and press Space.
+prompt-interactive-menu = Interactive menu ready: adjust display OSD gains, then click Continue (7).
+prompt-place-sensor = Place instrument on display patch window and press Space.
+prompt-ready-strip = Ready to scan strip {$row} (L → R).
+notice-job-busy = Finish or stop the current ArgyllCMS job first.
+notice-job-stopped = Stopped active ArgyllCMS job.
+notice-job-started = Started live ArgyllCMS PTY job: {$tool}
+notice-job-failed = {$tool} exited with an error. Check the PTY console.
+notice-verify-passed = Verification passed (mean ΔE {$mean}, max ΔE {$max}).
+notice-verify-failed = Verification failed (mean ΔE {$mean}, max ΔE {$max}). Profile not applied.
+notice-verify-missing = profcheck returned no valid CIEDE2000 summary.
+notice-profile-built = Built & inspected ICC profile: {$path}
+notice-argyll-missing = ArgyllCMS 3.0+ not found. Download/Import 3.5.0 or use Mock Replay to preview {$tool}.
+notice-argyll-legacy = ArgyllCMS {$version} is below 3.0.0. Install official 3.5.0 in Instruments or Settings.
+notice-argyll-installed = Installed {$count} ArgyllCMS files into {$dir}
+notice-argyll-downloading = Downloading & verifying ArgyllCMS {$version} in background…
+notice-argyll-already-running = ArgyllCMS download or installation is already in progress…
+notice-config-reset = Reset preferences to factory defaults.
+notice-defaults-saved = Saved current calibration targets as startup defaults.
+notice-argyll-dir-saved = Saved ArgyllCMS directory and rescanned runtime.
+notice-jobs-dir-saved = Saved session jobs directory.
+notice-snapshot-saved = Saved calibration history snapshot #{$index}.
+notice-verify-first = Run profile verification before saving a snapshot or exporting a report.
+notice-scanner-need-tiff = Import a 16-bit target TIFF file first before running scanin.
+notice-scanner-need-ref = Select a target reference file (.txt/.cie) before running scanin.
+notice-lut-exported = Exported {$size}³ 3D LUT (.cube): {$path}
+notice-lut-failed = 3D LUT export failed: {$err}
+notice-tiff-exported = Exported untagged 16-bit chart TIFF: {$path}
+notice-tiff-need-argyll = Run printtarg (or install ArgyllCMS) first to export a printable scannable chart TIFF.
+notice-colproj-saved = Saved .colproj archive ({$count} files): {$path}
+notice-colproj-failed = .colproj operation failed: {$err}
+notice-html-saved = Saved HTML verification report: {$path}
+notice-csv-saved = Exported CSV data: {$path}
+notice-json-saved = Exported JSON verification report: {$path}
+notice-ambient-applied = Applied ambient-recommended luminance: {$nits} cd/m²

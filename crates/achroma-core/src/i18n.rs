@@ -1,4 +1,4 @@
-//! Unified Mozilla Fluent (.ftl) localization owned by Rust core so all 4 shells
+//! Unified Mozilla Fluent (.ftl) localization owned by Rust core so all 5 shells
 //! share identical, zero-AI-flavor engineering copy.
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource, FluentValue};

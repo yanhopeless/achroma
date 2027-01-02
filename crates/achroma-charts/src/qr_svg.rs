@@ -3,7 +3,7 @@
 use crate::draw_list::{DrawList, DrawOp, Rgba8};
 use qrcode::{Color, QrCode};
 
-/// Encodes `payload` into a toolkit-agnostic vector `DrawList` so all 4 native OS canvases
+/// Encodes `payload` into a toolkit-agnostic vector `DrawList` so all 5 native OS canvases
 /// render razor-sharp QR codes without any SVG parser dependency.
 pub fn build_qr_draw_list(payload: &str, size_px: f32) -> DrawList {
     let side = size_px.max(64.0);

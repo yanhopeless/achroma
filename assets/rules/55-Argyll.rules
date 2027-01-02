@@ -1,13 +1,33 @@
-# Reference Linux udev rules for common ArgyllCMS USB colorimeters & spectrophotometers.
+# Reference Linux udev rules for ArgyllCMS USB colorimeters & spectrophotometers.
 # Install to /etc/udev/rules.d/55-Argyll.rules and run:
 #   sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# X-Rite / Calibrite (i1Display Pro, i1Pro 2/3, ColorMunki)
+ACTION!="add|change", GOTO="achroma_argyll_rules_end"
+SUBSYSTEM!="usb", GOTO="achroma_argyll_rules_end"
+ENV{DEVTYPE}!="usb_device", GOTO="achroma_argyll_rules_end"
+
+# X-Rite / Calibrite / GretagMacbeth (i1Display Pro/Plus, i1Pro 1/2/3, ColorMunki, Huey)
 ATTRS{idVendor}=="0765", MODE="0660", TAG+="uaccess"
 ATTRS{idVendor}=="0971", MODE="0660", TAG+="uaccess"
 
-# Datacolor (Spyder 4 / 5 / X / X2)
+# Datacolor (Spyder 2 / 3 / 4 / 5 / X / X2)
 ATTRS{idVendor}=="085c", MODE="0660", TAG+="uaccess"
 
-# Klein Instruments / JETI
-ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", MODE="0660", TAG+="uaccess"
+# Hughski ColorHug / ColorHug2 / ColorHug+
+ATTRS{idVendor}=="273f", MODE="0660", TAG+="uaccess"
+
+# Konica Minolta (CS-100 / CS-150 / CS-160 / CS-200 / CS-2000)
+ATTRS{idVendor}=="132b", MODE="0660", TAG+="uaccess"
+
+# Techkon SpectroDens / SpectroDrive
+ATTRS{idVendor}=="1b6d", MODE="0660", TAG+="uaccess"
+
+# Sequel Imaging / Monaco OPTIX (DTP92 / DTP94)
+ATTRS{idVendor}=="0670", MODE="0660", TAG+="uaccess"
+
+# Klein Instruments (K-10A / K-80) & JETI Spectroradiometers (scoped to avoid exposing generic FTDI adapters)
+ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", ATTRS{product}=="Klein*", MODE="0660", TAG+="uaccess"
+ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", ATTRS{product}=="JETI*", MODE="0660", TAG+="uaccess"
+ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6015", ATTRS{product}=="JETI*", MODE="0660", TAG+="uaccess"
+
+LABEL="achroma_argyll_rules_end"

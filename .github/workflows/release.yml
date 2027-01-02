@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.3.2)"
+        description: "Release tag (e.g. v1.4.0)"
         required: true
-        default: "v1.3.2"
+        default: "v1.4.0"
       platform_scope:
         description: "Platforms to build & publish"
         required: false
@@ -21,11 +21,16 @@ on:
           - apple-only
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   ARGYLL_VERSION: "3.5.0"
+  ARGYLL_SHA256_LINUX_X64: "0d1da052de22396f4141c5ca3ee0c17a434bc142048a327dd86565a9f20d0c13"
+  ARGYLL_SHA256_MACOS_ARM64: "b1f27d638ddca054db3f5ff866410d5b36f179770cee5591f116352b1853d957"
+  ARGYLL_SHA256_MACOS_X64: "69fcab29d555890434e90c91f7a2b86f0a21551f194dd816a8681d0f7e99a01d"
+  ARGYLL_SHA256_WIN_X64: "c80f78ba30e715079a00a14c2e7c9f533c58e6c8fdbc27f2d32b3d7813f9d132"
+  ARGYLL_SHA256_WIN_ARM64: "e154c7e4db8e25ad1720280190edd344a16ce89c48ac8af52878221cce1ce787"
 
 jobs:
   package-linux-x86_64:
@@ -72,16 +77,18 @@ jobs:
           cp apps/linux-adwaita/target/release/achroma "dist/${LITE}/achroma"
           strip "dist/${LITE}/achroma" || true
           cp assets/packaging/dev.achroma.app.desktop "dist/${LITE}/"
+          cp assets/packaging/dev.achroma.app.metainfo.xml "dist/${LITE}/"
           cp apps/linux-adwaita/dev.achroma.app.json "dist/${LITE}/flatpak/"
           cp assets/icons/achroma.svg assets/icons/achroma-256.png "dist/${LITE}/icons/"
           cp assets/rules/55-Argyll.rules "dist/${LITE}/udev/"
-          cp README.md README.zh-CN.md LICENSE "dist/${LITE}/"
+          cp README.md README.zh-CN.md CHANGELOG.md LICENSE "dist/${LITE}/"
           tar -C dist -czf "dist/${LITE}.tar.gz" "${LITE}"
 
           # 2. Bundled package (aggregates standalone official ArgyllCMS 3.5.0 binaries)
           cp -a "dist/${LITE}" "dist/${BUNDLED}"
           mkdir -p build/argyll-linux-x64 "dist/${BUNDLED}/argyll"
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_linux_x86_64_bin.tgz" -o build/argyll.tgz
+          echo "${ARGYLL_SHA256_LINUX_X64}  build/argyll.tgz" | sha256sum -c -
           tar -xzf build/argyll.tgz -C build/argyll-linux-x64
           ARGYLL_ROOT="$(find build/argyll-linux-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -a "${ARGYLL_ROOT}/bin" "dist/${BUNDLED}/argyll/"
@@ -148,10 +155,11 @@ jobs:
           cp apps/linux-adwaita/target/release/achroma "dist/${LITE}/achroma"
           strip "dist/${LITE}/achroma" || true
           cp assets/packaging/dev.achroma.app.desktop "dist/${LITE}/"
+          cp assets/packaging/dev.achroma.app.metainfo.xml "dist/${LITE}/"
           cp apps/linux-adwaita/dev.achroma.app.json "dist/${LITE}/flatpak/"
           cp assets/icons/achroma.svg assets/icons/achroma-256.png "dist/${LITE}/icons/"
           cp assets/rules/55-Argyll.rules "dist/${LITE}/udev/"
-          cp README.md README.zh-CN.md LICENSE "dist/${LITE}/"
+          cp README.md README.zh-CN.md CHANGELOG.md LICENSE "dist/${LITE}/"
           tar -C dist -czf "dist/${LITE}.tar.gz" "${LITE}"
 
           # 2. Bundled package (native Ubuntu 24.04 ARM64 ArgyllCMS 3.x sidecar binaries + ref)
@@ -170,9 +178,12 @@ jobs:
           This Linux ARM64 Standard bundle aggregates standalone native aarch64 ArgyllCMS (${ARGYLL_VER})
           executables from Ubuntu 24.04 under ./argyll/bin invoked via external PTY processes.
           ArgyllCMS is licensed under AGPL-3.0 (see ./argyll/License.txt).
-          Corresponding upstream source: https://www.argyllcms.com/Argyll_V3.5.0_src.zip
+          Corresponding source package: Ubuntu 24.04 (noble) argyll ${ARGYLL_VER}
+          (https://packages.ubuntu.com/noble/argyll / apt-get source argyll).
           EOF
-          timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 | head -n 3 || true
+          BANNER="$(timeout 5 "dist/${BUNDLED}/argyll/bin/targen" -? </dev/null 2>&1 || true)"
+          head -n 3 <<< "$BANNER"
+          grep -Fq "Version" <<< "$BANNER"
           tar -C dist -czf "dist/${BUNDLED}.tar.gz" "${BUNDLED}"
 
       - uses: actions/upload-artifact@v7
@@ -263,6 +274,7 @@ jobs:
             "${APP_BUNDLED}/Contents/Resources/argyll/x86_64"
 
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_macOS11_arm64_bin.tgz" -o build/argyll-arm64.tgz
+          echo "${ARGYLL_SHA256_MACOS_ARM64}  build/argyll-arm64.tgz" | shasum -a 256 -c -
           tar -xzf build/argyll-arm64.tgz -C build/argyll-arm64
           ARM_ROOT="$(find build/argyll-arm64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -R "${ARM_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/"
@@ -270,6 +282,7 @@ jobs:
           [ -f "${ARM_ROOT}/License.txt" ] && cp "${ARM_ROOT}/License.txt" "${APP_BUNDLED}/Contents/Resources/argyll/arm64/" || true
 
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 30 "https://www.argyllcms.com/Argyll_V3.5.0_osx10.6_x86_64_bin.tgz" -o build/argyll-x64.tgz
+          echo "${ARGYLL_SHA256_MACOS_X64}  build/argyll-x64.tgz" | shasum -a 256 -c -
           tar -xzf build/argyll-x64.tgz -C build/argyll-x64
           X64_ROOT="$(find build/argyll-x64 -maxdepth 2 -type d -name 'Argyll_V*' | head -n 1)"
           cp -R "${X64_ROOT}/bin" "${APP_BUNDLED}/Contents/Resources/argyll/x86_64/"
@@ -363,10 +376,22 @@ jobs:
           Copy-Item README.md, README.zh-CN.md, LICENSE "$liteDir\"
           Compress-Archive -Path $liteDir -DestinationPath "dist\$lite.zip" -Force
 
-          # Bundled edition with official ArgyllCMS 3.5.0 win64 sidecar
+          # Bundled edition with official ArgyllCMS 3.5.0 win64 sidecar (SHA-256 verified)
           Copy-Item -Recurse -Force $liteDir $bundledDir
           New-Item -ItemType Directory -Force -Path "build\argyll-win64" | Out-Null
-          Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win64_exe.zip" -OutFile "build\argyll-win64.zip"
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win64_exe.zip" -OutFile "build\argyll-win64.zip" -TimeoutSec 60
+              break
+            } catch {
+              if ($attempt -eq 5) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }
+          $actualHash = (Get-FileHash "build\argyll-win64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:ARGYLL_SHA256_WIN_X64) {
+            throw "ArgyllCMS win64 SHA-256 mismatch: expected $($env:ARGYLL_SHA256_WIN_X64), got $actualHash"
+          }
           Expand-Archive -Path "build\argyll-win64.zip" -DestinationPath "build\argyll-win64" -Force
           $argyllRoot = (Get-ChildItem -Directory "build\argyll-win64" | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force -Path "$bundledDir\argyll" | Out-Null
@@ -436,10 +461,22 @@ jobs:
           Copy-Item README.md, README.zh-CN.md, LICENSE "$liteDir\"
           Compress-Archive -Path $liteDir -DestinationPath "dist\$lite.zip" -Force
 
-          # Bundled edition with official ArgyllCMS 3.5.0 win_arm64 sidecar
+          # Bundled edition with official ArgyllCMS 3.5.0 win_arm64 sidecar (SHA-256 verified)
           Copy-Item -Recurse -Force $liteDir $bundledDir
           New-Item -ItemType Directory -Force -Path "build\argyll-winarm64" | Out-Null
-          Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win_arm64_exe.zip" -OutFile "build\argyll-winarm64.zip"
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri "https://www.argyllcms.com/Argyll_V3.5.0_win_arm64_exe.zip" -OutFile "build\argyll-winarm64.zip" -TimeoutSec 60
+              break
+            } catch {
+              if ($attempt -eq 5) { throw }
+              Start-Sleep -Seconds 5
+            }
+          }
+          $actualHash = (Get-FileHash "build\argyll-winarm64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:ARGYLL_SHA256_WIN_ARM64) {
+            throw "ArgyllCMS win_arm64 SHA-256 mismatch: expected $($env:ARGYLL_SHA256_WIN_ARM64), got $actualHash"
+          }
           Expand-Archive -Path "build\argyll-winarm64.zip" -DestinationPath "build\argyll-winarm64" -Force
           $argyllRoot = (Get-ChildItem -Directory "build\argyll-winarm64" | Select-Object -First 1).FullName
           New-Item -ItemType Directory -Force -Path "$bundledDir\argyll" | Out-Null
@@ -489,8 +526,18 @@ jobs:
 
       - name: Build libachroma_ffi.so & Android Compose APK
         shell: bash
+        env:
+          ACHROMA_KEYSTORE_BASE64: ${{ secrets.ACHROMA_KEYSTORE_BASE64 }}
+          ACHROMA_KEYSTORE_PASSWORD: ${{ secrets.ACHROMA_KEYSTORE_PASSWORD }}
+          ACHROMA_KEY_ALIAS: ${{ secrets.ACHROMA_KEY_ALIAS }}
+          ACHROMA_KEY_PASSWORD: ${{ secrets.ACHROMA_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
+          if [ -n "${ACHROMA_KEYSTORE_BASE64:-}" ]; then
+            echo "${ACHROMA_KEYSTORE_BASE64}" | base64 -d > /tmp/achroma-release.jks
+            export ACHROMA_KEYSTORE_PATH="/tmp/achroma-release.jks"
+          fi
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           NDK_DIR="$(ls -d "${SDK_ROOT}/ndk/"* | sort -V | tail -n 1)"
           TOOLCHAIN="${NDK_DIR}/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -504,6 +551,7 @@ jobs:
           gradle -p apps/android-compose assembleRelease
           cp apps/android-compose/app/build/outputs/apk/release/app-release.apk \
              "dist/achroma-${TAG}-android-arm64.apk"
+          rm -f /tmp/achroma-release.jks
 
       - uses: actions/upload-artifact@v7
         with:
@@ -512,6 +560,8 @@ jobs:
 
   publish:
     name: Publish Linux, Windows & Android Release
+    permissions:
+      contents: write
     # Both publishing jobs update the same release and SHA256SUMS.txt.
     concurrency: release-assets-${{ inputs.tag || github.ref_name }}
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'apple-only' }}
@@ -537,36 +587,46 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          REPO_ROOT="$PWD"
           cd dist
           shopt -s nullglob
           FILES=(*.tar.gz *.zip *.apk *.ipa)
-          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          sha256sum "${FILES[@]}" > SHA256SUMS-non-apple.txt
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release download "${TAG}" -p "SHA256SUMS.txt" -O SHA256SUMS-existing.txt 2>/dev/null || true
+            if [ -f SHA256SUMS-existing.txt ]; then
+              grep -E "macos-universal|ios-arm64" SHA256SUMS-existing.txt > SHA256SUMS-merged.txt || true
+              cat SHA256SUMS-non-apple.txt >> SHA256SUMS-merged.txt
+              sort -k2 SHA256SUMS-merged.txt > SHA256SUMS.txt
+            else
+              sort -k2 SHA256SUMS-non-apple.txt > SHA256SUMS.txt
+            fi
+          else
+            sort -k2 SHA256SUMS-non-apple.txt > SHA256SUMS.txt
+          fi
           cat SHA256SUMS.txt
+
+          # Extract section for this tag from CHANGELOG.md if present
+          CHANGELOG_SECTION=""
+          if [ -f "${REPO_ROOT}/CHANGELOG.md" ]; then
+            CHANGELOG_SECTION="$(awk -v tag="${TAG}" '
+              $0 ~ "^## \\[" tag "\\]" || $0 ~ "^## " tag "($| )" { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' "${REPO_ROOT}/CHANGELOG.md")"
+          fi
 
           cat > release-notes.md <<EOF
           ## Achroma ${TAG}
 
-          ### 更新要点
-
-          - 校色命令失败、输出缺失或验证未通过时，停止自动应用 ICC。在 Windows 和 X11 上，dispwin 现在使用所选显示器的编号。
-          - 从逐色块验证结果计算 P95，并在报告中标出色差最大的色块。缺少测量数据时保留空值，新建历史记录不再预填示例。
-          - 均匀度检测在全部测完后才判定是否通过。实测期间，演示数据不会覆盖仪器读数。生成 CCMX 示例会保留已选的校正文件。
-          - 修正黑色背景、色调曲线、发光模式点测及扫描仪输出文件参数。
-          - Linux 版会提示缺少的运行库。如缺少 \`libXss.so.1\`，可在 Ubuntu 或 Debian 上运行 \`sudo apt install libxss1\` 后重新扫描。
-
-          ### What's fixed
-
-          - Automatic ICC installation now requires a successful run, complete output files and passing verification. On Windows and X11, dispwin now targets the selected display.
-          - Reports use per-patch measurements for P95 and identify the worst patch. Missing measurements stay blank and new histories start empty.
-          - Uniformity checks wait for all readings. Demo data no longer replaces live readings, and generating a CCMX example preserves the selected correction.
-          - Fixed ArgyllCMS options for black backgrounds, tone curves, emissive spot readings and scanner output files.
-          - Linux now identifies missing shared libraries. If \`libXss.so.1\` is missing on Ubuntu or Debian, run \`sudo apt install libxss1\` and rescan.
+          ${CHANGELOG_SECTION}
 
           ### Downloads / 下载说明
 
-          - **Standard (\`*-bundled\`)** includes ArgyllCMS 3.5.0 on desktop, except Linux ARM64 which uses Ubuntu's native ArgyllCMS package. 标准版自带 ArgyllCMS。
+          - **Standard (\`*-bundled\`)** includes SHA-256 verified ArgyllCMS 3.5.0 on desktop, except Linux ARM64 which uses Ubuntu's native ArgyllCMS package. 标准版自带经过 SHA-256 校验的 ArgyllCMS。
           - **Lite (\`*-lite\`)** uses your own ArgyllCMS installation. 精简版需另配 ArgyllCMS。
-          - **Mobile** builds include a debug-signed Android APK and an unsigned iOS IPA. Android 使用调试签名，iOS 需自行签名。
+          - **Mobile** builds include an Android APK (signed via release keystore if configured, otherwise debug-signed) and an unsigned iOS IPA.
 
           | Platform & Arch | Standard (Bundled ArgyllCMS) | Lite (App Only) |
           | :--- | :--- | :--- |
@@ -578,7 +638,7 @@ jobs:
           | **Android arm64-v8a** (Kotlin Compose Material 3) | \`achroma-${TAG}-android-arm64.apk\` | — |
           | **iOS 17+ arm64** (SwiftUI Universal iPhone/iPad) | \`achroma-${TAG}-ios-arm64-unsigned.ipa\` | — |
 
-          > Note: macOS Universal and iOS \`.ipa\` packages publish independently and attach automatically once the GitHub macOS runner queue finishes.
+          > Note: macOS Universal and iOS \`.ipa\` packages publish independently and merge into \`SHA256SUMS.txt\` automatically once the macOS runner finishes.
 
           EOF
 
@@ -593,6 +653,8 @@ jobs:
 
   publish-apple:
     name: Attach macOS Universal & iOS arm64 Assets to Release
+    permissions:
+      contents: write
     concurrency: release-assets-${{ inputs.tag || github.ref_name }}
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform_scope != 'non-apple' }}
     runs-on: ubuntu-latest

@@ -13,12 +13,14 @@ targets:
     sources:
       - path: Sources/AchromaIOS
       - path: Resources/Assets.xcassets
+      - path: Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.achroma.ios
         PRODUCT_NAME: Achroma
-        MARKETING_VERSION: "1.3.2"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "1.4.0"
+        CURRENT_PROJECT_VERSION: "17"
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_FILE: Resources/Info.plist
         SWIFT_VERSION: "5.9"

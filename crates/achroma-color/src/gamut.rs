@@ -48,6 +48,24 @@ pub const ADOBE_RGB_PRIMARIES: [Xy; 3] = [
     },
 ];
 
+pub const REC2020_PRIMARIES: [Xy; 3] = [
+    Xy {
+        x: 0.7080,
+        y: 0.2920,
+    },
+    Xy {
+        x: 0.1700,
+        y: 0.7970,
+    },
+    Xy {
+        x: 0.1310,
+        y: 0.0460,
+    },
+];
+
+pub const DCI_P3_PRIMARIES: [Xy; 3] = DISPLAY_P3_PRIMARIES;
+
+/// 2D CIE 1931 xy chromaticity gamut coverage and area ratio (`*_volume_pct` holds the 2D xy area ratio).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GamutMetrics {
     pub srgb_coverage_pct: f64,
@@ -56,6 +74,8 @@ pub struct GamutMetrics {
     pub p3_volume_pct: f64,
     pub adobe_rgb_coverage_pct: f64,
     pub adobe_rgb_volume_pct: f64,
+    #[serde(default)]
+    pub rec2020_coverage_pct: f64,
 }
 
 /// Computes unsigned area of a simple polygon using the shoelace formula.
@@ -121,6 +141,7 @@ pub fn compute_gamut_metrics(device_polygon: &[Xy]) -> GamutMetrics {
     let (srgb_cov, srgb_vol) = pair(&SRGB_PRIMARIES);
     let (p3_cov, p3_vol) = pair(&DISPLAY_P3_PRIMARIES);
     let (adobe_cov, adobe_vol) = pair(&ADOBE_RGB_PRIMARIES);
+    let (rec2020_cov, _) = pair(&REC2020_PRIMARIES);
 
     GamutMetrics {
         srgb_coverage_pct: srgb_cov,
@@ -129,6 +150,7 @@ pub fn compute_gamut_metrics(device_polygon: &[Xy]) -> GamutMetrics {
         p3_volume_pct: p3_vol,
         adobe_rgb_coverage_pct: adobe_cov,
         adobe_rgb_volume_pct: adobe_vol,
+        rec2020_coverage_pct: rec2020_cov,
     }
 }
 

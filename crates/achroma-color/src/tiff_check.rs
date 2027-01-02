@@ -1,10 +1,19 @@
-//! Pre-flight image quality checks & 16-bit RGB decoding with mipmap pyramid for scanner targets.
+//! Pre-flight image quality checks, 16-bit RGB decoding with mipmap pyramid,
+//! memory-bounded guards, and projective quad rectification for `scanin`.
 
+use crate::target_cht::Homography2D;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use thiserror::Error;
 use tiff::decoder::{Decoder, DecodingResult};
+use tiff::encoder::TiffEncoder;
+use tiff::encoder::colortype::RGB16;
 use tiff::tags::Tag;
+
+/// Maximum input TIFF file size accepted (128 MiB) to prevent OOM on adversarial inputs.
+pub const MAX_TIFF_INPUT_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum decoded pixel count accepted (64 megapixels).
+pub const MAX_TIFF_PIXELS: u64 = 64_000_000;
 
 #[derive(Debug, Error)]
 pub enum TiffAuditError {
@@ -12,6 +21,8 @@ pub enum TiffAuditError {
     Decode(#[from] tiff::TiffError),
     #[error("unsupported pixel layout")]
     UnsupportedLayout,
+    #[error("TIFF exceeds safety cap ({0})")]
+    ImageTooLarge(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,8 +114,21 @@ pub fn decode_16bit_tiff_bytes(
     bytes: &[u8],
 ) -> Result<Decoded16BitImage, TiffAuditError> {
     use tiff::ColorType;
+    if bytes.len() > MAX_TIFF_INPUT_BYTES {
+        return Err(TiffAuditError::ImageTooLarge(format!(
+            "{} bytes > {} MiB limit",
+            bytes.len(),
+            MAX_TIFF_INPUT_BYTES / (1024 * 1024)
+        )));
+    }
     let mut decoder = Decoder::new(Cursor::new(bytes))?;
     let (width, height) = decoder.dimensions()?;
+    let pixel_count_u64 = u64::from(width).saturating_mul(u64::from(height));
+    if pixel_count_u64 == 0 || pixel_count_u64 > MAX_TIFF_PIXELS {
+        return Err(TiffAuditError::ImageTooLarge(format!(
+            "{width}x{height} ({pixel_count_u64} px > {MAX_TIFF_PIXELS} px limit)"
+        )));
+    }
     let color_type = decoder.colortype()?;
     let has_embedded_icc = decoder.find_tag(Tag::Unknown(34675))?.is_some();
     let channels: usize = match color_type {
@@ -185,6 +209,68 @@ pub fn decode_16bit_tiff_bytes(
 /// Inspects a TIFF scan for bit depth, unexpected embedded ICC tag (34675), and clipping.
 pub fn audit_tiff_bytes(bytes: &[u8]) -> Result<ScannerImageAudit, TiffAuditError> {
     Ok(decode_16bit_tiff_bytes("scan.tif", bytes)?.audit)
+}
+
+/// Perspective-rectifies the user-aligned 4-corner fiducial quad `[TL, TR, BR, BL]` into a
+/// clean untagged 16-bit RGB TIFF (with small border margin for Argyll `scanin` fiducial lock).
+pub fn rectify_quad_to_16bit_tiff(
+    img: &Decoded16BitImage,
+    corners_norm: [(f32, f32); 4],
+    margin_ratio: f32,
+) -> Result<Vec<u8>, TiffAuditError> {
+    let homography =
+        Homography2D::unit_square_to_quad(corners_norm).ok_or(TiffAuditError::UnsupportedLayout)?;
+    // Preserve native crop resolution while keeping output bounded for fast scanin processing
+    let est_w = (((corners_norm[1].0 - corners_norm[0].0)
+        .hypot(corners_norm[1].1 - corners_norm[0].1))
+        * img.width as f32)
+        .round()
+        .clamp(400.0, 4096.0) as u32;
+    let est_h = (((corners_norm[3].0 - corners_norm[0].0)
+        .hypot(corners_norm[3].1 - corners_norm[0].1))
+        * img.height as f32)
+        .round()
+        .clamp(300.0, 4096.0) as u32;
+    let m = margin_ratio.clamp(0.0, 0.15);
+    let mut out = vec![0_u16; (est_w as usize) * (est_h as usize) * 3];
+    let sw = img.width.saturating_sub(1) as f32;
+    let sh = img.height.saturating_sub(1) as f32;
+    let denom_w = est_w.saturating_sub(1).max(1) as f32;
+    let denom_h = est_h.saturating_sub(1).max(1) as f32;
+
+    for y in 0..est_h {
+        let v = -m + (1.0 + 2.0 * m) * (y as f32 / denom_h);
+        for x in 0..est_w {
+            let u = -m + (1.0 + 2.0 * m) * (x as f32 / denom_w);
+            let (pu, pv) = homography.project(u, v);
+            let fx = (pu * sw).clamp(0.0, sw);
+            let fy = (pv * sh).clamp(0.0, sh);
+            let x0 = fx.floor() as u32;
+            let y0 = fy.floor() as u32;
+            let x1 = (x0 + 1).min(img.width - 1);
+            let y1 = (y0 + 1).min(img.height - 1);
+            let tx = fx - x0 as f32;
+            let ty = fy - y0 as f32;
+
+            let i00 = ((y0 as usize) * (img.width as usize) + (x0 as usize)) * 3;
+            let i10 = ((y0 as usize) * (img.width as usize) + (x1 as usize)) * 3;
+            let i01 = ((y1 as usize) * (img.width as usize) + (x0 as usize)) * 3;
+            let i11 = ((y1 as usize) * (img.width as usize) + (x1 as usize)) * 3;
+            let dst = ((y as usize) * (est_w as usize) + (x as usize)) * 3;
+            for ch in 0..3 {
+                let top = f32::from(img.rgb16[i00 + ch]) * (1.0 - tx)
+                    + f32::from(img.rgb16[i10 + ch]) * tx;
+                let bot = f32::from(img.rgb16[i01 + ch]) * (1.0 - tx)
+                    + f32::from(img.rgb16[i11 + ch]) * tx;
+                out[dst + ch] = (top * (1.0 - ty) + bot * ty).round().clamp(0.0, 65535.0) as u16;
+            }
+        }
+    }
+
+    let mut encoded = Vec::new();
+    let mut enc = TiffEncoder::new(Cursor::new(&mut encoded))?;
+    enc.write_image::<RGB16>(est_w, est_h, &out)?;
+    Ok(encoded)
 }
 
 /// Synthesizes a clean 16-bit IT8-like reference target in memory so the interactive
@@ -298,5 +384,17 @@ mod tests {
         let img = synthesize_demo_target_16bit(720, 480);
         assert_eq!(img.rgb16.len(), 720 * 480 * 3);
         assert!(img.audit.is_16bit());
+
+        // Perspective-rectify a slight skewed quad and ensure valid 16-bit RGB TIFF is produced
+        let rect_bytes = rectify_quad_to_16bit_tiff(
+            &img,
+            [(0.06, 0.08), (0.94, 0.07), (0.93, 0.92), (0.07, 0.93)],
+            0.03,
+        )
+        .unwrap();
+        let decoded = decode_16bit_tiff_bytes("rectified.tif", &rect_bytes).unwrap();
+        assert!(decoded.audit.is_16bit());
+        assert!(!decoded.audit.has_embedded_icc);
+        assert!(decoded.width >= 400 && decoded.height >= 300);
     }
 }

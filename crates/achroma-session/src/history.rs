@@ -30,28 +30,25 @@ pub struct CalibrationHistoryLedger {
 
 impl CalibrationHistoryLedger {
     pub fn default_ledger_path() -> PathBuf {
-        #[cfg(target_os = "windows")]
-        {
-            let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
-            PathBuf::from(base).join("Achroma").join("history.toml")
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join("Library/Application Support/Achroma/history.toml")
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home).join(".local/share/achroma/history.toml")
-        }
+        crate::config::default_app_data_dir(None).join("history.toml")
     }
 
+    /// Loads TOML (or legacy JSON) history ledger, falling back cleanly if absent or corrupt.
     pub fn load_or_default(path: &Path) -> Self {
-        if let Ok(text) = fs::read_to_string(path)
-            && let Ok(parsed) = toml::from_str::<Self>(&text)
-        {
+        let try_read = |p: &Path| -> Option<Self> {
+            let text = fs::read_to_string(p).ok()?;
+            toml::from_str::<Self>(&text)
+                .ok()
+                .or_else(|| serde_json::from_str::<Self>(&text).ok())
+        };
+        if let Some(parsed) = try_read(path) {
             return parsed;
+        }
+        // Seamless migration from legacy `history.json` to `history.toml`
+        if path.extension().and_then(|e| e.to_str()) == Some("toml")
+            && let Some(legacy) = try_read(&path.with_extension("json"))
+        {
+            return legacy;
         }
         Self {
             schema_version: 1,
@@ -60,11 +57,8 @@ impl CalibrationHistoryLedger {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let encoded = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(path, encoded)
+        crate::config::atomic_write(path, encoded.as_bytes())
     }
 
     pub fn push_entry(&mut self, entry: CalibrationHistoryEntry) {
@@ -86,7 +80,7 @@ impl CalibrationHistoryLedger {
             .collect()
     }
 
-    /// Exports all history entries as RFC 4180 CSV.
+    /// Exports all history entries as RFC 4180 CSV with spreadsheet formula-injection neutralization.
     pub fn to_csv(&self) -> String {
         let mut out = String::from(
             "id,timestamp_utc,display_key,display_name,instrument,white_point_cct_k,luminance_nits,contrast_ratio,mean_de2000,p95_de2000,max_de2000,srgb_coverage_pct,p3_coverage_pct,passed\n",
@@ -98,14 +92,23 @@ impl CalibrationHistoryLedger {
                 String::new()
             }
         };
+        let safe_csv = |s: &str| -> String {
+            let clean = s.replace(['\r', '\n'], " ");
+            let neutralized = if clean.starts_with(['=', '+', '-', '@', '\t']) {
+                format!("'{clean}")
+            } else {
+                clean
+            };
+            format!("\"{}\"", neutralized.replace('"', "\"\""))
+        };
         for e in &self.entries {
             out.push_str(&format!(
-                "{},{},\"{}\",\"{}\",\"{}\",{},{},{},{:.2},{:.2},{:.2},{:.1},{:.1},{}\n",
-                e.id,
-                e.timestamp_utc,
-                e.display_key.replace('"', "\"\""),
-                e.display_name.replace('"', "\"\""),
-                e.instrument.replace('"', "\"\""),
+                "{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.1},{:.1},{}\n",
+                safe_csv(&e.id),
+                safe_csv(&e.timestamp_utc),
+                safe_csv(&e.display_key),
+                safe_csv(&e.display_name),
+                safe_csv(&e.instrument),
                 reading(e.white_point_cct_k, 1),
                 reading(e.luminance_nits, 1),
                 reading(e.contrast_ratio, 0),
@@ -152,5 +155,26 @@ mod tests {
         let csv = reloaded.to_csv();
         assert!(csv.contains("DELL U2723QE"));
         assert!(csv.contains("6518.0"));
+
+        // Verify CSV formula injection neutralization
+        ledger.push_entry(CalibrationHistoryEntry {
+            id: "run-02".into(),
+            timestamp_utc: "2026-12-21T09:00:00Z".into(),
+            display_key: "DP-1".into(),
+            display_name: "=CMD|' /C calc'!A0".into(),
+            instrument: "+EvilMeter".into(),
+            white_point_cct_k: 6500.0,
+            luminance_nits: 120.0,
+            contrast_ratio: 1000.0,
+            mean_de2000: 0.5,
+            p95_de2000: 1.0,
+            max_de2000: 1.2,
+            srgb_coverage_pct: 99.0,
+            p3_coverage_pct: 90.0,
+            passed: true,
+        });
+        let safe_csv = ledger.to_csv();
+        assert!(safe_csv.contains("\"'=CMD|' /C calc'!A0\""));
+        assert!(safe_csv.contains("\"'+EvilMeter\""));
     }
 }

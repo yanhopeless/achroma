@@ -2,14 +2,16 @@
 //! color management & test patch window, USB permission probes, ICC profile discovery,
 //! and unmanaged printing bridges.
 
+pub mod vcgt_guard;
 pub mod wayland;
 
+pub use vcgt_guard::{VcgtGuardHandle, install_vcgt_autostart, reapply_vcgt_once};
 pub use wayland::{
-    CompositorDeployOutcome, CompositorDeployPlan, WaylandCapabilities, WaylandCompositorKind,
-    WaylandOutputColorInfo, WaylandPatchConfig, WaylandPatchHandle, WaylandPatchStatus,
-    build_deploy_plan, build_deploy_plan_for_display, deploy_icc_profile,
-    deploy_icc_profile_for_display, detect_compositor_from_env, pack_xrgb8888, pack_xrgb2101010,
-    probe_wayland_capabilities,
+    CalibrationBypassOutcome, CompositorDeployOutcome, CompositorDeployPlan, WaylandCapabilities,
+    WaylandCompositorKind, WaylandOutputColorInfo, WaylandPatchConfig, WaylandPatchHandle,
+    WaylandPatchStatus, build_deploy_plan, build_deploy_plan_for_display,
+    bypass_display_calibration, deploy_icc_profile, deploy_icc_profile_for_display,
+    detect_compositor_from_env, pack_xrgb8888, pack_xrgb2101010, probe_wayland_capabilities,
 };
 
 use serde::{Deserialize, Serialize};
@@ -86,8 +88,30 @@ pub const KNOWN_INSTRUMENT_VIDS: &[(u16, &str)] = &[
     (0x0765, "X-Rite / Calibrite"),
     (0x0971, "GretagMacbeth / X-Rite"),
     (0x085c, "Datacolor Spyder"),
+    (0x273f, "Hughski ColorHug"),
+    (0x132b, "Konica Minolta / Myiro"),
+    (0x1b6d, "Techkon SpectroDens"),
+    (0x0670, "Sequel / Monaco Optix"),
     (0x0403, "Klein / JETI (FTDI)"),
 ];
+
+/// Filters out generic FTDI USB-serial adapters (Arduinos, serial consoles) unless the USB
+/// product/manufacturer string identifies a colorimeter/spectrometer (Klein, JETI, Specbos, CR).
+pub fn is_known_instrument_usb(vid: u16, product_hint: &str) -> Option<&'static str> {
+    let &(_, vendor_name) = KNOWN_INSTRUMENT_VIDS.iter().find(|&&(v, _)| v == vid)?;
+    if vid == 0x0403 {
+        let low = product_hint.to_ascii_lowercase();
+        let is_meter = low.contains("klein")
+            || low.contains("jeti")
+            || low.contains("specbos")
+            || low.contains("color")
+            || low.contains("spectr")
+            || low.contains("cr-100")
+            || low.contains("cr-250");
+        return is_meter.then_some(vendor_name);
+    }
+    Some(vendor_name)
+}
 
 /// Parses the 13-byte ASCII monitor name descriptor (tag `0xFC`) from raw EDID bytes.
 pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
@@ -134,14 +158,15 @@ pub fn scan_installed_profiles(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn probe_linux_edid_displays() -> Vec<DisplayDescriptor> {
-    let mut out = Vec::new();
+    let mut raw = Vec::new();
     let drm = Path::new("/sys/class/drm");
     let Ok(entries) = std::fs::read_dir(drm) else {
-        return out;
+        return Vec::new();
     };
-    let mut idx = 1_u8;
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    // Sort deterministically by DRM connector path so display indices remain stable across scans.
+    paths.sort();
+    for path in paths {
         let status_path = path.join("status");
         let Ok(status) = std::fs::read_to_string(&status_path) else {
             continue;
@@ -149,20 +174,47 @@ fn probe_linux_edid_displays() -> Vec<DisplayDescriptor> {
         if status.trim() != "connected" {
             continue;
         }
-        let connector = entry.file_name().to_string_lossy().into_owned();
+        let connector = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let model_name = std::fs::read(path.join("edid"))
             .ok()
             .and_then(|b| parse_edid_monitor_name(&b))
             .unwrap_or_else(|| connector.clone());
-        out.push(DisplayDescriptor {
-            index: idx,
+        raw.push((connector, model_name));
+    }
+    raw.into_iter()
+        .enumerate()
+        .map(|(i, (connector, model_name))| DisplayDescriptor {
+            index: (i + 1) as u8,
             connector,
             model_name,
             active_icc: None,
-        });
-        idx = idx.saturating_add(1);
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_udev_rules_hint() -> String {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("udev/55-Argyll.rules"));
+        candidates.push(dir.join("../udev/55-Argyll.rules"));
+        candidates.push(dir.join("../share/achroma/55-Argyll.rules"));
     }
-    out
+    candidates.push(PathBuf::from("udev/55-Argyll.rules"));
+    candidates.push(PathBuf::from("assets/rules/55-Argyll.rules"));
+    let src = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "/path/to/55-Argyll.rules".to_owned());
+    format!(
+        "sudo cp \"{src}\" /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger"
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -187,7 +239,12 @@ fn probe_linux_usb_instruments() -> Vec<DetectedUsbInstrument> {
         ) else {
             continue;
         };
-        let Some(&(_, vendor_name)) = KNOWN_INSTRUMENT_VIDS.iter().find(|&&(v, _)| v == vid) else {
+        let prod_str = format!(
+            "{} {}",
+            fs::read_to_string(p.join("manufacturer")).unwrap_or_default(),
+            fs::read_to_string(p.join("product")).unwrap_or_default()
+        );
+        let Some(vendor_name) = is_known_instrument_usb(vid, &prod_str) else {
             continue;
         };
         let bus = fs::read_to_string(p.join("busnum"))
@@ -205,9 +262,7 @@ fn probe_linux_usb_instruments() -> Vec<DetectedUsbInstrument> {
                 Ok(_) => (UsbAccessState::Accessible, None),
                 Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (
                     UsbAccessState::PermissionDenied,
-                    Some(
-                        "sudo cp assets/rules/55-Argyll.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm trigger".into(),
-                    ),
+                    Some(resolve_udev_rules_hint()),
                 ),
                 Err(_) => (UsbAccessState::Unknown, None),
             }
@@ -226,12 +281,255 @@ fn probe_linux_usb_instruments() -> Vec<DetectedUsbInstrument> {
     out
 }
 
+#[cfg(target_os = "windows")]
+fn probe_windows_displays() -> Vec<DisplayDescriptor> {
+    let ps = "Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | ForEach-Object { $n = ($_.UserFriendlyName | Where-Object {$_ -ne 0} | ForEach-Object {[char]$_}) -join ''; [PSCustomObject]@{ Instance=$_.InstanceName; Name=$n } } | ConvertTo-Json -Compress";
+    let mut out = Vec::new();
+    if let Ok(res) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .output()
+        && res.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout)
+    {
+        let items: Vec<&serde_json::Value> = match &val {
+            serde_json::Value::Array(arr) => arr.iter().collect(),
+            serde_json::Value::Object(_) => vec![&val],
+            _ => Vec::new(),
+        };
+        for (i, item) in items.into_iter().enumerate() {
+            let inst = item
+                .get("Instance")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let name = item
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let connector = format!("DISPLAY{}", i + 1);
+            let model_name = if !name.is_empty() {
+                name.to_owned()
+            } else if !inst.is_empty() {
+                inst.to_owned()
+            } else {
+                format!("Display {}", i + 1)
+            };
+            out.push(DisplayDescriptor {
+                index: (i + 1) as u8,
+                connector,
+                model_name,
+                active_icc: None,
+            });
+        }
+    }
+    if out.is_empty() {
+        out.push(DisplayDescriptor {
+            index: 1,
+            connector: "DISPLAY1".into(),
+            model_name: "Primary Display".into(),
+            active_icc: None,
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn probe_windows_usb_instruments() -> Vec<DetectedUsbInstrument> {
+    let ps = "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match 'VID_[0-9A-F]{4}&PID_[0-9A-F]{4}' } | Select-Object InstanceId,FriendlyName,Status | ConvertTo-Json -Compress";
+    let mut out = Vec::new();
+    let Ok(res) = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .output()
+    else {
+        return out;
+    };
+    if !res.status.success() {
+        return out;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout) else {
+        return out;
+    };
+    let items: Vec<&serde_json::Value> = match &val {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![&val],
+        _ => Vec::new(),
+    };
+    for item in items {
+        let id = item
+            .get("InstanceId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let friendly = item
+            .get("FriendlyName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let status = item
+            .get("Status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown");
+        let upper = id.to_ascii_uppercase();
+        let Some(v_idx) = upper.find("VID_") else {
+            continue;
+        };
+        let Some(p_idx) = upper.find("PID_") else {
+            continue;
+        };
+        let (Ok(vid), Ok(pid)) = (
+            u16::from_str_radix(upper.get(v_idx + 4..v_idx + 8).unwrap_or(""), 16),
+            u16::from_str_radix(upper.get(p_idx + 4..p_idx + 8).unwrap_or(""), 16),
+        ) else {
+            continue;
+        };
+        let Some(vendor_name) = is_known_instrument_usb(vid, friendly) else {
+            continue;
+        };
+        let (access, hint) = if status.eq_ignore_ascii_case("OK") {
+            (UsbAccessState::Accessible, None)
+        } else {
+            (
+                UsbAccessState::DriverSwitchNeeded,
+                Some(
+                    "Install ArgyllCMS WinUSB driver from usb/ArgyllCMS.inf via Device Manager."
+                        .into(),
+                ),
+            )
+        };
+        out.push(DetectedUsbInstrument {
+            vid,
+            pid,
+            vendor_name: if friendly.is_empty() {
+                vendor_name.to_owned()
+            } else {
+                friendly.to_owned()
+            },
+            device_path: id.to_owned(),
+            access,
+            remediation_hint: hint,
+        });
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn probe_macos_displays() -> (Vec<DisplayDescriptor>, bool) {
+    let mut out = Vec::new();
+    let mut xdr_locked = false;
+    if let Ok(res) = std::process::Command::new("system_profiler")
+        .args(["SPDisplaysDataType", "-json"])
+        .output()
+        && res.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&res.stdout)
+        && let Some(gpus) = val.get("SPDisplaysDataType").and_then(|v| v.as_array())
+    {
+        for gpu in gpus {
+            if let Some(ndrvs) = gpu.get("spdisplays_ndrvs").and_then(|v| v.as_array()) {
+                for drv in ndrvs {
+                    let idx = (out.len() + 1) as u8;
+                    let name = drv
+                        .get("_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Display")
+                        .to_owned();
+                    let preset = drv
+                        .get("spdisplays_display_type")
+                        .or_else(|| drv.get("spdisplays_preset_name"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned);
+                    if preset
+                        .as_deref()
+                        .is_some_and(|p| p.to_ascii_lowercase().contains("reference"))
+                    {
+                        xdr_locked = true;
+                    }
+                    let connector = drv
+                        .get("_spdisplays_displayID")
+                        .and_then(|v| v.as_str())
+                        .map(|id| format!("CG-{id}"))
+                        .unwrap_or_else(|| format!("Display-{idx}"));
+                    out.push(DisplayDescriptor {
+                        index: idx,
+                        connector,
+                        model_name: name,
+                        active_icc: preset,
+                    });
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(DisplayDescriptor {
+            index: 1,
+            connector: "Main".into(),
+            model_name: "Primary Display".into(),
+            active_icc: None,
+        });
+    }
+    (out, xdr_locked)
+}
+
+#[cfg(target_os = "macos")]
+fn probe_macos_usb_instruments() -> Vec<DetectedUsbInstrument> {
+    let mut out = Vec::new();
+    let Ok(res) = std::process::Command::new("ioreg")
+        .args(["-p", "IOUSB", "-w0", "-l"])
+        .output()
+    else {
+        return out;
+    };
+    if !res.status.success() {
+        return out;
+    }
+    let text = String::from_utf8_lossy(&res.stdout);
+    let mut cur_name = String::new();
+    let mut cur_vid: Option<u16> = None;
+    let mut cur_pid: Option<u16> = None;
+    let flush = |out: &mut Vec<DetectedUsbInstrument>,
+                 name: &mut String,
+                 vid: &mut Option<u16>,
+                 pid: &mut Option<u16>| {
+        if let (Some(v), Some(p)) = (vid.take(), pid.take())
+            && let Some(vendor) = is_known_instrument_usb(v, name)
+        {
+            out.push(DetectedUsbInstrument {
+                vid: v,
+                pid: p,
+                vendor_name: if name.is_empty() {
+                    vendor.to_owned()
+                } else {
+                    name.clone()
+                },
+                device_path: format!("IOUSB:{v:04x}:{p:04x}"),
+                access: UsbAccessState::Accessible,
+                remediation_hint: None,
+            });
+        }
+        name.clear();
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("+-o ") {
+            flush(&mut out, &mut cur_name, &mut cur_vid, &mut cur_pid);
+        } else if let Some(rest) = trimmed.strip_prefix("\"USB Product Name\" = ") {
+            cur_name = rest.trim().trim_matches('"').to_owned();
+        } else if let Some(rest) = trimmed.strip_prefix("\"idVendor\" = ") {
+            cur_vid = rest.trim().parse::<u16>().ok();
+        } else if let Some(rest) = trimmed.strip_prefix("\"idProduct\" = ") {
+            cur_pid = rest.trim().parse::<u16>().ok();
+        }
+    }
+    flush(&mut out, &mut cur_name, &mut cur_vid, &mut cur_pid);
+    out
+}
+
 pub fn detect_platform_capabilities() -> PlatformCapabilities {
     #[cfg(target_os = "windows")]
     {
         let mut dir =
             PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()));
         dir.push("System32\\spool\\drivers\\color");
+        let displays = probe_windows_displays();
+        let usb_instruments = probe_windows_usb_instruments();
         PlatformCapabilities {
             platform: HostPlatform::Windows,
             display_pipeline: DisplayPipelineStatus::FullVcgtAndIcc,
@@ -239,17 +537,12 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
             unmanaged_print_channel: "Windows ICM-Bypass Print Bridge + Untagged TIFF".into(),
             profile_search_dirs: vec![dir.clone()],
             profile_install_dir: dir,
-            displays: vec![DisplayDescriptor {
-                index: 1,
-                connector: "DISPLAY1".into(),
-                model_name: "Primary Display".into(),
-                active_icc: None,
-            }],
-            usb_instruments: Vec::new(),
+            displays,
+            usb_instruments,
             preflight_checks: vec![PreFlightCheck {
                 id: "win-wcs".into(),
                 ok: true,
-                detail: "WCS / ACM / Night Light probe ready; optional Tray VCGT guard enabled"
+                detail: "Windows WCS / dispwin VCGT active; disable Night Light & Auto Color Management before profiling"
                     .into(),
             }],
             wayland: WaylandCapabilities::default(),
@@ -261,25 +554,30 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
         let mut user_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
         user_dir.push("Library/ColorSync/Profiles");
         let sys_dir = PathBuf::from("/Library/ColorSync/Profiles");
+        let (displays, xdr_locked) = probe_macos_displays();
+        let usb_instruments = probe_macos_usb_instruments();
         PlatformCapabilities {
             platform: HostPlatform::MacOs,
-            display_pipeline: DisplayPipelineStatus::FullVcgtAndIcc,
+            display_pipeline: if xdr_locked {
+                DisplayPipelineStatus::MacOsXdrReferenceLocked
+            } else {
+                DisplayPipelineStatus::FullVcgtAndIcc
+            },
             supports_vcgt_tray_guard: false,
             unmanaged_print_channel: "ColorSync Utility (Print as Color Target) + Untagged TIFF"
                 .into(),
             profile_search_dirs: vec![user_dir.clone(), sys_dir],
             profile_install_dir: user_dir,
-            displays: vec![DisplayDescriptor {
-                index: 1,
-                connector: "Main".into(),
-                model_name: "Primary Display".into(),
-                active_icc: None,
-            }],
-            usb_instruments: Vec::new(),
+            displays,
+            usb_instruments,
             preflight_checks: vec![PreFlightCheck {
                 id: "macos-colorsync".into(),
-                ok: true,
-                detail: "ColorSync native VCGT active; verify True Tone / Night Shift / XDR Reference Mode".into(),
+                ok: !xdr_locked,
+                detail: if xdr_locked {
+                    "macOS XDR Reference Mode detected — switch out of locked Reference Mode to calibrate VCGT".into()
+                } else {
+                    "ColorSync native VCGT active; disable True Tone & Night Shift before calibration".into()
+                },
             }],
             wayland: WaylandCapabilities::default(),
         }
@@ -476,5 +774,9 @@ mod tests {
         let caps = detect_platform_capabilities();
         assert!(!caps.displays.is_empty());
         assert!(!caps.profile_search_dirs.is_empty());
+        assert!(is_known_instrument_usb(0x0765, "i1DisplayPro").is_some());
+        assert!(is_known_instrument_usb(0x273f, "ColorHug2").is_some());
+        assert!(is_known_instrument_usb(0x0403, "FT232R USB UART").is_none());
+        assert!(is_known_instrument_usb(0x0403, "Klein K-10A Colorimeter").is_some());
     }
 }

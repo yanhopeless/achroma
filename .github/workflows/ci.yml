@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -23,10 +26,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
+      - name: Check formatting & FFI header parity
         run: |
           cargo fmt --all -- --check
           rustfmt --edition 2024 --check apps/linux-adwaita/src/*.rs
+          cmp -s crates/achroma-ffi/include/achroma_ffi.h apps/macos-swiftui/Sources/CAchromaFFI/include/achroma_ffi.h
+          cmp -s crates/achroma-ffi/include/achroma_ffi.h apps/ios-swiftui/Sources/CAchromaFFI/include/achroma_ffi.h
 
       - name: Run Clippy across core workspace
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -59,9 +64,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
 
-      - name: Clippy & Release build (apps/linux-adwaita)
+      - name: Clippy, Tests & Release build (apps/linux-adwaita)
         run: |
           cargo clippy --manifest-path apps/linux-adwaita/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/linux-adwaita/Cargo.toml
           cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
 
       - name: Upload Linux x86_64 binary
@@ -93,9 +99,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev libgdk-pixbuf-2.0-dev
 
-      - name: Clippy & Release build (Linux ARM64)
+      - name: Clippy, Tests & Release build (Linux ARM64)
         run: |
           cargo clippy --manifest-path apps/linux-adwaita/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/linux-adwaita/Cargo.toml
           cargo build --manifest-path apps/linux-adwaita/Cargo.toml --release
 
       - name: Upload Linux ARM64 binary

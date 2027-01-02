@@ -55,10 +55,59 @@ impl Default for AchromaConfig {
     }
 }
 
+/// Detects the host OS preferred locale (`"zh-CN"` for Chinese environments, `"en-US"` otherwise).
+pub fn detect_system_locale() -> String {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("C")
+                || trimmed.starts_with("POSIX")
+            {
+                continue;
+            }
+            if trimmed.to_ascii_lowercase().starts_with("zh") {
+                return "zh-CN".to_owned();
+            }
+            return "en-US".to_owned();
+        }
+    }
+    "zh-CN".to_owned()
+}
+
+/// Atomically writes bytes via a sibling temporary file + rename so crashes never corrupt state.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp.{}.{stamp}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Windows fallback when destination already exists across rename semantics
+            let res = fs::write(path, bytes);
+            let _ = fs::remove_file(&tmp);
+            res
+        }
+    }
+}
+
 /// Resolves the platform-appropriate writable Achroma app data directory.
 pub fn default_app_data_dir(override_dir: Option<&Path>) -> PathBuf {
     if let Some(d) = override_dir {
         return d.to_path_buf();
+    }
+    if let Ok(env_dir) = std::env::var("ACHROMA_DATA_DIR")
+        && !env_dir.trim().is_empty()
+    {
+        return PathBuf::from(env_dir);
     }
     #[cfg(target_os = "windows")]
     {
@@ -94,17 +143,17 @@ impl AchromaConfig {
         {
             return parsed;
         }
-        Self::default()
+        Self {
+            locale: detect_system_locale(),
+            ..Self::default()
+        }
     }
 
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
         let path = Self::config_path(data_dir);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let serialized = toml::to_string_pretty(self)
             .map_err(|e| std::io::Error::other(format!("config serialize failed: {e}")))?;
-        fs::write(path, serialized)
+        atomic_write(&path, serialized.as_bytes())
     }
 }
 

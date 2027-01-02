@@ -126,10 +126,10 @@ pub fn live_chart_widget(
     area.add_css_class("achroma-chart");
     let c = Rc::clone(ctrl);
     area.set_draw_func(move |_area, cr, width, height| {
-        let dl = c
-            .borrow()
-            .build_chart(kind, width.max(16) as f32, height.max(16) as f32);
-        draw_list_on_cairo(cr, &dl);
+        if let Ok(guard) = c.try_borrow() {
+            let dl = guard.build_chart(kind, width.max(16) as f32, height.max(16) as f32);
+            draw_list_on_cairo(cr, &dl);
+        }
     });
     area
 }

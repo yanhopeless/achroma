@@ -2,10 +2,11 @@
 //! Windows (WinUI 3), Android (Jetpack Compose Material 3), and iOS (SwiftUI).
 
 use achroma_argyll::{
-    ArgyllEvent, BinaryAvailability, ColLinkArgs, ColProfAlgorithm, ColProfArgs, DwebPatchBridge,
-    InstallReport, InstrumentFamily, JobRunner, LiveJobHandle, ProfCheckArgs, ScanInArgs,
-    TargetGenArgs, download_and_install_official_argyll, install_argyll_archive,
-    manifest_for_current_target, resolve_ref_file, resolve_tool_path,
+    ArgyllEvent, BinaryAvailability, CcxxMakeArgs, ColLinkArgs, ColProfAlgorithm, ColProfArgs,
+    DwebPatchBridge, InstallReport, InstrumentFamily, JobRunner, LiveJobHandle, OemInstArgs,
+    ProfCheckArgs, ScanInArgs, TargetGenArgs, download_and_install_official_argyll,
+    install_argyll_archive, manifest_for_current_target, resolve_ref_file, resolve_tool_path,
+    sanitize_argyll_stem,
 };
 use achroma_charts::cie_plot::DISPLAY_P3_PRIMARIES;
 use achroma_charts::{
@@ -16,20 +17,21 @@ use achroma_charts::{
     build_uniformity_plot, render_16bit_viewport_rgba, render_loupe_rgba, render_qr_svg,
 };
 use achroma_color::{
-    LutIntent, LutSourceSpace, TargetKind, TargetTemplate, Xy, Xyz, generate_cube_lut,
-    solve_ccmx_3x3,
+    LutIntent, LutSourceSpace, TargetKind, TargetTemplate, VerificationStandard, Xy, Xyz,
+    rectify_quad_to_16bit_tiff, solve_ccmx_3x3, try_generate_cube_lut,
 };
 use achroma_core::{
     Action, AppState, AutoCalStage, DisplayPreset, Locale, Localizer, Route, ThemeMode,
     parse_quality, parse_tone_curve, quality_to_str, tone_curve_to_str,
 };
 use achroma_hal::{
-    CompositorDeployPlan, UsbAccessState, WaylandCapabilities, WaylandPatchConfig,
-    WaylandPatchHandle,
+    CompositorDeployPlan, UsbAccessState, VcgtGuardHandle, WaylandCapabilities, WaylandPatchConfig,
+    WaylandPatchHandle, install_vcgt_autostart,
 };
 use achroma_net::{PatchPayload, WirelessPatchServer, fetch_remote_patch};
 use achroma_session::{
-    ColProjBundle, PrinterColorSpace, create_session_job_dir, encode_untagged_16bit_chart_tiff,
+    ColProjBundle, PrinterColorSpace, create_session_job_dir, render_verification_csv,
+    render_verification_json,
 };
 use fluent_bundle::FluentValue;
 use serde::{Deserialize, Serialize};
@@ -126,11 +128,30 @@ pub enum UiCommand {
     SetDisplayQuality {
         quality: String,
     },
+    SetDisplayModeFlag {
+        mode: String,
+    },
+    SetDisplayPatchCount {
+        count: u32,
+    },
+    SetDisplayColprofAlgorithm {
+        algorithm: String,
+    },
+    SetVerificationStandard {
+        standard: String,
+    },
+    SetIndependentVerification {
+        enabled: bool,
+    },
+    ExecuteCalibrationBypass,
+    InstallVcgtAutostart,
     ImportDisplayCcss {
         path: String,
     },
     ClearDisplayCcss,
     GenerateCcmxWizard,
+    StartLiveCcxxMake,
+    StartLiveOemInst,
     SetSkipOsdTuning {
         skip: bool,
     },
@@ -313,6 +334,12 @@ pub enum UiCommand {
     ExportHistoryCsv {
         path: String,
     },
+    ExportVerificationCsv {
+        path: String,
+    },
+    ExportVerificationJson {
+        path: String,
+    },
     // Wireless LAN patch server & receiver
     StartWirelessServer,
     StopWirelessServer,
@@ -407,6 +434,15 @@ pub struct UiSnapshot {
     pub display_luminance_nits: Option<f32>,
     pub display_tone_curve: String,
     pub display_quality: String,
+    pub display_mode_flag: String,
+    pub display_patch_count: u32,
+    pub display_colprof_algorithm: String,
+    pub verification_standard: String,
+    pub independent_verification: bool,
+    pub tuning_is_live: bool,
+    pub spot_is_live: bool,
+    pub scanner_is_demo: bool,
+    pub vcgt_guard_supported: bool,
     pub display_ccss_path: Option<String>,
     pub display_ccmx_summary: Option<String>,
     pub dispcal_cli: String,
@@ -447,6 +483,8 @@ pub struct UiSnapshot {
     pub verify_mean_de: f64,
     pub verify_p95_de: f64,
     pub verify_max_de: f64,
+    pub verify_rms_de: f64,
+    pub verify_gray_max_dc: f64,
     pub verify_worst_patch: String,
     pub verify_passed: bool,
     // Wayland native pipeline
@@ -491,6 +529,7 @@ pub struct UiSnapshot {
     pub scanner_image_height: u32,
     pub scanner_image_bpp: u8,
     pub scanner_clip_pct: f32,
+    pub scanner_clipped_pixels: u64,
     pub scanner_flagged_patches: Vec<String>,
     pub scanner_ref_path: Option<String>,
     // Spot
@@ -515,6 +554,9 @@ pub struct UiSnapshot {
     pub profile_compare_label: Option<String>,
     pub profile_class: String,
     pub profile_color_space: String,
+    pub profile_icc_version: String,
+    pub profile_rendering_intent: String,
+    pub profile_luminance_nits: Option<f64>,
     pub profile_size_bytes: usize,
     pub profile_has_vcgt: bool,
     pub profile_has_mhc2: bool,
@@ -522,6 +564,7 @@ pub struct UiSnapshot {
     pub profile_srgb_pct: Option<f64>,
     pub profile_p3_pct: Option<f64>,
     pub profile_adobe_pct: Option<f64>,
+    pub profile_rec2020_pct: Option<f64>,
     pub profile_tags: Vec<String>,
     pub deploy_plan: CompositorDeployPlan,
     // History
@@ -562,8 +605,18 @@ enum ActiveJobKind {
     AutoColprof {
         stem: String,
     },
+    VerifyTargen {
+        stem: String,
+        auto: bool,
+    },
+    VerifyDispread {
+        stem: String,
+        verify_stem: String,
+        auto: bool,
+    },
     Profcheck {
         icc_path: PathBuf,
+        ti3_path: PathBuf,
         auto: bool,
         summary: Option<ArgyllEvent>,
     },
@@ -586,9 +639,10 @@ pub struct AchromaController {
     live_job_label: Option<String>,
     active_job_kind: Option<ActiveJobKind>,
     install_rx: Option<Receiver<Result<InstallReport, String>>>,
-    wireless: Option<WirelessPatchServer>,
+    wireless: Arc<Mutex<Option<Arc<WirelessPatchServer>>>>,
     wayland_patch: Arc<Mutex<Option<WaylandPatchHandle>>>,
     dweb_bridge: Option<DwebPatchBridge>,
+    vcgt_guard: Option<VcgtGuardHandle>,
     android_usb_fd: Option<i32>,
 }
 
@@ -611,10 +665,28 @@ impl AchromaController {
             live_job_label: None,
             active_job_kind: None,
             install_rx: None,
-            wireless: None,
+            wireless: Arc::new(Mutex::new(None)),
             wayland_patch: Arc::new(Mutex::new(None)),
             dweb_bridge: None,
+            vcgt_guard: None,
             android_usb_fd: None,
+        }
+    }
+
+    fn sync_vcgt_guard(&mut self) {
+        let should_run = self.state.vcgt_tray_guard_active
+            && self.state.capabilities.supports_vcgt_tray_guard
+            && matches!(self.state.argyll_status, BinaryAvailability::Ready { .. });
+        if should_run {
+            if self.vcgt_guard.is_none() {
+                self.vcgt_guard = Some(VcgtGuardHandle::start(
+                    self.state.dispwin_path(),
+                    self.state.display_args.display_index,
+                    std::time::Duration::from_secs(45),
+                ));
+            }
+        } else if let Some(mut guard) = self.vcgt_guard.take() {
+            guard.stop();
         }
     }
 
@@ -645,10 +717,14 @@ impl AchromaController {
             match res {
                 Ok(rep) => {
                     self.state.reduce(Action::RescanEnvironment);
-                    self.state.reduce(Action::SetNotice(Some(format!(
-                        "Installed {} ArgyllCMS files into {}",
-                        rep.extracted_count,
-                        rep.bin_dir.display()
+                    self.sync_vcgt_guard();
+                    let loc = Localizer::new(self.state.locale);
+                    self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                        "notice-argyll-installed",
+                        &[
+                            ("count", FluentValue::from(rep.extracted_count)),
+                            ("dir", FluentValue::from(rep.bin_dir.display().to_string())),
+                        ],
                     ))));
                 }
                 Err(e) => {
@@ -701,9 +777,10 @@ impl AchromaController {
             if exit_ok {
                 self.handle_job_completion(kind);
             } else {
-                self.fail_job(format!(
-                    "{label} exited with an error. Check the PTY console."
-                ));
+                let loc = Localizer::new(self.state.locale);
+                self.fail_job(
+                    loc.text_with_args("notice-job-failed", &[("tool", FluentValue::from(label))]),
+                );
             }
         }
 
@@ -734,7 +811,12 @@ impl AchromaController {
         self.state.reduce(Action::SetNotice(Some(message)));
     }
 
-    fn accept_verification(&mut self, icc_path: &Path, ev: ArgyllEvent) -> Result<(), String> {
+    fn accept_verification(
+        &mut self,
+        icc_path: &Path,
+        ti3_path: &Path,
+        ev: ArgyllEvent,
+    ) -> Result<(), String> {
         let profile = &self.state.profile_inspector;
         if profile.selected_path.as_deref() != Some(icc_path)
             || !std::fs::read(icc_path)
@@ -742,8 +824,8 @@ impl AchromaController {
         {
             return Err("ICC profile changed during verification. Run verification again.".into());
         }
-        let data = std::fs::read(icc_path.with_extension("ti3"))
-            .map_err(|e| format!("Cannot read measurement data: {e}"))?;
+        let data =
+            std::fs::read(ti3_path).map_err(|e| format!("Cannot read measurement data: {e}"))?;
         let doc = achroma_color::CgatsDocument::parse(&String::from_utf8_lossy(&data))
             .map_err(|e| format!("Cannot read measurement data: {e}"))?;
         let ArgyllEvent::VerificationSummary { patches, .. } = &ev else {
@@ -809,26 +891,75 @@ impl AchromaController {
             ActiveJobKind::AutoColprof { stem } => {
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningProfcheck));
-                self.start_profcheck(&stem, true);
+                if self.state.independent_verification {
+                    self.start_independent_verification(stem, true);
+                } else {
+                    self.start_profcheck(&stem, None, true);
+                }
+            }
+            ActiveJobKind::VerifyTargen { stem, auto } => {
+                let verify_stem = format!("{stem}_verify");
+                let job_dir = self.ensure_job_dir(&stem);
+                if !job_dir.join(format!("{verify_stem}.ti1")).is_file() {
+                    self.fail_job(format!("targen did not produce {verify_stem}.ti1"));
+                    return;
+                }
+                let cal_path = job_dir.join(format!("{stem}.cal"));
+                let cal_opt = cal_path.is_file().then_some(cal_path);
+                let argv = self
+                    .state
+                    .dispread_args(cal_opt, verify_stem.clone())
+                    .to_argv();
+                self.launch_argyll_tool(
+                    "dispread",
+                    &argv[1..],
+                    Some(job_dir),
+                    ActiveJobKind::VerifyDispread {
+                        stem,
+                        verify_stem,
+                        auto,
+                    },
+                );
+                self.maybe_start_dweb_bridge();
+            }
+            ActiveJobKind::VerifyDispread {
+                stem,
+                verify_stem,
+                auto,
+            } => {
+                let job_dir = self.ensure_job_dir(&stem);
+                let ti3 = job_dir.join(format!("{verify_stem}.ti3"));
+                if !ti3.is_file() {
+                    self.fail_job(format!("dispread did not produce {verify_stem}.ti3"));
+                    return;
+                }
+                self.start_profcheck(&stem, Some(ti3), auto);
             }
             ActiveJobKind::Profcheck {
                 icc_path,
+                ti3_path,
                 auto,
                 summary,
             } => {
+                let loc = Localizer::new(self.state.locale);
                 let Some(ev) = summary else {
-                    self.fail_job("profcheck returned no valid CIEDE2000 summary.".into());
+                    self.fail_job(loc.text("notice-verify-missing"));
                     return;
                 };
-                if let Err(err) = self.accept_verification(&icc_path, ev) {
+                if let Err(err) = self.accept_verification(&icc_path, &ti3_path, ev) {
                     self.fail_job(err);
                     return;
                 }
                 let report = &self.state.verification;
-                let stats = format!("mean ΔE {:.2}, max ΔE {:.2}", report.mean_de, report.max_de);
+                let mean_s = format!("{:.2}", report.mean_de);
+                let max_s = format!("{:.2}", report.max_de);
                 if !report.passed {
-                    self.fail_job(format!(
-                        "Verification failed ({stats}). Profile not applied."
+                    self.fail_job(loc.text_with_args(
+                        "notice-verify-failed",
+                        &[
+                            ("mean", FluentValue::from(mean_s)),
+                            ("max", FluentValue::from(max_s)),
+                        ],
                     ));
                     return;
                 }
@@ -840,8 +971,12 @@ impl AchromaController {
                         return;
                     }
                 } else {
-                    self.state.reduce(Action::SetNotice(Some(format!(
-                        "Verification passed ({stats})."
+                    self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                        "notice-verify-passed",
+                        &[
+                            ("mean", FluentValue::from(mean_s)),
+                            ("max", FluentValue::from(max_s)),
+                        ],
                     ))));
                 }
                 if auto {
@@ -857,9 +992,10 @@ impl AchromaController {
                     if let Err(err) = self.state.select_profile(icc_path.clone()) {
                         self.fail_job(err);
                     } else {
-                        self.state.reduce(Action::SetNotice(Some(format!(
-                            "Built & inspected ICC profile: {}",
-                            icc_path.display()
+                        let loc = Localizer::new(self.state.locale);
+                        self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                            "notice-profile-built",
+                            &[("path", FluentValue::from(icc_path.display().to_string()))],
                         ))));
                     }
                 }
@@ -892,6 +1028,8 @@ impl AchromaController {
                     | UiCommand::StartLiveScannerScanin
                     | UiCommand::StartLiveScannerColprof
                     | UiCommand::StartLiveSpotread
+                    | UiCommand::StartLiveCcxxMake
+                    | UiCommand::StartLiveOemInst
                     | UiCommand::SelectDisplay { .. }
                     | UiCommand::ResetConfigToDefaults
                     | UiCommand::SetCustomJobsDir { .. }
@@ -902,9 +1040,9 @@ impl AchromaController {
                     | UiCommand::ReplayMock { .. }
             )
         {
-            self.state.reduce(Action::SetNotice(Some(
-                "Finish or stop the current ArgyllCMS job first.".into(),
-            )));
+            let loc = Localizer::new(self.state.locale);
+            self.state
+                .reduce(Action::SetNotice(Some(loc.text("notice-job-busy"))));
             return self.snapshot();
         }
         match cmd {
@@ -931,12 +1069,16 @@ impl AchromaController {
             UiCommand::ToggleOledGuard => self.state.reduce(Action::ToggleOledGuard),
             UiCommand::ToggleCieMode => self.state.reduce(Action::ToggleCieMode),
             UiCommand::ToggleTerminalDrawer => self.state.reduce(Action::ToggleTerminalDrawer),
-            UiCommand::ToggleVcgtGuard => self.state.reduce(Action::ToggleVcgtGuard),
+            UiCommand::ToggleVcgtGuard => {
+                self.state.reduce(Action::ToggleVcgtGuard);
+                self.sync_vcgt_guard();
+            }
             UiCommand::SetTuningHudOpen { open } => {
                 self.state.reduce(Action::SetTuningHudOpen(open));
             }
             UiCommand::SelectDisplay { index } => {
                 self.state.reduce(Action::SelectDisplay(index));
+                self.sync_vcgt_guard();
             }
             UiCommand::ApplyDisplayPreset { preset } => {
                 if let Some(p) = parse_preset(&preset) {
@@ -967,6 +1109,72 @@ impl AchromaController {
                 self.state
                     .reduce(Action::SetDisplayQuality(parse_quality(&quality)));
             }
+            UiCommand::SetDisplayModeFlag { mode } => {
+                let flag = mode
+                    .trim()
+                    .chars()
+                    .next()
+                    .filter(|c| c.is_ascii_alphabetic());
+                self.state.reduce(Action::SetDisplayModeFlag(flag));
+            }
+            UiCommand::SetDisplayPatchCount { count } => {
+                self.state.reduce(Action::SetDisplayPatchCount(count));
+            }
+            UiCommand::SetDisplayColprofAlgorithm { algorithm } => {
+                let algo = match algorithm.to_ascii_lowercase().as_str() {
+                    "single_curve_matrix" | "ag" => ColProfAlgorithm::SingleCurveMatrix,
+                    "xyz_lut" | "ax" => ColProfAlgorithm::XyzLut,
+                    "lab_lut" | "al" => ColProfAlgorithm::LabLut,
+                    _ => ColProfAlgorithm::CurvesMatrix,
+                };
+                self.state.reduce(Action::SetDisplayColprofAlgorithm(algo));
+            }
+            UiCommand::SetVerificationStandard { standard } => {
+                self.state.reduce(Action::SetVerificationStandard(
+                    VerificationStandard::parse_str(&standard),
+                ));
+            }
+            UiCommand::SetIndependentVerification { enabled } => {
+                self.state
+                    .reduce(Action::SetIndependentVerification(enabled));
+            }
+            UiCommand::ExecuteCalibrationBypass => {
+                self.state.reduce(Action::ExecuteCalibrationBypass);
+            }
+            UiCommand::InstallVcgtAutostart => {
+                let res = install_vcgt_autostart(
+                    &self.state.dispwin_path(),
+                    self.state.display_args.display_index,
+                );
+                let msg = match res {
+                    Ok(p) => format!("Installed login VCGT loader: {}", p.display()),
+                    Err(e) => e,
+                };
+                self.state.reduce(Action::SetNotice(Some(msg)));
+            }
+            UiCommand::StartLiveCcxxMake => {
+                let stem = sanitize_argyll_stem(&self.state.primary_display_name(), "display");
+                let job_dir = self.ensure_job_dir("ccmx");
+                let out = job_dir.join(format!("{stem}.ccmx"));
+                let argv = CcxxMakeArgs {
+                    display_index: self.state.display_args.display_index,
+                    mode_flag: self.state.display_args.mode_flag,
+                    description: format!("{} CCMX", self.state.primary_display_name()),
+                    output_ccmx: out,
+                }
+                .to_argv();
+                self.launch_argyll_tool(
+                    "ccxxmake",
+                    &argv[1..],
+                    Some(job_dir),
+                    ActiveJobKind::Other,
+                );
+            }
+            UiCommand::StartLiveOemInst => {
+                let job_dir = self.ensure_job_dir("oeminst");
+                let argv = OemInstArgs { source_file: None }.to_argv();
+                self.launch_argyll_tool("oeminst", &argv[1..], Some(job_dir), ActiveJobKind::Other);
+            }
             UiCommand::ImportDisplayCcss { path } => {
                 let pb = PathBuf::from(&path);
                 if pb.is_file() {
@@ -995,6 +1203,10 @@ impl AchromaController {
                 self.state.reduce(Action::SetAutoDeployOnPass(enabled));
             }
             UiCommand::StartAutoCalibration => {
+                // Execute Wayland compositor bypass before measuring patches to avoid double-profiling.
+                if self.state.capabilities.wayland.active {
+                    self.state.execute_calibration_bypass();
+                }
                 let stem = self.state.display_args.output_stem.clone();
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::RunningDispcal));
@@ -1015,11 +1227,7 @@ impl AchromaController {
                     Some(job_dir),
                     ActiveJobKind::AutoDispcal { stem },
                 );
-                if let Some(port) = self.state.display_args.web_port
-                    && self.live_job.is_some()
-                {
-                    self.ensure_wayland_dweb_bridge(port);
-                }
+                self.maybe_start_dweb_bridge();
             }
             UiCommand::ConfirmOsdTuningDone => {
                 if self.state.auto_cal_stage == AutoCalStage::WaitingOsdConfirm
@@ -1038,9 +1246,9 @@ impl AchromaController {
                 self.state.active_prompt = None;
                 self.state
                     .reduce(Action::SetAutoCalStage(AutoCalStage::Idle));
-                self.state.reduce(Action::SetNotice(Some(
-                    "Stopped active ArgyllCMS job.".into(),
-                )));
+                let loc = Localizer::new(self.state.locale);
+                self.state
+                    .reduce(Action::SetNotice(Some(loc.text("notice-job-stopped"))));
             }
             // Uniformity
             UiCommand::SetUniformityGridSize { side } => {
@@ -1073,7 +1281,10 @@ impl AchromaController {
             UiCommand::ExportCubeLut { path } => {
                 self.export_cube_lut(Path::new(&path));
             }
-            UiCommand::RescanEnvironment => self.state.reduce(Action::RescanEnvironment),
+            UiCommand::RescanEnvironment => {
+                self.state.reduce(Action::RescanEnvironment);
+                self.sync_vcgt_guard();
+            }
             UiCommand::RecordCalibrationSnapshot => {
                 self.state.reduce(Action::RecordCalibrationSnapshot);
             }
@@ -1081,27 +1292,29 @@ impl AchromaController {
             // Persistent settings
             UiCommand::SetCustomArgyllDir { path } => {
                 self.state.reduce(Action::SetCustomArgyllDir(path));
-                self.state.reduce(Action::SetNotice(Some(
-                    "Saved ArgyllCMS directory and rescanned runtime.".into(),
-                )));
+                self.sync_vcgt_guard();
+                let loc = Localizer::new(self.state.locale);
+                self.state
+                    .reduce(Action::SetNotice(Some(loc.text("notice-argyll-dir-saved"))));
             }
             UiCommand::SetCustomJobsDir { path } => {
                 self.state.reduce(Action::SetCustomJobsDir(path));
-                self.state.reduce(Action::SetNotice(Some(
-                    "Saved session jobs directory.".into(),
-                )));
+                let loc = Localizer::new(self.state.locale);
+                self.state
+                    .reduce(Action::SetNotice(Some(loc.text("notice-jobs-dir-saved"))));
             }
             UiCommand::SetWaylandDwebPort { port } => {
                 self.state.reduce(Action::SetWaylandDwebPort(port));
             }
             UiCommand::SaveDefaultTargets => {
                 self.state.reduce(Action::SaveDefaultTargetsFromCurrent);
-                self.state.reduce(Action::SetNotice(Some(
-                    "Saved current calibration targets as startup defaults.".into(),
-                )));
+                let loc = Localizer::new(self.state.locale);
+                self.state
+                    .reduce(Action::SetNotice(Some(loc.text("notice-defaults-saved"))));
             }
             UiCommand::ResetConfigToDefaults => {
                 self.state.reduce(Action::ResetConfigToDefaults);
+                self.sync_vcgt_guard();
             }
             // Display closed-loop manual steps
             UiCommand::StartLiveDispcal => {
@@ -1109,13 +1322,8 @@ impl AchromaController {
                 let stem = self.state.display_args.output_stem.clone();
                 let job_dir = self.ensure_job_dir(&stem);
                 let argv = self.state.display_args.to_argv();
-                let use_dweb = self.state.display_args.web_port;
                 self.launch_argyll_tool("dispcal", &argv[1..], Some(job_dir), ActiveJobKind::Other);
-                if let Some(port) = use_dweb
-                    && self.live_job.is_some()
-                {
-                    self.ensure_wayland_dweb_bridge(port);
-                }
+                self.maybe_start_dweb_bridge();
             }
             UiCommand::StartLiveDispread => {
                 self.state.verification = Default::default();
@@ -1136,7 +1344,11 @@ impl AchromaController {
             }
             UiCommand::StartLiveDisplayProfcheck => {
                 let stem = self.state.display_args.output_stem.clone();
-                self.start_profcheck(&stem, false);
+                if self.state.independent_verification {
+                    self.start_independent_verification(stem, false);
+                } else {
+                    self.start_profcheck(&stem, None, false);
+                }
             }
             // Printer closed-loop pipeline
             UiCommand::StartLivePrinterTargen => {
@@ -1180,20 +1392,54 @@ impl AchromaController {
             }
             // Scanner closed-loop pipeline
             UiCommand::StartLiveScannerScanin => {
-                let Some(tiff_path) = self.state.scanner.image_path.clone() else {
+                let loc = Localizer::new(self.state.locale);
+                let Some(orig_tiff_path) = self.state.scanner.image_path.clone() else {
                     self.state.reduce(Action::SetNotice(Some(
-                        "Import a 16-bit target TIFF file first before running scanin.".into(),
+                        loc.text("notice-scanner-need-tiff"),
                     )));
                     return self.snapshot();
                 };
                 let Some(ref_path) = self.state.scanner.ref_path.clone() else {
-                    self.state.reduce(Action::SetNotice(Some(
-                        "Select a target reference file (.txt/.cie) before running scanin.".into(),
-                    )));
+                    self.state
+                        .reduce(Action::SetNotice(Some(loc.text("notice-scanner-need-ref"))));
                     return self.snapshot();
                 };
                 let stem = "scanner_target".to_owned();
                 let job_dir = self.ensure_job_dir(&stem);
+                // Honor user-dragged 4-corner fiducial alignment by rectifying the 16-bit TIFF when corners differ from default.
+                let default_corners = [
+                    (0.0625_f32, 0.0714_f32),
+                    (0.9375, 0.0714),
+                    (0.9375, 0.9286),
+                    (0.0625, 0.9286),
+                ];
+                let moved = self
+                    .state
+                    .scanner
+                    .corners_norm
+                    .iter()
+                    .zip(default_corners.iter())
+                    .any(|(&(u, v), &(du, dv))| (u - du).abs() > 0.005 || (v - dv).abs() > 0.005);
+                let tiff_path = if moved
+                    && let Ok(rect_bytes) = rectify_quad_to_16bit_tiff(
+                        &self.state.scanner.image,
+                        self.state.scanner.corners_norm,
+                        0.04,
+                    ) {
+                    let rect_path = job_dir.join("rectified_target.tif");
+                    if std::fs::write(&rect_path, rect_bytes).is_ok() {
+                        self.state.push_log(format!(
+                            "achroma: perspective-rectified user corners -> {}",
+                            rect_path.display()
+                        ));
+                        rect_path
+                    } else {
+                        orig_tiff_path
+                    }
+                } else {
+                    orig_tiff_path
+                };
+
                 let cht_name = self.state.scanner.target_kind.cht_filename();
                 let cht_path = self
                     .argyll_bin_dir()
@@ -1230,12 +1476,14 @@ impl AchromaController {
                 );
             }
             UiCommand::StartLiveSpotread => {
-                let argv = achroma_argyll::SpotReadArgs {
-                    ambient: self.state.spot.ambient_mode,
-                    spectral: true,
-                    display_mode: (!self.state.spot.ambient_mode).then_some('l'),
-                }
-                .to_argv();
+                let argv = self
+                    .state
+                    .spot
+                    .spotread_args(
+                        self.state.display_args.ccss_path.clone(),
+                        self.state.display_args.mode_flag,
+                    )
+                    .to_argv();
                 self.launch_argyll_tool("spotread", &argv[1..], None, ActiveJobKind::Other);
             }
             UiCommand::SendPtyKey { key } => {
@@ -1260,16 +1508,17 @@ impl AchromaController {
                 self.state.reduce(Action::ReplayMockInstrument(fam));
             }
             UiCommand::DownloadOfficialArgyll => {
+                let loc = Localizer::new(self.state.locale);
                 if self.install_rx.is_some() {
                     self.state.reduce(Action::SetNotice(Some(
-                        "ArgyllCMS download already in progress…".into(),
+                        loc.text("notice-argyll-already-running"),
                     )));
                 } else if let Some(entry) = manifest_for_current_target() {
                     let (tx, rx) = mpsc::channel();
                     self.install_rx = Some(rx);
-                    self.state.reduce(Action::SetNotice(Some(format!(
-                        "Downloading ArgyllCMS {} in background…",
-                        entry.version
+                    self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                        "notice-argyll-downloading",
+                        &[("version", FluentValue::from(entry.version))],
                     ))));
                     std::thread::spawn(move || {
                         let res = download_and_install_official_argyll(entry, None)
@@ -1278,7 +1527,7 @@ impl AchromaController {
                     });
                 } else {
                     self.state.reduce(Action::SetNotice(Some(
-                        "No prebuilt official ArgyllCMS archive for this CPU/OS. Install system package or set custom bin directory in Settings.".into(),
+                        loc.text("instruments-manifest-none"),
                     )));
                 }
             }
@@ -1372,6 +1621,11 @@ impl AchromaController {
                 self.state.reduce(Action::SetPrinterInkLimit(limit));
             }
             UiCommand::PrinterSelectRowForRescan { row } => {
+                if self.live_job_label.as_deref() == Some("chartread")
+                    && let Some(job) = self.live_job.as_mut()
+                {
+                    let _ = job.send_raw_keys(b"r");
+                }
                 self.state.reduce(Action::PrinterSelectRowForRescan(row));
             }
             UiCommand::PrinterSimulateStripPass => {
@@ -1381,28 +1635,45 @@ impl AchromaController {
                 self.state.reduce(Action::PrinterSimulateStripSpeedError);
             }
             UiCommand::PrinterCalibrateWhiteTile => {
+                if self.live_job_label.as_deref() == Some("chartread")
+                    && let Some(job) = self.live_job.as_mut()
+                {
+                    let _ = job.send_raw_keys(b" ");
+                }
                 self.state.reduce(Action::PrinterCalibrateWhiteTile);
             }
             UiCommand::ExportColProj { path } => {
                 let mut bundle = self.state.printer.to_bundle();
+                let safe_stem =
+                    sanitize_argyll_stem(&self.state.printer.project_name, "printer_project");
                 if let Some(dir) = &self.state.active_job_dir {
                     for ext in ["ti1", "ti2", "ti3", "icc"] {
-                        let fname = format!("{}.{ext}", self.state.printer.project_name);
+                        let fname = format!("{safe_stem}.{ext}");
                         let fpath = dir.join(&fname);
                         if let Ok(bytes) = std::fs::read(&fpath) {
                             bundle.files.insert(fname, bytes);
                         }
                     }
                 }
+                let loc = Localizer::new(self.state.locale);
                 let msg = match bundle.save_zip(Path::new(&path)) {
-                    Ok(()) => format!("Saved .colproj ({} files): {path}", bundle.files.len() + 1),
-                    Err(e) => format!("Failed to save .colproj: {e}"),
+                    Ok(()) => loc.text_with_args(
+                        "notice-colproj-saved",
+                        &[
+                            ("count", FluentValue::from(bundle.files.len() + 1)),
+                            ("path", FluentValue::from(path)),
+                        ],
+                    ),
+                    Err(e) => loc.text_with_args(
+                        "notice-colproj-failed",
+                        &[("err", FluentValue::from(e.to_string()))],
+                    ),
                 };
                 self.state.reduce(Action::SetNotice(Some(msg)));
             }
             UiCommand::ImportColProj { path } => match ColProjBundle::load_zip(Path::new(&path)) {
                 Ok(bundle) => {
-                    let stem = bundle.manifest.name.clone();
+                    let stem = sanitize_argyll_stem(&bundle.manifest.name, "printer_project");
                     if !bundle.files.is_empty() {
                         let job_dir = self.ensure_job_dir(&stem);
                         let _ = bundle.save_dir(&job_dir);
@@ -1410,22 +1681,16 @@ impl AchromaController {
                     self.state
                         .reduce(Action::PrinterLoadBundle(Box::new(bundle)));
                 }
-                Err(e) => self.state.reduce(Action::SetNotice(Some(format!(
-                    "Failed to load .colproj: {e}"
-                )))),
+                Err(e) => {
+                    let loc = Localizer::new(self.state.locale);
+                    self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                        "notice-colproj-failed",
+                        &[("err", FluentValue::from(e.to_string()))],
+                    ))));
+                }
             },
             UiCommand::ExportUntaggedChartTiff { path } => {
-                let msg = match encode_untagged_16bit_chart_tiff(
-                    self.state.printer.layout.cols_per_row,
-                    self.state.printer.layout.rows_per_page,
-                    24,
-                )
-                .and_then(|bytes| std::fs::write(&path, bytes).map_err(Into::into))
-                {
-                    Ok(()) => format!("Exported untagged 16-bit chart TIFF: {path}"),
-                    Err(e) => format!("TIFF export failed: {e}"),
-                };
-                self.state.reduce(Action::SetNotice(Some(msg)));
+                self.export_real_printer_chart_tiff(Path::new(&path));
             }
             // Scanner
             UiCommand::SetScannerTarget { kind } => {
@@ -1560,24 +1825,59 @@ impl AchromaController {
             UiCommand::DeploySelectedProfile => self.state.reduce(Action::DeploySelectedProfile),
             // Reports
             UiCommand::ExportHtmlReport { path } => {
+                let loc = Localizer::new(self.state.locale);
                 if self.state.verification.patches.is_empty() {
-                    self.state.reduce(Action::SetNotice(Some(
-                        "Run profile verification before exporting the report.".into(),
-                    )));
+                    self.state
+                        .reduce(Action::SetNotice(Some(loc.text("notice-verify-first"))));
                     return self.snapshot();
                 }
                 let html = self.state.build_html_verification_report();
                 let msg = match std::fs::write(&path, html) {
-                    Ok(()) => format!("Saved HTML verification report: {path}"),
+                    Ok(()) => loc
+                        .text_with_args("notice-html-saved", &[("path", FluentValue::from(path))]),
                     Err(e) => format!("HTML export failed: {e}"),
                 };
                 self.state.reduce(Action::SetNotice(Some(msg)));
             }
             UiCommand::ExportHistoryCsv { path } => {
+                let loc = Localizer::new(self.state.locale);
                 let csv = self.state.history_ledger.to_csv();
                 let msg = match std::fs::write(&path, csv) {
-                    Ok(()) => format!("Exported calibration history CSV: {path}"),
+                    Ok(()) => {
+                        loc.text_with_args("notice-csv-saved", &[("path", FluentValue::from(path))])
+                    }
                     Err(e) => format!("CSV export failed: {e}"),
+                };
+                self.state.reduce(Action::SetNotice(Some(msg)));
+            }
+            UiCommand::ExportVerificationCsv { path } => {
+                let loc = Localizer::new(self.state.locale);
+                if self.state.verification.patches.is_empty() {
+                    self.state
+                        .reduce(Action::SetNotice(Some(loc.text("notice-verify-first"))));
+                    return self.snapshot();
+                }
+                let csv = render_verification_csv(&self.state.verification);
+                let msg = match std::fs::write(&path, csv) {
+                    Ok(()) => {
+                        loc.text_with_args("notice-csv-saved", &[("path", FluentValue::from(path))])
+                    }
+                    Err(e) => format!("CSV export failed: {e}"),
+                };
+                self.state.reduce(Action::SetNotice(Some(msg)));
+            }
+            UiCommand::ExportVerificationJson { path } => {
+                let loc = Localizer::new(self.state.locale);
+                if self.state.verification.patches.is_empty() {
+                    self.state
+                        .reduce(Action::SetNotice(Some(loc.text("notice-verify-first"))));
+                    return self.snapshot();
+                }
+                let json = render_verification_json(&self.state.verification);
+                let msg = match std::fs::write(&path, json) {
+                    Ok(()) => loc
+                        .text_with_args("notice-json-saved", &[("path", FluentValue::from(path))]),
+                    Err(e) => format!("JSON export failed: {e}"),
                 };
                 self.state.reduce(Action::SetNotice(Some(msg)));
             }
@@ -1585,7 +1885,14 @@ impl AchromaController {
             UiCommand::StartWirelessServer => match WirelessPatchServer::start("0.0.0.0:0") {
                 Ok(srv) => {
                     let url = srv.lan_url();
-                    self.wireless = Some(srv);
+                    if let Ok(mut guard) = self.wireless.lock() {
+                        *guard = Some(Arc::new(srv));
+                    }
+                    // Enable -dweb port so running dispcal/dispread drives the connected wireless screen!
+                    if self.state.display_args.web_port.is_none() {
+                        self.state.display_args.web_port =
+                            Some(self.state.config.wayland_dweb_port);
+                    }
                     self.state.reduce(Action::SetWirelessServerState {
                         running: true,
                         lan_url: url,
@@ -1596,14 +1903,21 @@ impl AchromaController {
                 )))),
             },
             UiCommand::StopWirelessServer => {
-                self.wireless = None;
+                if let Ok(mut guard) = self.wireless.lock() {
+                    *guard = None;
+                }
+                if !self.state.capabilities.wayland.active {
+                    self.state.display_args.web_port = None;
+                }
                 self.state.reduce(Action::SetWirelessServerState {
                     running: false,
                     lan_url: String::new(),
                 });
             }
             UiCommand::SetWirelessPatchColor { r, g, b } => {
-                if let Some(srv) = self.wireless.as_ref() {
+                if let Ok(guard) = self.wireless.lock()
+                    && let Some(srv) = guard.as_ref()
+                {
                     srv.set_patch(PatchPayload {
                         r,
                         g,
@@ -1677,10 +1991,11 @@ impl AchromaController {
             self.launch_dispread(stem, auto);
             return;
         }
+        let (total_patches, gray_steps) = self.state.resolved_display_patch_count();
         let argv = TargetGenArgs {
             color_space_flag: "-d3".to_owned(),
-            total_patches: 48,
-            gray_steps: 12,
+            total_patches,
+            gray_steps,
             total_ink_limit: None,
             output_stem: stem.clone(),
         }
@@ -1704,14 +2019,29 @@ impl AchromaController {
             ActiveJobKind::Other
         };
         self.launch_argyll_tool("dispread", &argv[1..], Some(job_dir), kind);
-        if let Some(port) = self.state.display_args.web_port
-            && self.live_job.is_some()
-        {
-            self.ensure_wayland_dweb_bridge(port);
-        }
+        self.maybe_start_dweb_bridge();
     }
 
-    fn start_profcheck(&mut self, stem: &str, auto: bool) {
+    fn start_independent_verification(&mut self, stem: String, auto: bool) {
+        let job_dir = self.ensure_job_dir(&stem);
+        let verify_stem = format!("{stem}_verify");
+        let argv = TargetGenArgs {
+            color_space_flag: "-d3".to_owned(),
+            total_patches: 24,
+            gray_steps: 8,
+            total_ink_limit: None,
+            output_stem: verify_stem,
+        }
+        .to_argv();
+        self.launch_argyll_tool(
+            "targen",
+            &argv[1..],
+            Some(job_dir),
+            ActiveJobKind::VerifyTargen { stem, auto },
+        );
+    }
+
+    fn start_profcheck(&mut self, stem: &str, ti3_override: Option<PathBuf>, auto: bool) {
         self.state.verification = Default::default();
         let job_dir = self.ensure_job_dir(stem);
         let icc_path = job_dir.join(format!("{stem}.icc"));
@@ -1719,8 +2049,9 @@ impl AchromaController {
             self.fail_job(err);
             return;
         }
+        let ti3_path = ti3_override.unwrap_or_else(|| job_dir.join(format!("{stem}.ti3")));
         let argv = ProfCheckArgs {
-            ti3_path: job_dir.join(format!("{stem}.ti3")),
+            ti3_path: ti3_path.clone(),
             icc_path: icc_path.clone(),
         }
         .to_argv();
@@ -1730,13 +2061,73 @@ impl AchromaController {
             Some(job_dir),
             ActiveJobKind::Profcheck {
                 icc_path,
+                ti3_path,
                 auto,
                 summary: None,
             },
         );
     }
 
+    fn export_real_printer_chart_tiff(&mut self, output_path: &Path) {
+        let loc = Localizer::new(self.state.locale);
+        let stem = sanitize_argyll_stem(&self.state.printer.project_name, "printer_chart");
+        let job_dir = self.ensure_job_dir(&stem);
+
+        let find_tiff = |dir: &Path| -> Option<PathBuf> {
+            for candidate in [
+                dir.join(format!("{stem}.tif")),
+                dir.join(format!("{stem}_01.tif")),
+                dir.join(format!("{stem}01.tif")),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+                let p = e.path();
+                let name = p.file_name()?.to_string_lossy();
+                (name.starts_with(&stem) && name.ends_with(".tif")).then_some(p)
+            })
+        };
+
+        let mut produced = find_tiff(&job_dir);
+        if produced.is_none()
+            && let Some(bin_dir) = self.argyll_bin_dir()
+        {
+            if !job_dir.join(format!("{stem}.ti1")).is_file() {
+                let targen_exe = resolve_tool_path(&bin_dir, "targen");
+                let argv = self.state.printer.targen_args().to_argv();
+                let _ = std::process::Command::new(&targen_exe)
+                    .args(&argv[1..])
+                    .current_dir(&job_dir)
+                    .output();
+            }
+            let printtarg_exe = resolve_tool_path(&bin_dir, "printtarg");
+            let argv = self.state.printer.printtarg_args().to_argv();
+            let _ = std::process::Command::new(&printtarg_exe)
+                .args(&argv[1..])
+                .current_dir(&job_dir)
+                .output();
+            produced = find_tiff(&job_dir);
+        }
+
+        if let Some(src_tif) = produced {
+            let msg = match std::fs::copy(&src_tif, output_path) {
+                Ok(_) => loc.text_with_args(
+                    "notice-tiff-exported",
+                    &[("path", FluentValue::from(output_path.display().to_string()))],
+                ),
+                Err(e) => format!("TIFF copy failed: {e}"),
+            };
+            self.state.reduce(Action::SetNotice(Some(msg)));
+        } else {
+            self.state
+                .reduce(Action::SetNotice(Some(loc.text("notice-tiff-need-argyll"))));
+        }
+    }
+
     fn export_cube_lut(&mut self, output_path: &Path) {
+        let loc = Localizer::new(self.state.locale);
         // 1. Try ArgyllCMS `collink` when both ArgyllCMS and a real destination ICC file are available
         if let (Some(bin_dir), Some(dst_icc)) = (
             self.argyll_bin_dir(),
@@ -1747,12 +2138,14 @@ impl AchromaController {
             if let Ok(bytes) = self.state.lut3d.source_space.moxcms_profile().encode()
                 && std::fs::write(&src_icc, bytes).is_ok()
             {
+                let cal_sibling = dst_icc.with_extension("cal");
                 let args = ColLinkArgs {
                     src_profile: src_icc,
                     dst_profile: dst_icc,
                     intent_flag: self.state.lut3d.intent.argyll_flag().to_owned(),
                     grid_size: self.state.lut3d.grid_size,
                     output_cube: output_path.to_path_buf(),
+                    cal_file: cal_sibling.is_file().then_some(cal_sibling),
                 };
                 let exe = resolve_tool_path(&bin_dir, "collink");
                 if let Ok(out) = std::process::Command::new(&exe)
@@ -1761,33 +2154,38 @@ impl AchromaController {
                     && out.status.success()
                     && output_path.is_file()
                 {
-                    self.state.reduce(Action::SetNotice(Some(format!(
-                        "Exported {}³ 3D LUT via ArgyllCMS collink: {}",
-                        self.state.lut3d.grid_size,
-                        output_path.display()
+                    self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                        "notice-lut-exported",
+                        &[
+                            ("size", FluentValue::from(self.state.lut3d.grid_size)),
+                            ("path", FluentValue::from(output_path.display().to_string())),
+                        ],
                     ))));
                     return;
                 }
             }
         }
 
-        // 2. Pure-Rust moxcms fallback (works offline and on Android/iOS too!)
+        // 2. Pure-Rust moxcms fallback (bakes VCGT + reports invalid ICC errors explicitly)
         if let Some(parent) = output_path.parent()
             && !parent.as_os_str().is_empty()
         {
             let _ = std::fs::create_dir_all(parent);
         }
-        let cube = generate_cube_lut(
+        let msg = match try_generate_cube_lut(
             &self.state.lut3d,
             self.state.profile_inspector.selected_bytes.as_deref(),
-        );
-        let msg = match std::fs::write(output_path, cube) {
-            Ok(()) => format!(
-                "Exported {}³ 3D LUT (.cube): {}",
-                self.state.lut3d.grid_size,
-                output_path.display()
+        )
+        .and_then(|cube| std::fs::write(output_path, cube).map_err(|e| e.to_string()))
+        {
+            Ok(()) => loc.text_with_args(
+                "notice-lut-exported",
+                &[
+                    ("size", FluentValue::from(self.state.lut3d.grid_size)),
+                    ("path", FluentValue::from(output_path.display().to_string())),
+                ],
             ),
-            Err(e) => format!("3D LUT export failed: {e}"),
+            Err(e) => loc.text_with_args("notice-lut-failed", &[("err", FluentValue::from(e))]),
         };
         self.state.reduce(Action::SetNotice(Some(msg)));
     }
@@ -1843,38 +2241,63 @@ impl AchromaController {
         }
     }
 
-    fn ensure_wayland_dweb_bridge(&mut self, port: u16) {
-        if !self.state.capabilities.wayland.active {
+    fn maybe_start_dweb_bridge(&mut self) {
+        if let Some(port) = self.state.display_args.web_port
+            && self.live_job.is_some()
+        {
+            self.ensure_dweb_bridge(port);
+        }
+    }
+
+    fn ensure_dweb_bridge(&mut self, port: u16) {
+        let has_wireless = self.wireless.lock().ok().is_some_and(|g| g.is_some());
+        if !self.state.capabilities.wayland.active && !has_wireless {
             return;
         }
-        let already_open = self
-            .wayland_patch
-            .lock()
-            .ok()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
-        if !already_open {
-            self.open_wayland_patch_surface();
+        if self.state.capabilities.wayland.active {
+            let already_open = self
+                .wayland_patch
+                .lock()
+                .ok()
+                .map(|g| g.is_some())
+                .unwrap_or(false);
+            if !already_open {
+                self.open_wayland_patch_surface();
+            }
         }
         if let Some(mut old) = self.dweb_bridge.take() {
             old.stop();
         }
         let handle_ref = Arc::clone(&self.wayland_patch);
+        let wireless_ref = Arc::clone(&self.wireless);
         let scale = if self.state.oled_panel_guard {
             0.10
         } else {
             0.35
         };
+        let wireless_scale = self.state.wireless.window_scale;
         let bridge = DwebPatchBridge::start(port, move |r, g, b| {
             if let Ok(guard) = handle_ref.lock()
                 && let Some(win) = guard.as_ref()
             {
                 win.set_patch(r, g, b, scale, 0.0);
             }
+            if let Ok(guard) = wireless_ref.lock()
+                && let Some(srv) = guard.as_ref()
+            {
+                srv.set_patch(PatchPayload {
+                    r,
+                    g,
+                    b,
+                    window_scale: wireless_scale,
+                    bg_gray: 0.0,
+                    sequence: 0,
+                });
+            }
         });
         self.dweb_bridge = Some(bridge);
         self.state.push_log(format!(
-            "achroma: Wayland -dweb:{port} bridge active -> wp_color_management_surface_v1"
+            "achroma: -dweb:{port} bridge active -> Wayland/Wireless patch output"
         ));
     }
 
@@ -1978,41 +2401,43 @@ impl AchromaController {
         work_dir: Option<PathBuf>,
         job_kind: ActiveJobKind,
     ) {
+        let loc = Localizer::new(self.state.locale);
         let bin_dir = match &self.state.argyll_status {
             BinaryAvailability::Ready { bin_dir, .. } => bin_dir.clone(),
             BinaryAvailability::LegacySystemPackage { version, .. } => {
-                self.fail_job(format!(
-                    "ArgyllCMS {version} is below 3.0.0. Install official 3.5.0 in Instruments or Settings."
+                self.fail_job(loc.text_with_args(
+                    "notice-argyll-legacy",
+                    &[("version", FluentValue::from(version.to_string()))],
                 ));
                 return;
             }
             BinaryAvailability::MissingLibrary { library } => {
-                self.fail_job(missing_library_message(
-                    &Localizer::new(self.state.locale),
-                    library,
-                ));
+                self.fail_job(missing_library_message(&loc, library));
                 return;
             }
             BinaryAvailability::Missing => {
-                self.fail_job(format!(
-                    "ArgyllCMS 3.0+ not found. Download/Import ArgyllCMS 3.5.0 or use Mock Replay to preview {tool}."
+                self.fail_job(loc.text_with_args(
+                    "notice-argyll-missing",
+                    &[("tool", FluentValue::from(tool))],
                 ));
                 return;
             }
         };
 
         let exe = resolve_tool_path(&bin_dir, tool);
-        match JobRunner::start_pty(&exe, args, work_dir.as_deref()) {
+        let fd_str = self.android_usb_fd.map(|fd| fd.to_string());
+        let env_pairs: Vec<(&str, &str)> = fd_str
+            .as_deref()
+            .map(|v| vec![("ARGYLL_ANDROID_USB_FD", v)])
+            .unwrap_or_default();
+        match JobRunner::start_pty_with_env(&exe, args, work_dir.as_deref(), &env_pairs) {
             Ok(handle) => {
                 self.live_job = Some(handle);
                 self.live_job_label = Some(tool.to_owned());
                 self.active_job_kind = Some(job_kind);
-                let dir_note = work_dir
-                    .as_ref()
-                    .map(|d| format!(" (cwd: {})", d.display()))
-                    .unwrap_or_default();
-                self.state.reduce(Action::SetNotice(Some(format!(
-                    "Started live ArgyllCMS PTY job: {tool}{dir_note}"
+                self.state.reduce(Action::SetNotice(Some(loc.text_with_args(
+                    "notice-job-started",
+                    &[("tool", FluentValue::from(tool))],
                 ))));
             }
             Err(e) => {
@@ -2267,6 +2692,51 @@ impl AchromaController {
         for key in ALL_UI_FTL_KEYS {
             strings.insert((*key).to_owned(), loc.text(key));
         }
+        let target_k = i64::from(s.display_args.white_point_kelvin.unwrap_or(6500));
+        let current_k = s.live_tuning.cct_kelvin.round() as i64;
+        strings.insert(
+            "hud-hint-cool".to_owned(),
+            loc.text_with_args(
+                "hud-hint-cool",
+                &[
+                    ("current", FluentValue::from(current_k)),
+                    ("target", FluentValue::from(target_k)),
+                ],
+            ),
+        );
+        strings.insert(
+            "hud-hint-warm".to_owned(),
+            loc.text_with_args(
+                "hud-hint-warm",
+                &[
+                    ("current", FluentValue::from(current_k)),
+                    ("target", FluentValue::from(target_k)),
+                ],
+            ),
+        );
+        strings.insert(
+            "scanner-clip-warning".to_owned(),
+            loc.text_with_args(
+                "scanner-clip-warning",
+                &[(
+                    "count",
+                    FluentValue::from(s.scanner.image.audit.clipped_highlight_pixels as i64),
+                )],
+            ),
+        );
+        strings.insert(
+            "scanner-clip-banner".to_owned(),
+            loc.text_with_args(
+                "scanner-clip-banner",
+                &[(
+                    "pct",
+                    FluentValue::from(format!(
+                        "{:.2}",
+                        s.scanner.image.audit.highlight_clip_ratio() * 100.0
+                    )),
+                )],
+            ),
+        );
 
         UiSnapshot {
             snapshot_version: self.snapshot_version,
@@ -2306,6 +2776,19 @@ impl AchromaController {
             display_luminance_nits: s.display_args.white_level_nits,
             display_tone_curve: tone_curve_to_str(s.display_args.tone_curve),
             display_quality: quality_to_str(s.display_args.quality).to_owned(),
+            display_mode_flag: s
+                .display_args
+                .mode_flag
+                .map(|c| c.to_string())
+                .unwrap_or_default(),
+            display_patch_count: s.display_patch_count,
+            display_colprof_algorithm: colprof_algo_to_str(s.display_colprof_algorithm).to_owned(),
+            verification_standard: s.verification_standard.slug().to_owned(),
+            independent_verification: s.independent_verification,
+            tuning_is_live: s.tuning_is_live,
+            spot_is_live: s.spot_is_live,
+            scanner_is_demo: s.scanner_is_demo,
+            vcgt_guard_supported: s.capabilities.supports_vcgt_tray_guard,
             display_ccss_path: s
                 .display_args
                 .ccss_path
@@ -2367,6 +2850,8 @@ impl AchromaController {
             verify_mean_de: s.verification.mean_de,
             verify_p95_de: s.verification.p95_de,
             verify_max_de: s.verification.max_de,
+            verify_rms_de: s.verification.rms_de,
+            verify_gray_max_dc: s.verification.gray_max_dc,
             verify_worst_patch: s.verification.worst_patch_id.clone(),
             verify_passed: s.verification.passed,
             wayland: s.capabilities.wayland.clone(),
@@ -2408,6 +2893,7 @@ impl AchromaController {
             scanner_image_height: s.scanner.image.height,
             scanner_image_bpp: s.scanner.image.audit.bits_per_sample,
             scanner_clip_pct: (s.scanner.image.audit.highlight_clip_ratio() * 100.0) as f32,
+            scanner_clipped_pixels: s.scanner.image.audit.clipped_highlight_pixels,
             scanner_flagged_patches: s.scanner.flagged_patches.clone(),
             scanner_ref_path: s.scanner.ref_path.as_ref().map(|p| p.display().to_string()),
             spot_ambient_mode: s.spot.ambient_mode,
@@ -2434,6 +2920,9 @@ impl AchromaController {
             profile_compare_label: s.profile_inspector.compare_label.clone(),
             profile_class: sel.profile_class.clone(),
             profile_color_space: sel.color_space.clone(),
+            profile_icc_version: sel.icc_version.clone(),
+            profile_rendering_intent: sel.rendering_intent.clone(),
+            profile_luminance_nits: sel.luminance_nits,
             profile_size_bytes: sel.file_size_bytes,
             profile_has_vcgt: sel.has_vcgt,
             profile_has_mhc2: sel.has_mhc2,
@@ -2441,6 +2930,7 @@ impl AchromaController {
             profile_srgb_pct: sel.gamut.map(|g| g.srgb_coverage_pct),
             profile_p3_pct: sel.gamut.map(|g| g.p3_coverage_pct),
             profile_adobe_pct: sel.gamut.map(|g| g.adobe_rgb_coverage_pct),
+            profile_rec2020_pct: sel.gamut.map(|g| g.rec2020_coverage_pct),
             profile_tags: sel.tag_signatures.clone(),
             deploy_plan: s.current_deploy_plan(),
             history_entries,
@@ -2579,6 +3069,16 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "display-ccss-clear",
     "display-ccmx-wizard",
     "display-ccmx-example",
+    "display-ccmx-live",
+    "display-oeminst",
+    "display-mode-flag",
+    "display-patch-count",
+    "display-colprof-algo",
+    "display-verify-standard",
+    "display-independent-verify",
+    "display-bypass-now",
+    "display-export-verify-csv",
+    "display-export-verify-json",
     "display-wizard-start",
     "display-wizard-osd-done",
     "display-wizard-cancel",
@@ -2622,7 +3122,14 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "hud-cct",
     "hud-de",
     "hud-rgb-gain",
+    "hud-hint-cool",
+    "hud-hint-warm",
     "hud-hint-ok",
+    "hud-osd-black",
+    "hud-osd-white-point",
+    "hud-osd-white-level",
+    "hud-osd-check-all",
+    "hud-waiting-live",
     "printer-title",
     "printer-breadcrumb",
     "printer-resume-note",
@@ -2660,6 +3167,8 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "scanner-margin-up",
     "scanner-loupe-label",
     "scanner-input-ok",
+    "scanner-clip-warning",
+    "scanner-clip-banner",
     "spot-title",
     "spot-section-live",
     "spot-swatch-measured",
@@ -2736,7 +3245,41 @@ const ALL_UI_FTL_KEYS: &[&str] = &[
     "settings-jobs-path",
     "settings-dweb-port",
     "settings-about-body",
+    "shell-menu-title",
+    "shell-inspector-toggle",
+    "menu-preferences",
+    "menu-hud",
+    "menu-rescan",
+    "menu-quit",
+    "onboarding-title",
+    "onboarding-body",
+    "profiles-search-placeholder",
+    "profiles-builtin-p3",
+    "profiles-builtin-srgb",
+    "profiles-vcgt-autostart",
+    "profiles-tags-label",
+    "profiles-icc-version",
+    "intent-perceptual",
+    "intent-relative",
+    "intent-absolute",
+    "color-space-gray",
+    "curve-native",
+    "curve-pq",
+    "curve-hlg",
+    "badge-sample-data",
+    "badge-live-data",
+    "tray-vcgt-active",
+    "tray-vcgt-paused",
 ];
+
+fn colprof_algo_to_str(a: ColProfAlgorithm) -> &'static str {
+    match a {
+        ColProfAlgorithm::SingleCurveMatrix => "single_curve_matrix",
+        ColProfAlgorithm::CurvesMatrix => "curves_matrix",
+        ColProfAlgorithm::XyzLut => "xyz_lut",
+        ColProfAlgorithm::LabLut => "lab_lut",
+    }
+}
 
 fn missing_library_message(loc: &Localizer, library: &str) -> String {
     if library == "libXss.so.1" {
@@ -3012,6 +3555,172 @@ END"#,
         });
         let cube_text = std::fs::read_to_string(&lut_path).unwrap();
         assert!(cube_text.contains("LUT_3D_SIZE 17"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cross_platform_ftl_header_and_dto_parity() {
+        use std::collections::BTreeSet;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+
+        // 1. All 3 copies of achroma_ffi.h must remain byte-for-byte identical.
+        let h_core = std::fs::read(root.join("crates/achroma-ffi/include/achroma_ffi.h")).unwrap();
+        let h_mac = std::fs::read(
+            root.join("apps/macos-swiftui/Sources/CAchromaFFI/include/achroma_ffi.h"),
+        )
+        .unwrap();
+        let h_ios =
+            std::fs::read(root.join("apps/ios-swiftui/Sources/CAchromaFFI/include/achroma_ffi.h"))
+                .unwrap();
+        assert_eq!(h_core, h_mac, "macOS achroma_ffi.h drifted from core");
+        assert_eq!(h_core, h_ios, "iOS achroma_ffi.h drifted from core");
+
+        // 2. en-US and zh-CN FTL bundles must expose the exact same key set.
+        let parse_ftl_keys = |path: PathBuf| -> BTreeSet<String> {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter_map(|line| {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with('#') {
+                        return None;
+                    }
+                    t.split_once('=').map(|(k, _)| k.trim().to_owned())
+                })
+                .collect()
+        };
+        let en_keys = parse_ftl_keys(root.join("locales/en-US/main.ftl"));
+        let zh_keys = parse_ftl_keys(root.join("locales/zh-CN/main.ftl"));
+        assert_eq!(en_keys, zh_keys, "en-US and zh-CN FTL key sets diverged");
+
+        // 3. Snapshot strings must have zero missing keys and zero raw Fluent `{$` placeholders.
+        let tmp = std::env::temp_dir().join(format!("achroma-parity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
+        for _ in 0..2 {
+            let snap = ctrl.snapshot();
+            for (k, v) in &snap.strings {
+                assert_ne!(k, v, "untranslated FTL key: {k}");
+                assert!(
+                    !v.contains("{$"),
+                    "unresolved Fluent placeholder in {k}: {v}"
+                );
+            }
+            ctrl.dispatch(UiCommand::ToggleLocale);
+        }
+
+        // 4. Every Swift & C# UiSnapshot DTO field must exist in serialized Rust UiSnapshot JSON!
+        let json_val = serde_json::to_value(ctrl.snapshot()).unwrap();
+        let json_obj = json_val.as_object().unwrap();
+
+        let extract_swift_snapshot_fields = |path: PathBuf| -> Vec<String> {
+            let src = std::fs::read_to_string(path).unwrap();
+            let start = src.find("struct UiSnapshotDTO").unwrap();
+            let body = &src[start..];
+            let end = body.find("func t(").unwrap();
+            body[..end]
+                .lines()
+                .filter_map(|l| {
+                    let t = l.trim();
+                    t.strip_prefix("let ")
+                        .and_then(|rest| rest.split(':').next())
+                        .map(|name| name.trim().to_owned())
+                })
+                .collect()
+        };
+        for rel in [
+            "apps/macos-swiftui/Sources/AchromaMac/AchromaCore.swift",
+            "apps/ios-swiftui/Sources/AchromaIOS/AchromaIOSCore.swift",
+        ] {
+            let fields = extract_swift_snapshot_fields(root.join(rel));
+            assert!(
+                fields.len() > 50,
+                "failed to parse Swift DTO fields in {rel}"
+            );
+            for f in fields {
+                assert!(
+                    json_obj.contains_key(&f),
+                    "Swift DTO field `{f}` in {rel} is missing from Rust UiSnapshot JSON"
+                );
+            }
+        }
+
+        let cs_src =
+            std::fs::read_to_string(root.join("apps/windows-winui3/AchromaNative.cs")).unwrap();
+        let cs_start = cs_src.find("class UiSnapshotDto").unwrap();
+        let cs_end = cs_src[cs_start..].find("public string T(").unwrap();
+        let mut cs_count = 0_usize;
+        for line in cs_src[cs_start..cs_start + cs_end].lines() {
+            if let Some(idx) = line.find("[JsonPropertyName(\"") {
+                let rest = &line[idx + 19..];
+                if let Some(end_q) = rest.find('"') {
+                    let field = &rest[..end_q];
+                    cs_count += 1;
+                    assert!(
+                        json_obj.contains_key(field),
+                        "WinUI C# DTO field `{field}` is missing from Rust UiSnapshot JSON"
+                    );
+                }
+            }
+        }
+        assert!(cs_count > 50, "failed to parse C# DTO fields");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn exports_verification_csv_and_json_and_tracks_independent_flag() {
+        let tmp = std::env::temp_dir().join(format!("achroma-verify-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut ctrl = AchromaController::new_with_data_dir(Some(tmp.clone()));
+        let snap = ctrl.dispatch(UiCommand::SetIndependentVerification { enabled: true });
+        assert!(snap.independent_verification);
+
+        let lab = achroma_color::Lab {
+            l: 100.0,
+            a: 0.0,
+            b: 0.0,
+        };
+        ctrl.state
+            .verification
+            .patches
+            .push(achroma_color::PatchVerification {
+                id: "=DANGEROUS".into(),
+                delta_e_2000: 0.42,
+                target_rgb: [255, 255, 255],
+                measured_rgb: [254, 255, 255],
+                target_lab: lab,
+                measured_lab: lab,
+            });
+        ctrl.state.verification.worst_patch_id = "=DANGEROUS".into();
+        ctrl.state.verification.mean_de = 0.42;
+        ctrl.state.verification.p95_de = 0.42;
+        ctrl.state.verification.max_de = 0.42;
+        ctrl.state.verification.passed = true;
+
+        let csv_p = tmp.join("verify.csv");
+        let json_p = tmp.join("verify.json");
+        ctrl.dispatch(UiCommand::ExportVerificationCsv {
+            path: csv_p.display().to_string(),
+        });
+        ctrl.dispatch(UiCommand::ExportVerificationJson {
+            path: json_p.display().to_string(),
+        });
+        let csv_text = std::fs::read_to_string(&csv_p).unwrap();
+        assert!(
+            csv_text.contains("'=DANGEROUS"),
+            "CSV formula injection not neutralized: {csv_text}"
+        );
+        let json_text = std::fs::read_to_string(&json_p).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+        assert_eq!(parsed["passed"], true);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

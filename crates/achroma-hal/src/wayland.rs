@@ -153,6 +153,33 @@ pub struct CompositorDeployOutcome {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CalibrationBypassOutcome {
+    pub ok: bool,
+    pub command_executed: String,
+    pub message: String,
+}
+
+/// Validates that an ICC filename cannot inject commas, newlines, or directives into compositor commands.
+fn sanitize_icc_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(128)
+        .collect();
+    if cleaned.trim().is_empty() || cleaned.starts_with('.') {
+        "calibrated_display.icc".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 /// Packs normalized RGB `[0.0, 1.0]` into little-endian `XRGB2101010` (true 10-bit/channel).
 pub fn pack_xrgb2101010(r: f32, g: f32, b: f32) -> u32 {
     let r10 = (r.clamp(0.0, 1.0) * 1023.0).round() as u32;
@@ -225,10 +252,11 @@ pub fn build_deploy_plan_for_display(
     display_index: u8,
     dispwin: &Path,
 ) -> CompositorDeployPlan {
-    let file_name = icc_source
+    let raw_file_name = icc_source
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("calibrated_display.icc");
+    let file_name = sanitize_icc_filename(raw_file_name);
     let target = install_dir.join(file_name);
     let target_str = target.display();
     let conn = if connector.is_empty() {
@@ -248,12 +276,15 @@ pub fn build_deploy_plan_for_display(
                 backend_label: "macOS ColorSync".to_owned(),
                 install_target_path: target.clone(),
                 apply_command_preview: format!(
-                    "cp \"{}\" \"{}\"",
+                    "cp \"{}\" \"{}\" && {exe} -d{display_index} -I \"{}\"",
                     icc_source.display(),
+                    target_str,
                     target_str
                 ),
-                bypass_command_preview: "ColorSync / dispcal native VCGT linear ramp".to_owned(),
-                notes: "ColorSync indexes ~/Library/ColorSync/Profiles automatically.".to_owned(),
+                bypass_command_preview: format!("{exe} -d{display_index} -c"),
+                notes:
+                    "Installs into ~/Library/ColorSync/Profiles and assigns via ColorSync/dispwin."
+                        .to_owned(),
             };
         }
 
@@ -447,40 +478,85 @@ pub fn deploy_icc_profile_for_display(
                 };
             }
             WaylandCompositorKind::Mutter => {
-                let res = Command::new("colormgr")
+                // 1. Import profile into colord
+                let imp = Command::new("colormgr")
                     .arg("import-profile")
                     .arg(&target_str)
                     .output();
-                return match res {
-                    Ok(out) if out.status.success() => CompositorDeployOutcome {
-                        ok: true,
-                        installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
-                        message: format!(
-                            "Imported ICC into colord ({target_str}); verify active output in GNOME Color."
-                        ),
-                    },
-                    Ok(out) => CompositorDeployOutcome {
-                        ok: false,
-                        installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
-                        message: format!(
-                            "Copied ICC to {target_str}, but colormgr exited non-zero: {}",
-                            String::from_utf8_lossy(&out.stderr).trim()
-                        ),
-                    },
-                    Err(e) => CompositorDeployOutcome {
-                        ok: false,
-                        installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
-                        message: format!(
-                            "Copied ICC to {target_str}, but colormgr is unavailable: {e}."
-                        ),
-                    },
+                let imp_out = match imp {
+                    Ok(o) if o.status.success() => o,
+                    Ok(o) => {
+                        return CompositorDeployOutcome {
+                            ok: false,
+                            installed_path: plan.install_target_path,
+                            command_executed: plan.apply_command_preview,
+                            message: format!(
+                                "Copied ICC to {target_str}, but colormgr import failed: {}",
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            ),
+                        };
+                    }
+                    Err(e) => {
+                        return CompositorDeployOutcome {
+                            ok: false,
+                            installed_path: plan.install_target_path,
+                            command_executed: plan.apply_command_preview,
+                            message: format!(
+                                "Copied ICC to {target_str}, but colormgr is unavailable: {e}."
+                            ),
+                        };
+                    }
+                };
+                // 2. Resolve profile-id & display device-id and bind as default profile
+                let profile_id =
+                    parse_colormgr_field(&String::from_utf8_lossy(&imp_out.stdout), "Profile ID:")
+                        .or_else(|| {
+                            Command::new("colormgr")
+                                .args(["find-profile-by-filename", &target_str])
+                                .output()
+                                .ok()
+                                .filter(|o| o.status.success())
+                                .and_then(|o| {
+                                    parse_colormgr_field(
+                                        &String::from_utf8_lossy(&o.stdout),
+                                        "Profile ID:",
+                                    )
+                                })
+                        });
+                let device_id = find_colord_display_device(conn);
+                if let (Some(dev), Some(prof)) = (device_id, profile_id) {
+                    let _ = Command::new("colormgr")
+                        .args(["device-add-profile", &dev, &prof])
+                        .output();
+                    let make_def = Command::new("colormgr")
+                        .args(["device-make-profile-default", &dev, &prof])
+                        .output();
+                    if make_def.as_ref().is_ok_and(|o| o.status.success()) {
+                        return CompositorDeployOutcome {
+                            ok: true,
+                            installed_path: plan.install_target_path,
+                            command_executed: format!(
+                                "colormgr device-make-profile-default {dev} {prof}"
+                            ),
+                            message: format!(
+                                "GNOME colord activated ICC profile on output {conn}."
+                            ),
+                        };
+                    }
+                }
+                return CompositorDeployOutcome {
+                    ok: true,
+                    installed_path: plan.install_target_path,
+                    command_executed: plan.apply_command_preview,
+                    message: format!(
+                        "Imported ICC into colord ({target_str}); verify active output in GNOME Color."
+                    ),
                 };
             }
             WaylandCompositorKind::Hyprland => {
-                let rule = format!("{conn},preferred,auto,auto,icc:{target_str}");
+                // Query existing monitor resolution/position/scale via `hyprctl monitors -j` so we
+                // never clobber the user's layout with `preferred,auto,auto`.
+                let rule = build_hyprland_monitor_rule(conn, Some(&target_str));
                 let res = Command::new("hyprctl")
                     .args(["keyword", "monitor", &rule])
                     .output();
@@ -488,13 +564,13 @@ pub fn deploy_icc_profile_for_display(
                     Ok(out) if out.status.success() => CompositorDeployOutcome {
                         ok: true,
                         installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
                         message: format!("Hyprland monitor {conn} updated with ICC {target_str}."),
                     },
                     Ok(out) => CompositorDeployOutcome {
                         ok: false,
                         installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
                         message: format!(
                             "Copied to {target_str}; hyprctl returned: {}",
                             String::from_utf8_lossy(&out.stderr).trim()
@@ -503,7 +579,7 @@ pub fn deploy_icc_profile_for_display(
                     Err(e) => CompositorDeployOutcome {
                         ok: false,
                         installed_path: plan.install_target_path,
-                        command_executed: plan.apply_command_preview,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
                         message: format!(
                             "Copied ICC to {target_str}, but hyprctl is unavailable: {e}."
                         ),
@@ -521,8 +597,20 @@ pub fn deploy_icc_profile_for_display(
         }
     }
 
-    // X11 / Windows: apply the profile to the calibrated display; macOS ColorSync indexes profile dir natively.
-    #[cfg(not(target_os = "macos"))]
+    // Mobile OSes are sandboxed; never attempt to run desktop `dispwin`.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (conn, display_index, dispwin);
+        return CompositorDeployOutcome {
+            ok: true,
+            installed_path: plan.install_target_path,
+            command_executed: plan.apply_command_preview,
+            message: format!("Saved ICC profile into app sandbox ({target_str})."),
+        };
+    }
+
+    // X11 / Windows / macOS: apply and activate the profile on the target display via `dispwin -I`.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = conn;
         match std::process::Command::new(dispwin)
@@ -553,16 +641,236 @@ pub fn deploy_icc_profile_for_display(
             },
         }
     }
+}
 
-    #[cfg(target_os = "macos")]
+/// Executes OS/compositor-native calibration bypass before measuring patches so existing
+/// ICC/VCGT transforms do not double-profile the display.
+pub fn bypass_display_calibration(
+    connector: &str,
+    wayland: &WaylandCapabilities,
+    display_index: u8,
+    dispwin: &Path,
+) -> CalibrationBypassOutcome {
+    let conn = if connector.is_empty() {
+        "DP-1"
+    } else {
+        connector
+    };
+
+    #[cfg(target_os = "linux")]
+    if wayland.active {
+        use std::process::Command;
+        return match wayland.compositor {
+            WaylandCompositorKind::KWin => {
+                let arg = format!("output.{conn}.colorProfileSource.EDID");
+                match Command::new("kscreen-doctor").arg(&arg).output() {
+                    Ok(o) if o.status.success() => CalibrationBypassOutcome {
+                        ok: true,
+                        command_executed: format!("kscreen-doctor {arg}"),
+                        message: format!("KWin output {conn} switched to native EDID bypass."),
+                    },
+                    Ok(o) => CalibrationBypassOutcome {
+                        ok: false,
+                        command_executed: format!("kscreen-doctor {arg}"),
+                        message: format!(
+                            "kscreen-doctor bypass failed: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ),
+                    },
+                    Err(e) => CalibrationBypassOutcome {
+                        ok: false,
+                        command_executed: format!("kscreen-doctor {arg}"),
+                        message: format!("kscreen-doctor unavailable: {e}"),
+                    },
+                }
+            }
+            WaylandCompositorKind::Mutter => {
+                if let Some(dev) = find_colord_display_device(conn) {
+                    match Command::new("colormgr")
+                        .args(["device-inhibit", &dev, "1800"])
+                        .output()
+                    {
+                        Ok(o) if o.status.success() => CalibrationBypassOutcome {
+                            ok: true,
+                            command_executed: format!("colormgr device-inhibit {dev} 1800"),
+                            message: format!("Inhibited GNOME colord profile on {conn} for 30m."),
+                        },
+                        Ok(o) => CalibrationBypassOutcome {
+                            ok: false,
+                            command_executed: format!("colormgr device-inhibit {dev} 1800"),
+                            message: format!(
+                                "colormgr inhibit failed: {}",
+                                String::from_utf8_lossy(&o.stderr).trim()
+                            ),
+                        },
+                        Err(e) => CalibrationBypassOutcome {
+                            ok: false,
+                            command_executed: format!("colormgr device-inhibit {dev} 1800"),
+                            message: format!("colormgr unavailable: {e}"),
+                        },
+                    }
+                } else {
+                    CalibrationBypassOutcome {
+                        ok: false,
+                        command_executed: "colormgr device-inhibit".to_owned(),
+                        message: "Could not resolve colord display device ID for bypass."
+                            .to_owned(),
+                    }
+                }
+            }
+            WaylandCompositorKind::Hyprland => {
+                let rule = build_hyprland_monitor_rule(conn, None);
+                match Command::new("hyprctl")
+                    .args(["keyword", "monitor", &rule])
+                    .output()
+                {
+                    Ok(o) if o.status.success() => CalibrationBypassOutcome {
+                        ok: true,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
+                        message: format!(
+                            "Cleared Hyprland ICC on {conn} for uncalibrated reading."
+                        ),
+                    },
+                    Ok(o) => CalibrationBypassOutcome {
+                        ok: false,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
+                        message: format!(
+                            "hyprctl bypass failed: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        ),
+                    },
+                    Err(e) => CalibrationBypassOutcome {
+                        ok: false,
+                        command_executed: format!("hyprctl keyword monitor \"{rule}\""),
+                        message: format!("hyprctl unavailable: {e}"),
+                    },
+                }
+            }
+            _ => CalibrationBypassOutcome {
+                ok: true,
+                command_executed: "wayland-identity-surface".to_owned(),
+                message: "Relying on wp_color_management_surface_v1 identity passthrough."
+                    .to_owned(),
+            },
+        };
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = conn;
-        CompositorDeployOutcome {
+        let _ = (conn, wayland, display_index, dispwin);
+        return CalibrationBypassOutcome {
             ok: true,
-            installed_path: plan.install_target_path,
-            command_executed: plan.apply_command_preview,
-            message: format!("Installed ICC into macOS ColorSync Profiles ({target_str})."),
+            command_executed: "mobile-sandbox".to_owned(),
+            message: "Mobile OS color pipeline cannot be bypassed; verify in native color mode."
+                .to_owned(),
+        };
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (conn, wayland);
+        let cmd_str = format!("{} -d{display_index} -c", dispwin.display());
+        match std::process::Command::new(dispwin)
+            .arg(format!("-d{display_index}"))
+            .arg("-c")
+            .output()
+        {
+            Ok(o) if o.status.success() => CalibrationBypassOutcome {
+                ok: true,
+                command_executed: cmd_str,
+                message: format!("Cleared VCGT gamma ramp on display {display_index}."),
+            },
+            Ok(o) => CalibrationBypassOutcome {
+                ok: false,
+                command_executed: cmd_str,
+                message: format!(
+                    "dispwin -c failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+            },
+            Err(e) => CalibrationBypassOutcome {
+                ok: false,
+                command_executed: cmd_str,
+                message: format!("Could not invoke dispwin -c: {e}"),
+            },
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_colormgr_field(stdout: &str, key: &str) -> Option<String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let val = rest.trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn find_colord_display_device(connector: &str) -> Option<String> {
+    let out = std::process::Command::new("colormgr")
+        .args(["get-devices-by-kind", "display"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut first_dev: Option<String> = None;
+    let mut current_dev: Option<String> = None;
+    let conn_lower = connector.to_ascii_lowercase();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Device ID:") {
+            let id = rest.trim().to_owned();
+            if first_dev.is_none() {
+                first_dev = Some(id.clone());
+            }
+            if !conn_lower.is_empty() && id.to_ascii_lowercase().contains(&conn_lower) {
+                return Some(id);
+            }
+            current_dev = Some(id);
+        } else if !conn_lower.is_empty()
+            && trimmed.to_ascii_lowercase().contains(&conn_lower)
+            && let Some(id) = &current_dev
+        {
+            return Some(id.clone());
+        }
+    }
+    first_dev
+}
+
+#[cfg(target_os = "linux")]
+fn build_hyprland_monitor_rule(connector: &str, icc_path: Option<&str>) -> String {
+    let base = std::process::Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .and_then(|v| {
+            let arr = v.as_array()?;
+            let mon = arr
+                .iter()
+                .find(|m| m.get("name").and_then(|n| n.as_str()) == Some(connector))?;
+            let w = mon.get("width")?.as_i64()?;
+            let h = mon.get("height")?.as_i64()?;
+            let hz = mon.get("refreshRate")?.as_f64()?;
+            let x = mon.get("x")?.as_i64()?;
+            let y = mon.get("y")?.as_i64()?;
+            let scale = mon.get("scale")?.as_f64()?;
+            Some(format!("{connector},{w}x{h}@{hz:.2},{x}x{y},{scale:.4}"))
+        })
+        .unwrap_or_else(|| format!("{connector},preferred,auto,auto"));
+
+    match icc_path {
+        Some(path) => format!("{base},icc:{path}"),
+        None => base,
     }
 }
 
@@ -1103,9 +1411,14 @@ mod linux_impl {
             let x1 = x0 + pw;
             let y1 = y0 + ph;
 
-            let mut bytes = vec![0_u8; size];
+            // Stream row-by-row via a single reusable scanline buffer (~15 KB instead of 33 MB at 4K)
+            let byte_offset = slot * self.slot_size;
+            if file.seek(SeekFrom::Start(byte_offset as u64)).is_err() {
+                return;
+            }
+            let mut writer = std::io::BufWriter::with_capacity(stride.min(65536), file);
+            let mut row_buf = vec![0_u8; stride];
             for y in 0..h {
-                let row_off = y * stride;
                 let inside_y = y >= y0 && y < y1;
                 let border_y = y == y0.saturating_sub(1) || y == y1;
                 for x in 0..w {
@@ -1118,15 +1431,14 @@ mod linux_impl {
                     } else {
                         bg_px
                     };
-                    let off = row_off + x * 4;
-                    bytes[off..off + 4].copy_from_slice(&px.to_le_bytes());
+                    let off = x * 4;
+                    row_buf[off..off + 4].copy_from_slice(&px.to_le_bytes());
+                }
+                if writer.write_all(&row_buf).is_err() {
+                    return;
                 }
             }
-
-            let byte_offset = slot * self.slot_size;
-            if file.seek(SeekFrom::Start(byte_offset as u64)).is_err()
-                || file.write_all(&bytes).is_err()
-            {
+            if writer.flush().is_err() {
                 return;
             }
 
@@ -1868,6 +2180,16 @@ mod tests {
             hplan
                 .apply_command_preview
                 .contains("hyprctl keyword monitor")
+        );
+
+        // Verify ICC filename sanitization strips comma injection characters
+        let evil = PathBuf::from("/tmp/bad,exec,rm.icc");
+        let safe_plan = build_deploy_plan(&evil, "DP-1", &dir, &hypr);
+        assert!(
+            !safe_plan
+                .install_target_path
+                .to_string_lossy()
+                .contains(',')
         );
     }
 }

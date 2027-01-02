@@ -1,9 +1,14 @@
 //! ICC v2/v4 inspection using `moxcms` plus raw binary tag extraction for `vcgt` and `MHC2`,
 //! real RGB chromaticity primaries, white point CCT, gamut coverage, and sampled TRC curves.
 
-use crate::cie::{Xy, Xyz, correlated_color_temp};
+use crate::cie::{
+    D50_XYZ, Xy, Xyz, bradford_adapt, correlated_color_temp, invert_3x3, mat3_mul_vec3,
+};
 use crate::gamut::{GamutMetrics, compute_gamut_metrics};
-use moxcms::{ColorProfile, DataColorSpace, ProfileClass, ToneReprCurve};
+use moxcms::{
+    ColorProfile, DataColorSpace, Layout, ProfileClass, RenderingIntent, ToneReprCurve,
+    TransformOptions,
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use thiserror::Error;
@@ -35,6 +40,24 @@ pub enum VcgtCurve {
 }
 
 impl VcgtCurve {
+    /// Evaluates the VCGT curve at normalized `[0.0, 1.0]` RGB input and returns VCGT-encoded `[0.0, 1.0]` RGB.
+    pub fn evaluate_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Table { red, green, blue } => [
+                sample_1d_lut(red, rgb[0]),
+                sample_1d_lut(green, rgb[1]),
+                sample_1d_lut(blue, rgb[2]),
+            ],
+            Self::Formula { gamma, min, max } => {
+                let eval = |ch: usize| {
+                    let x = rgb[ch].clamp(0.0, 1.0);
+                    (min[ch] + (max[ch] - min[ch]) * x.powf(gamma[ch].max(0.1))).clamp(0.0, 1.0)
+                };
+                [eval(0), eval(1), eval(2)]
+            }
+        }
+    }
+
     /// Samples the VCGT curve into 3 channels of `samples` points for 1D TRC plotting.
     pub fn sample_channels(&self, samples: usize) -> [Vec<f32>; 3] {
         let n = samples.max(2);
@@ -60,11 +83,33 @@ impl VcgtCurve {
     }
 }
 
+fn sample_1d_lut(table: &[f32], x: f32) -> f32 {
+    if table.is_empty() {
+        return x.clamp(0.0, 1.0);
+    }
+    if table.len() == 1 {
+        return table[0].clamp(0.0, 1.0);
+    }
+    let pos = x.clamp(0.0, 1.0) * (table.len() - 1) as f32;
+    let lo = (pos.floor() as usize).min(table.len() - 1);
+    let hi = (lo + 1).min(table.len() - 1);
+    let frac = pos - lo as f32;
+    (table[lo] * (1.0 - frac) + table[hi] * frac).clamp(0.0, 1.0)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IccSummary {
     pub description: String,
     pub profile_class: String,
     pub color_space: String,
+    #[serde(default)]
+    pub icc_version: String,
+    #[serde(default)]
+    pub rendering_intent: String,
+    #[serde(default)]
+    pub luminance_nits: Option<f64>,
+    #[serde(default)]
+    pub has_chad: bool,
     pub file_size_bytes: usize,
     pub has_vcgt: bool,
     pub has_mhc2: bool,
@@ -74,6 +119,8 @@ pub struct IccSummary {
     pub cct_kelvin: Option<f64>,
     pub gamut: Option<GamutMetrics>,
     pub trc_curves: Option<[Vec<f32>; 3]>,
+    #[serde(default)]
+    pub vcgt_curves: Option<[Vec<f32>; 3]>,
     pub tag_signatures: Vec<String>,
     pub vcgt: Option<VcgtCurve>,
 }
@@ -102,29 +149,112 @@ pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
         .find(|t| t.signature == "vcgt")
         .and_then(|t| parse_vcgt_tag(bytes, t.offset, t.size));
 
+    let chad_raw = tags
+        .iter()
+        .find(|t| t.signature == "chad")
+        .and_then(|t| parse_chad_tag(bytes, t.offset, t.size));
+    // Validate that `chad` is a real PCS adaptation matrix (maps native white -> D50 with
+    // positive inverted D50 white point), guarding against emitters that write raw cone matrices.
+    let chad_inv = chad_raw.and_then(|m| {
+        let inv = invert_3x3(m)?;
+        let wp = mat3_mul_vec3(inv, [D50_XYZ.x, D50_XYZ.y, D50_XYZ.z]);
+        let xy = Xyz {
+            x: wp[0],
+            y: wp[1],
+            z: wp[2],
+        }
+        .to_xy()?;
+        let valid_diag = m[0][0] > 0.3
+            && (0.6..=1.4).contains(&m[1][1])
+            && m[2][2] > 0.2
+            && m[1][0].abs() < 0.45
+            && m[0][1].abs() < 0.45;
+        let valid_wp = wp[0] > 0.2
+            && wp[1] > 0.5
+            && wp[2] > 0.2
+            && (0.15..=0.60).contains(&xy.x)
+            && (0.15..=0.60).contains(&xy.y);
+        (valid_diag && valid_wp).then_some(inv)
+    });
+    let luminance_nits = tags
+        .iter()
+        .find(|t| t.signature == "lumi")
+        .and_then(|t| parse_xyz_tag(bytes, t.offset, t.size))
+        .map(|xyz| xyz.y)
+        .filter(|y| y.is_finite() && *y > 0.0);
+
+    let icc_version = format!("{}.{}.{}", bytes[8], bytes[9] >> 4, bytes[9] & 0x0F);
+    let rendering_intent = match u32::from_be_bytes([bytes[64], bytes[65], bytes[66], bytes[67]]) {
+        0 => "Perceptual",
+        1 => "Relative Colorimetric",
+        2 => "Saturation",
+        3 => "Absolute Colorimetric",
+        _ => "Unknown",
+    }
+    .to_owned();
+
+    // Recover true display white point: in ICC v4 `wtpt` is D50 and `chad` carries the adaptation;
+    // in ICC v2 (and moxcms defaults) `wtpt` is already the native display illuminant (e.g., D65).
+    let wp_src = profile.media_white_point.unwrap_or(profile.white_point);
+    let wp_raw = Xyz {
+        x: wp_src.x,
+        y: wp_src.y,
+        z: wp_src.z,
+    };
+    let is_near_d50 = (wp_raw.x - D50_XYZ.x).abs() < 0.01
+        && (wp_raw.y - D50_XYZ.y).abs() < 0.01
+        && (wp_raw.z - D50_XYZ.z).abs() < 0.01;
+    let wp_native = if let Some(inv) = chad_inv
+        && is_near_d50
+    {
+        let v = mat3_mul_vec3(inv, [wp_raw.x, wp_raw.y, wp_raw.z]);
+        Xyz {
+            x: v[0],
+            y: v[1],
+            z: v[2],
+        }
+    } else {
+        wp_raw
+    };
+
+    let unadapt = |xyz: Xyz| -> Xyz {
+        if let Some(inv) = chad_inv {
+            let v = mat3_mul_vec3(inv, [xyz.x, xyz.y, xyz.z]);
+            Xyz {
+                x: v[0],
+                y: v[1],
+                z: v[2],
+            }
+        } else if !is_near_d50 && wp_native.y > 0.1 {
+            bradford_adapt(xyz, D50_XYZ, wp_native)
+        } else {
+            xyz
+        }
+    };
+
     let description = extract_profile_description(&profile);
 
-    // Extract RGB primaries chromaticity when colorants are populated (non-zero matrix profiles)
-    let r_xy = Xyz {
+    // Extract unadapted display RGB primaries when matrix colorants exist (undoing D50 PCS adaptation).
+    let r_xy = unadapt(Xyz {
         x: profile.red_colorant.x,
         y: profile.red_colorant.y,
         z: profile.red_colorant.z,
-    }
+    })
     .to_xy();
-    let g_xy = Xyz {
+    let g_xy = unadapt(Xyz {
         x: profile.green_colorant.x,
         y: profile.green_colorant.y,
         z: profile.green_colorant.z,
-    }
+    })
     .to_xy();
-    let b_xy = Xyz {
+    let b_xy = unadapt(Xyz {
         x: profile.blue_colorant.x,
         y: profile.blue_colorant.y,
         z: profile.blue_colorant.z,
-    }
+    })
     .to_xy();
 
-    let primaries_xy = match (r_xy, g_xy, b_xy) {
+    let mut primaries_xy = match (r_xy, g_xy, b_xy) {
         (Some(r), Some(g), Some(b))
             if r.x > 0.01 && g.y > 0.01 && b.y > 0.001 && (r.x - b.x).abs() > 0.05 =>
         {
@@ -133,30 +263,33 @@ pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
         _ => None,
     };
 
-    let wp_src = profile.media_white_point.unwrap_or(profile.white_point);
-    let white_point_xy = Xyz {
-        x: wp_src.x,
-        y: wp_src.y,
-        z: wp_src.z,
+    // Fallback for LUT-based RGB profiles (XyzLut / LabLut without rXYZ/gXYZ/bXYZ tags):
+    // sample pure R, G, B through the profile into linear Rec.2020 -> XYZ to recover chromaticity primaries.
+    if primaries_xy.is_none() && profile.color_space == DataColorSpace::Rgb {
+        primaries_xy = sample_lut_rgb_primaries(&profile);
     }
-    .to_xy();
+
+    let white_point_xy = wp_native.to_xy();
     let cct_kelvin = white_point_xy.map(correlated_color_temp);
     let gamut = primaries_xy.as_ref().map(|p| compute_gamut_metrics(p));
 
-    let trc_curves = if let Some(v) = &vcgt {
-        Some(v.sample_channels(64))
-    } else if let (Some(rt), Some(gt), Some(bt)) =
+    let vcgt_curves = vcgt.as_ref().map(|v| v.sample_channels(64));
+    let trc_curves = if let (Some(rt), Some(gt), Some(bt)) =
         (&profile.red_trc, &profile.green_trc, &profile.blue_trc)
     {
         Some([sample_trc(rt, 64), sample_trc(gt, 64), sample_trc(bt, 64)])
     } else {
-        None
+        vcgt_curves.clone()
     };
 
     Ok(IccSummary {
         description,
         profile_class: format_profile_class(profile.profile_class),
         color_space: format_color_space(profile.color_space),
+        icc_version,
+        rendering_intent,
+        luminance_nits,
+        has_chad: chad_inv.is_some(),
         file_size_bytes: bytes.len(),
         has_vcgt: vcgt.is_some() || tags.iter().any(|t| t.signature == "vcgt"),
         has_mhc2,
@@ -166,9 +299,82 @@ pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
         cct_kelvin,
         gamut,
         trc_curves,
+        vcgt_curves,
         tag_signatures,
         vcgt,
     })
+}
+
+fn parse_chad_tag(bytes: &[u8], offset: usize, size: usize) -> Option<[[f64; 3]; 3]> {
+    if offset.checked_add(size)? > bytes.len() || size < 44 {
+        return None;
+    }
+    let data = &bytes[offset..offset + size];
+    if &data[0..4] != b"sf32" {
+        return None;
+    }
+    let mut m = [[0.0_f64; 3]; 3];
+    for idx in 0..9 {
+        let b = 8 + idx * 4;
+        let raw = i32::from_be_bytes([data[b], data[b + 1], data[b + 2], data[b + 3]]);
+        m[idx / 3][idx % 3] = f64::from(raw) / 65536.0;
+    }
+    Some(m)
+}
+
+fn parse_xyz_tag(bytes: &[u8], offset: usize, size: usize) -> Option<Xyz> {
+    if offset.checked_add(size)? > bytes.len() || size < 20 {
+        return None;
+    }
+    let data = &bytes[offset..offset + size];
+    if &data[0..4] != b"XYZ " {
+        return None;
+    }
+    let read = |b: usize| -> f64 {
+        f64::from(i32::from_be_bytes([
+            data[b],
+            data[b + 1],
+            data[b + 2],
+            data[b + 3],
+        ])) / 65536.0
+    };
+    Some(Xyz {
+        x: read(8),
+        y: read(12),
+        z: read(16),
+    })
+}
+
+fn sample_lut_rgb_primaries(profile: &ColorProfile) -> Option<[Xy; 3]> {
+    // Transform pure device RGB into linear Rec.2020 (wide gamut) to avoid clipping P3/AdobeRGB primaries.
+    let mut dst_lin = ColorProfile::new_bt2020();
+    dst_lin.red_trc = Some(ToneReprCurve::Parametric(vec![1.0]));
+    dst_lin.green_trc = Some(ToneReprCurve::Parametric(vec![1.0]));
+    dst_lin.blue_trc = Some(ToneReprCurve::Parametric(vec![1.0]));
+    let opts = TransformOptions {
+        rendering_intent: RenderingIntent::RelativeColorimetric,
+        ..Default::default()
+    };
+    let tx = profile
+        .create_transform_f32(Layout::Rgb, &dst_lin, Layout::Rgb, opts)
+        .ok()?;
+    let src = [1.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let mut out = [0.0_f32; 9];
+    tx.transform(&src, &mut out).ok()?;
+    // Linear Rec.2020 -> D65 XYZ matrix
+    let to_xy = |r: f32, g: f32, b: f32| -> Option<Xy> {
+        let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+        Xyz {
+            x: 0.6369580 * r + 0.1446169 * g + 0.1688810 * b,
+            y: 0.2627002 * r + 0.6779981 * g + 0.0593017 * b,
+            z: 0.0000000 * r + 0.0280727 * g + 1.0609851 * b,
+        }
+        .to_xy()
+    };
+    let r = to_xy(out[0], out[1], out[2])?;
+    let g = to_xy(out[3], out[4], out[5])?;
+    let b = to_xy(out[6], out[7], out[8])?;
+    (r.x > 0.01 && g.y > 0.01 && b.y > 0.001 && (r.x - b.x).abs() > 0.05).then_some([r, g, b])
 }
 
 fn extract_profile_description(profile: &ColorProfile) -> String {
@@ -433,5 +639,44 @@ mod tests {
         );
         let sampled = parsed.sample_channels(16);
         assert_eq!(sampled[0].len(), 16);
+
+        // Verify chad unadaptation recovers true D65 (~6504K) white point and accurate Display P3 primaries
+        let p3_bytes = ColorProfile::new_display_p3().encode().unwrap();
+        let p3_sum = inspect_icc_bytes(&p3_bytes).unwrap();
+        let cct = p3_sum.cct_kelvin.unwrap();
+        assert!(
+            (cct - 6504.0).abs() < 120.0,
+            "ICC v4 Display P3 white point should unadapt to ~6504K, got {cct}"
+        );
+        let gamut = p3_sum.gamut.unwrap();
+        assert!(
+            (gamut.p3_coverage_pct - 100.0).abs() < 0.5,
+            "Display P3 coverage should be ~100%, got {}",
+            gamut.p3_coverage_pct
+        );
+
+        // Also test a real spec-compliant ICC v4 profile with D65->D50 Bradford `chad` and D50 `wtpt`
+        let mut v4_p3 = ColorProfile::new_display_p3();
+        v4_p3.media_white_point = Some(moxcms::Xyzd::new(D50_XYZ.x, D50_XYZ.y, D50_XYZ.z));
+        v4_p3.chromatic_adaptation = Some(moxcms::Matrix3d {
+            v: [
+                [1.0478112, 0.0228866, -0.0501270],
+                [0.0295424, 0.9904844, -0.0170491],
+                [-0.0092345, 0.0150436, 0.7521316],
+            ],
+        });
+        let v4_bytes = v4_p3.encode().unwrap();
+        let v4_sum = inspect_icc_bytes(&v4_bytes).unwrap();
+        assert!(v4_sum.has_chad);
+        assert!(
+            (v4_sum.cct_kelvin.unwrap() - 6504.0).abs() < 60.0,
+            "ICC v4 chad-inverted whitepoint should be ~6504K, got {:?}",
+            v4_sum.cct_kelvin
+        );
+        assert!(
+            (v4_sum.gamut.unwrap().p3_coverage_pct - 100.0).abs() < 0.5,
+            "ICC v4 Display P3 coverage should be ~100%, got {}",
+            v4_sum.gamut.unwrap().p3_coverage_pct
+        );
     }
 }

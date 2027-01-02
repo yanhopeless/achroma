@@ -12,18 +12,35 @@ android {
         applicationId = "dev.achroma.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.3.2"
+        versionCode = 17
+        versionName = "1.4.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("ACHROMA_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("ACHROMA_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("ACHROMA_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("ACHROMA_KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
-            // Debug signing keeps sideloadable APKs zero-friction for open-source releases.
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // Uses release keystore when ACHROMA_KEYSTORE_PATH is configured; falls back to debug for local dev builds.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

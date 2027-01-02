@@ -7,10 +7,14 @@ pub mod history;
 pub mod report;
 
 pub use config::{
-    AchromaConfig, create_session_job_dir, default_app_data_dir, utc_compact_stamp, utc_now_iso8601,
+    AchromaConfig, atomic_write, create_session_job_dir, default_app_data_dir,
+    detect_system_locale, utc_compact_stamp, utc_now_iso8601,
 };
 pub use history::{CalibrationHistoryEntry, CalibrationHistoryLedger};
-pub use report::{HtmlReportInput, render_self_contained_html_report};
+pub use report::{
+    HtmlReportInput, render_self_contained_html_report, render_verification_csv,
+    render_verification_json,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -37,7 +41,12 @@ pub enum SessionError {
     Tiff(#[from] tiff::TiffError),
     #[error("missing manifest.toml in .colproj archive")]
     MissingManifest,
+    #[error(".colproj archive exceeds safety size cap")]
+    ArchiveTooLarge,
 }
+
+const MAX_COLPROJ_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_COLPROJ_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectKind {
@@ -163,19 +172,24 @@ impl ColProjBundle {
     }
 
     pub fn save_zip(&self, path: &Path) -> Result<(), SessionError> {
-        let file = File::create(path)?;
-        let mut zip = ZipWriter::new(file);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let mut bytes = Vec::new();
+        {
+            let mut zip = ZipWriter::new(Cursor::new(&mut bytes));
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-        let manifest_toml = toml::to_string_pretty(&self.manifest)?;
-        zip.start_file("manifest.toml", opts)?;
-        zip.write_all(manifest_toml.as_bytes())?;
+            let manifest_toml = toml::to_string_pretty(&self.manifest)?;
+            zip.start_file("manifest.toml", opts)?;
+            zip.write_all(manifest_toml.as_bytes())?;
 
-        for (rel, data) in &self.files {
-            zip.start_file(rel, opts)?;
-            zip.write_all(data)?;
+            for (rel, data) in &self.files {
+                if is_safe_rel_path(rel) {
+                    zip.start_file(rel, opts)?;
+                    zip.write_all(data)?;
+                }
+            }
+            zip.finish()?;
         }
-        zip.finish()?;
+        atomic_write(path, &bytes)?;
         Ok(())
     }
 
@@ -184,18 +198,34 @@ impl ColProjBundle {
         let mut archive = ZipArchive::new(file)?;
         let mut manifest: Option<ProjectManifest> = None;
         let mut files = BTreeMap::new();
+        let mut total_read = 0_u64;
 
         for i in 0..archive.len() {
-            let mut entry = archive.by_index(i)?;
+            let entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
             let name = entry.name()?.into_owned();
             if !is_safe_rel_path(&name) {
                 continue;
             }
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
+            let cap = MAX_COLPROJ_ENTRY_BYTES
+                .min(MAX_COLPROJ_TOTAL_BYTES.saturating_sub(total_read))
+                .saturating_add(1);
+            entry.take(cap).read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_COLPROJ_ENTRY_BYTES
+                || total_read.saturating_add(buf.len() as u64) > MAX_COLPROJ_TOTAL_BYTES
+            {
+                return Err(SessionError::ArchiveTooLarge);
+            }
+            total_read = total_read.saturating_add(buf.len() as u64);
+
             if name == "manifest.toml" {
                 let text = String::from_utf8_lossy(&buf);
-                manifest = Some(toml::from_str(&text)?);
+                let mut parsed: ProjectManifest = toml::from_str(&text)?;
+                parsed.name = sanitize_project_name(&parsed.name);
+                manifest = Some(parsed);
             } else {
                 files.insert(name, buf);
             }
@@ -205,6 +235,27 @@ impl ColProjBundle {
             manifest: manifest.ok_or(SessionError::MissingManifest)?,
             files,
         })
+    }
+
+    pub fn load_dir(dir: &Path) -> Result<Self, SessionError> {
+        let manifest_text = fs::read_to_string(dir.join("manifest.toml"))
+            .map_err(|_| SessionError::MissingManifest)?;
+        let mut manifest: ProjectManifest = toml::from_str(&manifest_text)?;
+        manifest.name = sanitize_project_name(&manifest.name);
+        let mut files = BTreeMap::new();
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                    && name != "manifest.toml"
+                    && let Ok(bytes) = fs::read(&p)
+                {
+                    files.insert(name.to_owned(), bytes);
+                }
+            }
+        }
+        Ok(Self { manifest, files })
     }
 
     pub fn save_dir(&self, dir: &Path) -> Result<(), SessionError> {
@@ -225,9 +276,29 @@ impl ColProjBundle {
     }
 }
 
+fn sanitize_project_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_start_matches('-').trim_matches('_');
+    if trimmed.is_empty() {
+        "printer_project".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn is_safe_rel_path(rel: &str) -> bool {
     let p = Path::new(rel);
-    if p.is_absolute() || rel.is_empty() {
+    if p.is_absolute() || rel.is_empty() || rel.contains(':') {
         return false;
     }
     p.components()
@@ -316,5 +387,52 @@ mod tests {
         assert!(tiff_bytes.len() > 200);
         // Little-endian TIFF magic ("II*\0")
         assert_eq!(&tiff_bytes[0..2], b"II");
+    }
+
+    #[test]
+    fn rejects_traversal_and_sanitizes_manifest_and_roundtrips_dir() {
+        let tmp = std::env::temp_dir().join(format!("achroma-sess-sec-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let zip_path = tmp.join("evil.colproj");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zw.start_file("manifest.toml", opts).unwrap();
+            let mut manifest = ColProjBundle::new_printer_job(
+                "placeholder",
+                PrinterColorSpace::Rgb,
+                "A4",
+                10,
+                10,
+                1,
+            )
+            .manifest;
+            manifest.name = "--evil/name".to_owned();
+            zw.write_all(toml::to_string_pretty(&manifest).unwrap().as_bytes())
+                .unwrap();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"nope").unwrap();
+            zw.start_file("safe.ti2", opts).unwrap();
+            zw.write_all(b"CTI2\n").unwrap();
+            zw.finish().unwrap();
+        }
+
+        let loaded = ColProjBundle::load_zip(&zip_path).unwrap();
+        assert_eq!(loaded.manifest.name, "evil_name");
+        assert!(!loaded.files.contains_key("../escape.txt"));
+        assert_eq!(
+            loaded.files.get("safe.ti2").map(Vec::as_slice),
+            Some(&b"CTI2\n"[..])
+        );
+
+        let dir_path = tmp.join("dir_proj");
+        loaded.save_dir(&dir_path).unwrap();
+        let reloaded = ColProjBundle::load_dir(&dir_path).unwrap();
+        assert_eq!(loaded, reloaded);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

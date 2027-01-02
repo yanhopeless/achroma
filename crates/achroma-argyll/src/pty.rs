@@ -32,6 +32,15 @@ mod native {
             args: &[String],
             working_dir: Option<&Path>,
         ) -> Result<Self, PtyError> {
+            Self::spawn_with_env(program, args, working_dir, &[])
+        }
+
+        pub fn spawn_with_env(
+            program: &Path,
+            args: &[String],
+            working_dir: Option<&Path>,
+            env_vars: &[(&str, &str)],
+        ) -> Result<Self, PtyError> {
             let pty_system = native_pty_system();
             let pair = pty_system
                 .openpty(PtySize {
@@ -45,6 +54,9 @@ mod native {
             let mut cmd = CommandBuilder::new(program);
             for arg in args {
                 cmd.arg(arg);
+            }
+            for &(k, v) in env_vars {
+                cmd.env(k, v);
             }
             if let Some(dir) = working_dir {
                 cmd.cwd(dir);
@@ -86,8 +98,15 @@ mod native {
 
         pub fn kill(&mut self) -> Result<(), PtyError> {
             if self.child.try_wait()?.is_none() {
-                self.child.kill()?;
-                self.child.wait()?;
+                let _ = self.child.kill();
+                // Bounded non-hanging reap so UI threads never deadlock on stuck grandchildren
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+                while std::time::Instant::now() < deadline {
+                    if self.child.try_wait()?.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
             }
             Ok(())
         }
@@ -104,9 +123,18 @@ mod native {
 
     impl ArgyllPtySession {
         pub fn spawn(
+            program: &Path,
+            args: &[String],
+            working_dir: Option<&Path>,
+        ) -> Result<Self, PtyError> {
+            Self::spawn_with_env(program, args, working_dir, &[])
+        }
+
+        pub fn spawn_with_env(
             _program: &Path,
             _args: &[String],
             _working_dir: Option<&Path>,
+            _env_vars: &[(&str, &str)],
         ) -> Result<Self, PtyError> {
             Err(PtyError::Spawn(
                 "Local ArgyllCMS PTY subprocesses are unavailable in the iOS sandbox; use Wireless Patch Receiver or a desktop companion."

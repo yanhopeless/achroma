@@ -71,11 +71,13 @@ fun AchromaApp(
 
     // Poll background PTY job or archive installer
     LaunchedEffect(liveJob, installing) {
+        var lastVer = snap.optLong("snapshot_version", 0)
         while (liveJob || installing) {
             delay(180)
-            val prevVer = snap.optLong("snapshot_version", 0)
             val next = withContext(Dispatchers.IO) { session.pollJob() }
-            if (next.optLong("snapshot_version", 0) != prevVer) {
+            val nextVer = next.optLong("snapshot_version", 0)
+            if (nextVer != lastVer) {
+                lastVer = nextVer
                 onUpdate(next)
             }
         }
@@ -535,7 +537,7 @@ private fun DisplayScreen(
                 )
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("srgb_d65" to "sRGB", "display_p3" to "P3", "soft_proof_d50" to "D50", "native" to "Native").forEach { (id, lbl) ->
+                listOf("srgb_d65" to "sRGB", "display_p3" to "P3", "soft_proof_d50" to "D50", "native" to snap.str("curve-native", "Native")).forEach { (id, lbl) ->
                     FilterChip(
                         selected = snap.optString("preset") == id,
                         onClick = { sendObj(JSONObject().put("type", "apply_display_preset").put("preset", id)) },
@@ -578,6 +580,10 @@ private fun DisplayScreen(
             DrawListCanvas(
                 drawListJson = remember(snapVer) { session.chartJson("display_cie", 600f, 220f) },
                 modifier = Modifier.fillMaxWidth().height(210.dp)
+            )
+            DrawListCanvas(
+                drawListJson = remember(snapVer) { session.chartJson("display_trc", 600f, 180f) },
+                modifier = Modifier.fillMaxWidth().height(170.dp)
             )
             DrawListCanvas(
                 drawListJson = remember(snapVer) { session.chartJson("delta_e_heatmap", 600f, 108f) },
@@ -658,7 +664,7 @@ private fun PrinterScreen(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("rgb" to "RGB", "cmyk" to "CMYK", "gray" to "Gray").forEach { (sp, lbl) ->
+                listOf("rgb" to "RGB", "cmyk" to "CMYK", "grayscale" to snap.str("color-space-gray", "Grayscale")).forEach { (sp, lbl) ->
                     FilterChip(
                         selected = snap.optString("printer_color_space").equals(sp, ignoreCase = true),
                         onClick = { sendObj(JSONObject().put("type", "set_printer_color_space").put("space", sp)) },
@@ -716,9 +722,31 @@ private fun ScannerScreen(
                 "${snap.optString("scanner_image_label")} · ${snap.optInt("scanner_image_width")}×${snap.optInt("scanner_image_height")} ${snap.optInt("scanner_image_bpp")}-bit · ${snap.optString("scanner_target_cht")} · Zoom ${(snap.optDouble("scanner_zoom", 1.0) * 100).toInt()}%",
                 style = MaterialTheme.typography.bodySmall
             )
+            val clippedPx = snap.optLong("scanner_clipped_pixels", 0L)
+            Text(
+                if (clippedPx > 0L) "${snap.str("scanner-clip-banner", "Highlight clipping")} ($clippedPx px)"
+                else snap.str("scanner-input-ok", "16-bit Linear · No Clipping"),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (clippedPx > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = onPickTiff) { Text(snap.str("scanner-action-import-tiff", "Import TIFF")) }
                 OutlinedButton(onClick = onPickRef) { Text(snap.str("scanner-action-import-ref", "Ref")) }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val curTarget = snap.optString("scanner_target_kind", "It872Reflective")
+                listOf(
+                    "it8_7_2" to ("It872Reflective" to "IT8.7/2"),
+                    "it8_7_1" to ("It871Transmissive" to "IT8.7/1"),
+                    "cc24" to ("ColorChecker24" to "CC 24"),
+                    "ccsg" to ("ColorCheckerSg" to "CC SG")
+                ).forEach { (code, pair) ->
+                    FilterChip(
+                        selected = curTarget == pair.first,
+                        onClick = { sendObj(JSONObject().put("type", "set_scanner_target").put("kind", code)) },
+                        label = { Text(pair.second) }
+                    )
+                }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val panMode = snap.optBoolean("scanner_pan_mode", false)
@@ -740,6 +768,9 @@ private fun ScannerScreen(
                 }
                 OutlinedButton(onClick = { sendObj(JSONObject().put("type", "adjust_scanner_shrink").put("delta", -0.05)) }) {
                     Text(snap.str("scanner-margin-down", "-5%"))
+                }
+                OutlinedButton(onClick = { sendObj(JSONObject().put("type", "adjust_scanner_shrink").put("delta", 0.05)) }) {
+                    Text(snap.str("scanner-margin-up", "+5%"))
                 }
                 OutlinedButton(onClick = { send("scanner_reset_view") }) {
                     Text(snap.str("scanner-action-reset-view", "Reset"))
@@ -889,7 +920,7 @@ private fun ProfilesScreen(
                 Text(snap.str("profiles-section-lut3d", "3D LUT (.cube) Generator"), style = MaterialTheme.typography.titleMedium)
                 Text(snap.str("profiles-lut-note", ""), style = MaterialTheme.typography.bodySmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("rec709" to "Rec.709", "srgb" to "sRGB", "display_p3" to "P3", "rec2020" to "Rec.2020").forEach { (id, lbl) ->
+                    listOf("rec709" to "Rec.709", "srgb" to "sRGB", "display_p3" to "P3", "adobe_rgb" to "Adobe RGB", "rec2020" to "Rec.2020", "rec2020_pq" to "Rec.2020 PQ").forEach { (id, lbl) ->
                         FilterChip(
                             selected = snap.optString("lut_source_space", "rec709") == id,
                             onClick = { sendObj(JSONObject().put("type", "set_lut_source_space").put("space", id)) },
@@ -905,7 +936,11 @@ private fun ProfilesScreen(
                             label = { Text("${sz}³") }
                         )
                     }
-                    listOf("perceptual" to "Perceptual", "relative" to "Relative", "absolute" to "Absolute").forEach { (id, lbl) ->
+                    listOf(
+                        "perceptual" to snap.str("intent-perceptual", "Perceptual"),
+                        "relative" to snap.str("intent-relative", "Relative"),
+                        "absolute" to snap.str("intent-absolute", "Absolute")
+                    ).forEach { (id, lbl) ->
                         FilterChip(
                             selected = snap.optString("lut_intent", "relative") == id,
                             onClick = { sendObj(JSONObject().put("type", "set_lut_intent").put("intent", id)) },
@@ -925,7 +960,7 @@ private fun ProfilesScreen(
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(snap.str("profiles-section-inspector", "ICC Inspector"), style = MaterialTheme.typography.titleMedium)
             Text(
-                "${snap.optString("profile_selected_label")} · ${snap.optString("profile_class")}/${snap.optString("profile_color_space")} · ${snap.optInt("profile_size_bytes")} B",
+                "${snap.optString("profile_selected_label")} · ICC ${snap.optString("profile_icc_version", "4.3")} · ${snap.optString("profile_class")}/${snap.optString("profile_color_space")} · ${snap.optInt("profile_size_bytes")} B",
                 style = MaterialTheme.typography.bodySmall
             )
             val cmpLbl = snap.optString("profile_compare_label", "")
@@ -1016,6 +1051,9 @@ private fun InstrumentsScreen(
                     FilledTonalButton(onClick = {
                         sendObj(JSONObject().put("type", "set_wireless_patch_color").put("r", 0.5).put("g", 0.5).put("b", 0.5))
                     }) { Text(snap.str("wireless-patch-gray", "50%")) }
+                    FilledTonalButton(onClick = {
+                        sendObj(JSONObject().put("type", "set_wireless_patch_color").put("r", 1.0).put("g", 0.0).put("b", 0.0))
+                    }) { Text(snap.str("wireless-patch-red", "Red")) }
                 }
             }
             if (wirelessOn) {
@@ -1099,7 +1137,7 @@ private fun SettingsScreen(
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(snap.str("app-version", "Achroma v1.1.0"), style = MaterialTheme.typography.titleMedium)
+            Text(snap.str("app-version", "Achroma v1.4.0"), style = MaterialTheme.typography.titleMedium)
             Text(snap.str("settings-about-body", ""), style = MaterialTheme.typography.bodySmall)
         }
     }

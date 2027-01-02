@@ -9,6 +9,7 @@
 /apps/android-compose/app/src/main/jniLibs
 /dist
 /Cargo.lock
+/apps/linux-adwaita/Cargo.lock
 *.colproj
 *.ti1
 *.ti2

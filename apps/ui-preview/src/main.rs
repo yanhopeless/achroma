@@ -34,6 +34,9 @@ fn main() {
     );
     let vp_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let loupe = render_loupe_rgba(&buf, src_w, src_h, 1200, 900, 128);
+    assert_eq!((tile.width, tile.height), (1280, 800));
+    assert_eq!(tile.rgba8.len(), 1280 * 800 * 4);
+    assert_eq!((loupe.width, loupe.height), (128, 128));
     println!(
         "[M0 Viewport] 4800x3200 RGB16 -> {}x{} RGBA8 in {:.2} ms | loupe {}x{}",
         tile.width, tile.height, vp_ms, loupe.width, loupe.height
@@ -41,6 +44,8 @@ fn main() {
 
     // 2. Gamut coverage & scientific charts
     let gm = compute_gamut_metrics(&DISPLAY_P3_PRIMARIES);
+    assert!(gm.p3_coverage_pct > 99.0);
+    assert!(gm.srgb_coverage_pct > 99.0);
     let cie = build_cie_plot(
         640.0,
         480.0,
@@ -64,6 +69,10 @@ fn main() {
         &["B04".into()],
         Some(0),
     );
+    assert!(!cie.ops.is_empty());
+    assert!(!trc.ops.is_empty());
+    assert!(!strips.ops.is_empty());
+    assert!(!scanner.ops.is_empty());
     println!(
         "[v0.1-v0.3 Charts] P3={:.1}% sRGB={:.1}% | CIE={} TRC={} Strips={} Scanner={}",
         gm.p3_coverage_pct,
@@ -85,6 +94,17 @@ fn main() {
     );
     bundle.record_strip_accepted("A");
     let tiff = encode_untagged_16bit_chart_tiff(12, 8, 8).unwrap();
+    assert_eq!(&tiff[0..2], b"II");
+    assert_eq!(
+        bundle
+            .manifest
+            .strip_progress
+            .as_ref()
+            .unwrap()
+            .completed_rows
+            .len(),
+        1
+    );
     println!(
         "[v0.2 Session] .colproj {} ({} completed) | untagged 16-bit TIFF={} bytes",
         bundle.manifest.name,
@@ -100,6 +120,10 @@ fn main() {
         ("ColorMunki", MOCK_COLORMUNKI_DIAL_PROMPT),
     ] {
         let events = replay_transcript(sample);
+        assert!(
+            !events.is_empty(),
+            "mock transcript {name} produced zero events"
+        );
         println!("[v0.1 PTY:{name}] parsed {} events", events.len());
     }
 
@@ -113,6 +137,8 @@ fn main() {
         bg_gray: 0.0,
         sequence: 0,
     });
+    assert!(server.current_patch().sequence >= 1);
+    assert!(server.lan_url().contains("?token="));
     println!(
         "[v0.4 NetPatch] listening on http://{} (seq={})",
         server.local_addr(),

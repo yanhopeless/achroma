@@ -50,11 +50,14 @@ pub fn install_argyll_archive(
     target_bin_dir: &Path,
     expected_sha256: Option<&str>,
 ) -> Result<InstallReport, InstallError> {
+    let meta = fs::metadata(archive_path)?;
+    if meta.len() > MAX_EXTRACT_BYTES {
+        return Err(InstallError::ArchiveTooLarge);
+    }
     let bytes = fs::read(archive_path)?;
     let actual_sha = sha256_hex(&bytes);
     if let Some(hex) = expected_sha256
-        && !hex.trim().is_empty()
-        && !verify_sha256_hex(&bytes, hex)
+        && (hex.trim().is_empty() || !verify_sha256_hex(&bytes, hex))
     {
         return Err(InstallError::ChecksumMismatch);
     }
@@ -63,28 +66,55 @@ pub fn install_argyll_archive(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| target_bin_dir.to_path_buf());
-    fs::create_dir_all(target_bin_dir)?;
-    fs::create_dir_all(root_dir.join("ref"))?;
-    fs::create_dir_all(root_dir.join("usb"))?;
+    // Stage extraction into a temporary sibling directory so a corrupt/truncated archive
+    // never leaves a half-overwritten runtime directory.
+    let staging_root = root_dir.join(format!(".staging_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging_root);
+    let staging_bin = staging_root.join("bin");
+    fs::create_dir_all(&staging_bin)?;
+    fs::create_dir_all(staging_root.join("ref"))?;
+    fs::create_dir_all(staging_root.join("usb"))?;
 
     let lower = archive_path
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
 
-    let (extracted_bins, extracted_refs) = if lower.ends_with(".zip") {
-        extract_zip_payload(&bytes, &root_dir, target_bin_dir)?
+    let extract_res = if lower.ends_with(".zip") {
+        extract_zip_payload(&bytes, &staging_root, &staging_bin)
     } else if lower.ends_with(".tgz") || lower.ends_with(".tar.gz") {
-        extract_tgz_payload(&bytes, &root_dir, target_bin_dir)?
+        extract_tgz_payload(&bytes, &staging_root, &staging_bin)
     } else {
-        return Err(InstallError::UnsupportedFormat(
+        Err(InstallError::UnsupportedFormat(
             archive_path.display().to_string(),
-        ));
+        ))
     };
 
-    if extracted_bins == 0 {
-        return Err(InstallError::NoBinariesFound);
+    let (extracted_bins, extracted_refs) = match extract_res {
+        Ok(counts) if counts.0 > 0 => counts,
+        Ok(_) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(InstallError::NoBinariesFound);
+        }
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(err);
+        }
+    };
+
+    fs::create_dir_all(target_bin_dir)?;
+    fs::create_dir_all(root_dir.join("ref"))?;
+    fs::create_dir_all(root_dir.join("usb"))?;
+    copy_dir_recursive(&staging_bin, target_bin_dir)?;
+    copy_dir_recursive(&staging_root.join("ref"), &root_dir.join("ref"))?;
+    copy_dir_recursive(&staging_root.join("usb"), &root_dir.join("usb"))?;
+    for lic in ["License.txt", "License2.txt", "License3.txt"] {
+        let src = staging_root.join(lic);
+        if src.is_file() {
+            let _ = fs::copy(&src, root_dir.join(lic));
+        }
     }
+    let _ = fs::remove_dir_all(&staging_root);
 
     let availability = discover_argyll(Some(target_bin_dir));
     Ok(InstallReport {
@@ -94,6 +124,28 @@ pub fn install_argyll_archive(
         archive_sha256: actual_sha,
         availability,
     })
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    if !src.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_recursive(&sp, &dp)?;
+        } else {
+            fs::copy(&sp, &dp)?;
+            #[cfg(unix)]
+            if let Ok(m) = fs::metadata(&sp) {
+                let _ = fs::set_permissions(&dp, m.permissions());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Downloads the official ArgyllCMS archive for the current host via OS TLS (`curl`)
@@ -133,17 +185,53 @@ pub fn download_and_install_official_argyll(
         ));
     }
 
-    let sha = expected_sha256_override.or((!entry.sha256.is_empty()).then_some(entry.sha256));
-    let report = install_argyll_archive(&archive_path, &target_bin_dir, sha)?;
+    let sha = expected_sha256_override
+        .or((!entry.sha256.is_empty()).then_some(entry.sha256))
+        .ok_or(InstallError::ChecksumMismatch)?;
+    let report = install_argyll_archive(&archive_path, &target_bin_dir, Some(sha));
     let _ = fs::remove_file(&archive_path);
-    Ok(report)
+    report
 }
 
 enum EntryTarget {
     Bin(String),
     Ref(String),
-    Usb(String),
+    /// Preserves relative subdirectories inside `usb/` (e.g. `amd64/ArgyllCMS.inf`, `x86/...`).
+    Usb(PathBuf),
     License(String),
+}
+
+fn is_reserved_windows_name(segment: &str) -> bool {
+    let upper = segment
+        .split('.')
+        .next()
+        .unwrap_or(segment)
+        .to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn classify_entry(raw_name: &str) -> Option<EntryTarget> {
@@ -152,11 +240,15 @@ fn classify_entry(raw_name: &str) -> Option<EntryTarget> {
         .split('/')
         .filter(|s| !s.is_empty() && *s != ".")
         .collect();
-    if parts.is_empty() || parts.contains(&"..") {
+    if parts.is_empty()
+        || parts.iter().any(|p| {
+            *p == ".." || p.contains(':') || p.starts_with('.') || is_reserved_windows_name(p)
+        })
+    {
         return None;
     }
     let file_name = *parts.last()?;
-    if file_name.is_empty() || file_name.starts_with('.') {
+    if file_name.is_empty() {
         return None;
     }
     if parts.iter().any(|p| p.eq_ignore_ascii_case("bin")) || is_known_argyll_binary_name(file_name)
@@ -164,8 +256,12 @@ fn classify_entry(raw_name: &str) -> Option<EntryTarget> {
         Some(EntryTarget::Bin(file_name.to_owned()))
     } else if parts.iter().any(|p| p.eq_ignore_ascii_case("ref")) {
         Some(EntryTarget::Ref(file_name.to_owned()))
-    } else if parts.iter().any(|p| p.eq_ignore_ascii_case("usb")) {
-        Some(EntryTarget::Usb(file_name.to_owned()))
+    } else if let Some(usb_idx) = parts.iter().position(|p| p.eq_ignore_ascii_case("usb")) {
+        let mut rel = PathBuf::new();
+        for seg in &parts[usb_idx + 1..] {
+            rel.push(seg);
+        }
+        (!rel.as_os_str().is_empty()).then_some(EntryTarget::Usb(rel))
     } else if file_name.eq_ignore_ascii_case("License.txt")
         || file_name.eq_ignore_ascii_case("License2.txt")
         || file_name.eq_ignore_ascii_case("License3.txt")
@@ -244,9 +340,12 @@ fn extract_zip_payload(
                 refs += 1;
                 (root_dir.join("ref").join(f), false)
             }
-            EntryTarget::Usb(f) => (root_dir.join("usb").join(f), false),
+            EntryTarget::Usb(rel) => (root_dir.join("usb").join(rel), false),
             EntryTarget::License(f) => (root_dir.join(f), false),
         };
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut out_file = File::create(&out_path)?;
         copy_capped(&mut entry, &mut out_file, &mut total_written)?;
         if is_bin {
@@ -285,9 +384,12 @@ fn extract_tgz_payload(
                 refs += 1;
                 (root_dir.join("ref").join(f), false)
             }
-            EntryTarget::Usb(f) => (root_dir.join("usb").join(f), false),
+            EntryTarget::Usb(rel) => (root_dir.join("usb").join(rel), false),
             EntryTarget::License(f) => (root_dir.join(f), false),
         };
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         let mut out_file = File::create(&out_path)?;
         copy_capped(&mut entry, &mut out_file, &mut total_written)?;
         if is_bin {
@@ -382,6 +484,30 @@ mod tests {
         assert!(target_zip.join("dispcal.exe").is_file());
         assert!(tmp.join("managed_zip/ref/it8.cht").is_file());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preserves_usb_subdirs_and_rejects_traversal_and_reserved_names() {
+        assert!(classify_entry("../../etc/passwd").is_none());
+        assert!(classify_entry("Argyll_V3.5.0/bin/CON.exe").is_none());
+        assert!(classify_entry("Argyll_V3.5.0/bin/NUL").is_none());
+        assert!(classify_entry("C:/Argyll/bin/dispcal.exe").is_none());
+
+        let usb = classify_entry("Argyll_V3.5.0/usb/amd64/libusb0.dll");
+        assert!(matches!(usb, Some(EntryTarget::Usb(p)) if p == Path::new("amd64/libusb0.dll")));
+
+        // Verify empty SHA-256 fails closed
+        let tmp =
+            std::env::temp_dir().join(format!("achroma-inst-failclosed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let dummy = tmp.join("dummy.zip");
+        fs::write(&dummy, b"PK\x05\x06").unwrap();
+        assert!(matches!(
+            install_argyll_archive(&dummy, &tmp.join("out/bin"), Some("")),
+            Err(InstallError::ChecksumMismatch)
+        ));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

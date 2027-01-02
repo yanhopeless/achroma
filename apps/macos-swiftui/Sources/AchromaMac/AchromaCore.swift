@@ -156,6 +156,15 @@ struct UiSnapshotDTO: Decodable {
     let display_luminance_nits: Float?
     let display_tone_curve: String
     let display_quality: String
+    let display_mode_flag: String
+    let display_patch_count: UInt32
+    let display_colprof_algorithm: String
+    let verification_standard: String
+    let independent_verification: Bool
+    let tuning_is_live: Bool
+    let spot_is_live: Bool
+    let scanner_is_demo: Bool
+    let vcgt_guard_supported: Bool
     let display_ccss_path: String?
     let display_ccmx_summary: String?
     let dispcal_cli: String
@@ -196,6 +205,8 @@ struct UiSnapshotDTO: Decodable {
     let verify_mean_de: Double
     let verify_p95_de: Double
     let verify_max_de: Double
+    let verify_rms_de: Double
+    let verify_gray_max_dc: Double
     let verify_worst_patch: String
     let verify_passed: Bool
     // Printer
@@ -231,6 +242,7 @@ struct UiSnapshotDTO: Decodable {
     let scanner_image_height: UInt32
     let scanner_image_bpp: UInt8
     let scanner_clip_pct: Float
+    let scanner_clipped_pixels: UInt64
     let scanner_corners_norm: [[Float]]
     let scanner_active_corner: Int?
     let scanner_flagged_patches: [String]
@@ -257,11 +269,18 @@ struct UiSnapshotDTO: Decodable {
     let profile_compare_label: String?
     let profile_class: String
     let profile_color_space: String
+    let profile_icc_version: String
+    let profile_rendering_intent: String
+    let profile_luminance_nits: Double?
     let profile_size_bytes: Int
     let profile_has_vcgt: Bool
     let profile_has_mhc2: Bool
+    let profile_cct_k: Double?
     let profile_srgb_pct: Double?
     let profile_p3_pct: Double?
+    let profile_adobe_pct: Double?
+    let profile_rec2020_pct: Double?
+    let profile_tags: [String]
     let deploy_plan: DeployPlanDTO
     let history_entries: [HistoryEntryDTO]
     let wireless_running: Bool
@@ -311,6 +330,15 @@ struct UiSnapshotDTO: Decodable {
         display_luminance_nits: 120,
         display_tone_curve: "gamma22",
         display_quality: "medium",
+        display_mode_flag: "",
+        display_patch_count: 128,
+        display_colprof_algorithm: "curves_matrix",
+        verification_standard: "iso12646",
+        independent_verification: false,
+        tuning_is_live: false,
+        spot_is_live: false,
+        scanner_is_demo: true,
+        vcgt_guard_supported: false,
         display_ccss_path: nil,
         display_ccmx_summary: nil,
         dispcal_cli: "",
@@ -346,6 +374,8 @@ struct UiSnapshotDTO: Decodable {
         verify_mean_de: 0,
         verify_p95_de: 0,
         verify_max_de: 0,
+        verify_rms_de: 0,
+        verify_gray_max_dc: 0,
         verify_worst_patch: "",
         verify_passed: false,
         printer_project_name: "",
@@ -379,6 +409,7 @@ struct UiSnapshotDTO: Decodable {
         scanner_image_height: 0,
         scanner_image_bpp: 16,
         scanner_clip_pct: 0,
+        scanner_clipped_pixels: 0,
         scanner_corners_norm: [[0.06, 0.07], [0.94, 0.07], [0.94, 0.93], [0.06, 0.93]],
         scanner_active_corner: nil,
         scanner_flagged_patches: [],
@@ -403,11 +434,18 @@ struct UiSnapshotDTO: Decodable {
         profile_compare_label: nil,
         profile_class: "",
         profile_color_space: "",
+        profile_icc_version: "4.3",
+        profile_rendering_intent: "Perceptual",
+        profile_luminance_nits: nil,
         profile_size_bytes: 0,
         profile_has_vcgt: false,
         profile_has_mhc2: false,
+        profile_cct_k: nil,
         profile_srgb_pct: nil,
         profile_p3_pct: nil,
+        profile_adobe_pct: nil,
+        profile_rec2020_pct: nil,
+        profile_tags: [],
         deploy_plan: DeployPlanDTO(backend_label: "", apply_command_preview: "", bypass_command_preview: "", notes: ""),
         history_entries: [],
         wireless_running: false,
@@ -444,7 +482,21 @@ final class AchromaStore: ObservableObject {
                 if self.snapshot.live_job_running || self.snapshot.installing_argyll {
                     if let next = AchromaStore.decodeSnapshot(from: achroma_poll_job_json(ptr)),
                        next.snapshot_version != self.snapshot.snapshot_version {
+                        let enteringOsd = self.snapshot.auto_cal_stage != "osd_confirm"
+                            && next.auto_cal_stage == "osd_confirm"
                         self.snapshot = next
+                        if enteringOsd {
+                            self.showTuningHud = true
+                        }
+                    }
+                    if self.snapshot.spot_continuous_mode
+                        && self.snapshot.route == "spot"
+                        && self.snapshot.live_job_label == "spotread" {
+                        self.spotTickCounter += 1
+                        if self.spotTickCounter >= 7 {
+                            self.spotTickCounter = 0
+                            self.send(["type": "send_pty_key", "key": "Space"])
+                        }
                     }
                 } else if self.snapshot.spot_continuous_mode && self.snapshot.route == "spot" {
                     self.spotTickCounter += 1
@@ -473,7 +525,12 @@ final class AchromaStore: ObservableObject {
             achroma_dispatch_json(h, cstr)
         }
         if let next = AchromaStore.decodeSnapshot(from: out) {
+            let enteringOsd = snapshot.auto_cal_stage != "osd_confirm"
+                && next.auto_cal_stage == "osd_confirm"
             snapshot = next
+            if enteringOsd {
+                showTuningHud = true
+            }
         }
     }
 

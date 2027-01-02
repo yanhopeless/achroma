@@ -94,6 +94,20 @@ struct DisplayDetailView: View {
         .onAppear {
             kelvinInput = s.display_white_point_k.map { "\($0)" } ?? "6500"
             nitsInput = s.display_luminance_nits.map { String(format: "%.0f", $0) } ?? "120"
+            if let x = s.display_white_x { whiteXInput = String(format: "%.4f", x) }
+            if let y = s.display_white_y { whiteYInput = String(format: "%.4f", y) }
+        }
+        .onChange(of: s.display_white_point_k) { _, val in
+            if let k = val { kelvinInput = "\(k)" }
+        }
+        .onChange(of: s.display_luminance_nits) { _, val in
+            if let n = val { nitsInput = String(format: "%.0f", n) }
+        }
+        .onChange(of: s.display_white_x) { _, val in
+            if let x = val { whiteXInput = String(format: "%.4f", x) }
+        }
+        .onChange(of: s.display_white_y) { _, val in
+            if let y = val { whiteYInput = String(format: "%.4f", y) }
         }
     }
 
@@ -175,6 +189,22 @@ struct DisplayDetailView: View {
 
     @ViewBuilder
     private func calibrateContent(_ s: UiSnapshotDTO) -> some View {
+        if !s.argyll_ready {
+            GroupBox(s.t("onboarding-title")) {
+                HStack(spacing: 12) {
+                    Text(s.t("onboarding-body"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(s.t("instruments-action-download")) { store.send("download_official_argyll") }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(s.installing_argyll)
+                    Button(s.t("nav-instruments")) { store.send(["type": "navigate", "route": "instruments"]) }
+                }
+                .padding(6)
+            }
+        }
+
         // 1. Hero Bento Deck: 1-Click Auto Calibration Wizard + Live CIE Gamut ABOVE THE FOLD
         HStack(alignment: .top, spacing: 14) {
             GroupBox(s.t("display-section-wizard")) {
@@ -263,7 +293,7 @@ struct DisplayDetailView: View {
         // 3. Target Parameters (Native Pickers + Exact Custom K / CIE xy / nits / Gamma)
         GroupBox(s.t("display-section-target")) {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("Preset", selection: Binding(
+                Picker(s.t("display-target-preset"), selection: Binding(
                     get: { s.preset },
                     set: { p in store.send(["type": "apply_display_preset", "preset": p]) }
                 )) {
@@ -286,7 +316,7 @@ struct DisplayDetailView: View {
                                     store.send(["type": "set_display_white_point", "kelvin": k])
                                 }
                             }
-                            Button("Native") {
+                            Button(s.t("curve-native")) {
                                 store.send(["type": "set_display_white_point", "kelvin": NSNull()])
                             }
                         }
@@ -313,7 +343,7 @@ struct DisplayDetailView: View {
                                     store.send(["type": "set_display_luminance", "nits": n])
                                 }
                             }
-                            Button("Native") {
+                            Button(s.t("curve-native")) {
                                 store.send(["type": "set_display_luminance", "nits": NSNull()])
                             }
                         }
@@ -327,9 +357,11 @@ struct DisplayDetailView: View {
                                 Text("sRGB").tag("srgb")
                                 Text("L*").tag("lstar")
                                 Text("BT.1886").tag("bt1886")
-                                Text("Native").tag("native")
+                                Text(s.t("curve-pq")).tag("pq")
+                                Text(s.t("curve-hlg")).tag("hlg")
+                                Text(s.t("curve-native")).tag("native")
                             }
-                            .frame(width: 112)
+                            .frame(width: 132)
                             TextField("2.2", text: $customGammaInput).textFieldStyle(.roundedBorder).frame(width: 52)
                             Button("γ") {
                                 if let g = Double(customGammaInput) {
@@ -350,6 +382,58 @@ struct DisplayDetailView: View {
                             Text(s.t("display-quality-high")).tag("high")
                         }
                         .frame(width: 140)
+                        Text(s.t("display-mode-flag")).font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { s.display_mode_flag },
+                            set: { m in store.send(["type": "set_display_mode_flag", "mode": m]) }
+                        )) {
+                            Text("Auto").tag("")
+                            Text("LCD (-yl)").tag("l")
+                            Text("CRT/OLED (-yc)").tag("c")
+                            Text("Refresh (-yr)").tag("r")
+                        }
+                        .frame(width: 150)
+                    }
+
+                    GridRow {
+                        Text(s.t("display-patch-count")).font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { Int(s.display_patch_count) },
+                            set: { n in store.send(["type": "set_display_patch_count", "count": n]) }
+                        )) {
+                            Text("32").tag(32)
+                            Text("64").tag(64)
+                            Text("128").tag(128)
+                            Text("256").tag(256)
+                            Text("512").tag(512)
+                        }
+                        .frame(width: 140)
+                        Text(s.t("display-colprof-algo")).font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { s.display_colprof_algorithm },
+                            set: { a in store.send(["type": "set_display_colprof_algorithm", "algorithm": a]) }
+                        )) {
+                            Text("Single Curve+Matrix (-as)").tag("single_curve_matrix")
+                            Text("Curves+Matrix (-ag)").tag("curves_matrix")
+                            Text("XYZ LUT (-ax)").tag("xyz_lut")
+                            Text("Lab LUT (-al)").tag("lab_lut")
+                        }
+                        .frame(width: 190)
+                    }
+
+                    GridRow {
+                        Text(s.t("display-verify-standard")).font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: Binding(
+                            get: { s.verification_standard },
+                            set: { st in store.send(["type": "set_verification_standard", "standard": st]) }
+                        )) {
+                            Text("ISO 12646").tag("iso12646")
+                            Text("sRGB").tag("srgb")
+                            Text("Display P3").tag("display_p3")
+                            Text("Rec.709 / BT.1886").tag("rec709_bt1886")
+                            Text("ISO 12647 / FOGRA").tag("iso12647_fogra")
+                        }
+                        .frame(width: 170)
                         Text("CCSS / CCMX").font(.caption).foregroundStyle(.secondary)
                         HStack(spacing: 6) {
                             Button(s.t("display-ccss-import")) {
@@ -357,13 +441,19 @@ struct DisplayDetailView: View {
                                     store.send(["type": "import_display_ccss", "path": p])
                                 }
                             }
-                            Button(s.t("display-ccmx-wizard")) { store.send("generate_ccmx_wizard") }
+                            Button(s.t("display-ccmx-live")) { store.send("start_live_ccxxmake") }
+                            Button(s.t("display-oeminst")) { store.send("start_live_oeminst") }
                             if s.display_ccss_path != nil {
                                 Button(s.t("display-ccss-clear")) { store.send("clear_display_ccss") }
                             }
                         }
                     }
                 }
+
+                Toggle(s.t("display-independent-verify"), isOn: Binding(
+                    get: { s.independent_verification },
+                    set: { v in store.send(["type": "set_independent_verification", "enabled": v]) }
+                ))
 
                 if let ccmx = s.display_ccmx_summary ?? s.display_ccss_path {
                     Text(ccmx).font(.caption2).foregroundStyle(.secondary)
@@ -384,6 +474,7 @@ struct DisplayDetailView: View {
                     Button(s.t("display-step-dispread")) { store.send("start_live_dispread") }
                     Button(s.t("display-step-colprof")) { store.send("start_live_display_colprof") }
                     Button(s.t("display-step-profcheck")) { store.send("start_live_display_profcheck") }
+                    Button(s.t("display-bypass-now")) { store.send("execute_calibration_bypass") }
                     if s.live_job_running {
                         Button(s.t("display-step-stop"), role: .destructive) { store.send("stop_live_job") }
                     }
@@ -420,6 +511,16 @@ struct DisplayDetailView: View {
                     Button(s.t("display-action-export-csv")) {
                         if let p = savePanelPath(title: s.t("display-action-export-csv"), defaultName: "achroma-history.csv") {
                             store.send(["type": "export_history_csv", "path": p])
+                        }
+                    }
+                    Button(s.t("display-export-verify-csv")) {
+                        if let p = savePanelPath(title: s.t("display-export-verify-csv"), defaultName: "achroma-patches.csv") {
+                            store.send(["type": "export_verification_csv", "path": p])
+                        }
+                    }
+                    Button(s.t("display-export-verify-json")) {
+                        if let p = savePanelPath(title: s.t("display-export-verify-json"), defaultName: "achroma-verification.json") {
+                            store.send(["type": "export_verification_json", "path": p])
                         }
                     }
                     Button(s.cie_use_uv_1976 ? "CIE 1976 u'v'" : "CIE 1931 xy") { store.send("toggle_cie_mode") }
@@ -492,11 +593,12 @@ struct PrinterDetailView: View {
                                 .onSubmit {
                                     store.send(["type": "set_printer_project_name", "name": projectNameDraft])
                                 }
-                            Button("OK") {
+                            Button(s.t("spot-apply-recommended")) {
                                 store.send(["type": "set_printer_project_name", "name": projectNameDraft])
                             }
                         }
                         .onAppear { projectNameDraft = s.printer_project_name }
+                        .onChange(of: s.printer_project_name) { _, v in projectNameDraft = v }
 
                         HStack(spacing: 14) {
                             Picker(s.t("printer-color-space"), selection: Binding(
@@ -505,9 +607,9 @@ struct PrinterDetailView: View {
                             )) {
                                 Text("RGB").tag("rgb")
                                 Text("CMYK").tag("cmyk")
-                                Text("Grayscale").tag("grayscale")
+                                Text(s.t("color-space-gray")).tag("grayscale")
                             }
-                            .frame(width: 150)
+                            .frame(width: 160)
 
                             Picker(s.t("printer-paper-size"), selection: Binding(
                                 get: { s.printer_paper_size },
@@ -554,6 +656,19 @@ struct PrinterDetailView: View {
                                 get: { s.printer_fwa },
                                 set: { enabled in store.send(["type": "set_printer_fwa", "enabled": enabled]) }
                             ))
+                        }
+
+                        if s.printer_color_space.lowercased() == "cmyk" {
+                            Stepper(
+                                "\(s.t("printer-ink-limit")): \(s.printer_ink_limit)%",
+                                value: Binding(
+                                    get: { Int(s.printer_ink_limit) },
+                                    set: { v in store.send(["type": "set_printer_ink_limit", "limit": v]) }
+                                ),
+                                in: 180...400,
+                                step: 10
+                            )
+                            .frame(maxWidth: 320)
                         }
 
                         HStack(spacing: 8) {
@@ -651,10 +766,15 @@ struct ScannerDetailView: View {
                         Text("\(s.scanner_image_label) · \(s.scanner_image_width)×\(s.scanner_image_height) \(s.scanner_image_bpp)-bit · \(s.scanner_target_cht) · Zoom \(Int(s.scanner_zoom * 100))% · Margin \(Int(s.scanner_inner_shrink * 100))%")
                             .font(.callout.monospacedDigit())
                         if !s.scanner_flagged_patches.isEmpty {
-                            Text("Outliers: \(s.scanner_flagged_patches.joined(separator: ", "))")
+                            Text("\(s.t("kpi-outliers")): \(s.scanner_flagged_patches.joined(separator: ", "))")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
+                        Text(s.scanner_clipped_pixels > 0
+                            ? "\(s.t("scanner-clip-banner")) (\(s.scanner_clipped_pixels) px)"
+                            : s.t("scanner-input-ok"))
+                            .font(.caption)
+                            .foregroundStyle(s.scanner_clipped_pixels > 0 ? .red : .secondary)
                         HStack(spacing: 10) {
                             Button(s.t("scanner-action-import-tiff")) {
                                 if let p = openPanelPath(title: s.t("scanner-action-import-tiff"), extensions: ["tif", "tiff"]) {
@@ -667,7 +787,7 @@ struct ScannerDetailView: View {
                                     store.send(["type": "set_scanner_ref_path", "path": p])
                                 }
                             }
-                            Picker("Target", selection: Binding(
+                            Picker(s.t("scanner-target-label"), selection: Binding(
                                 get: { targetCode(for: s.scanner_target_kind) },
                                 set: { k in store.send(["type": "set_scanner_target", "kind": k]) }
                             )) {
@@ -908,6 +1028,7 @@ struct SpotDetailView: View {
 
 struct ProfilesDetailView: View {
     @ObservedObject var store: AchromaStore
+    @State private var profileFilter: String = ""
 
     var body: some View {
         let s = store.snapshot
@@ -934,12 +1055,14 @@ struct ProfilesDetailView: View {
                                     get: { s.lut_source_space },
                                     set: { sp in store.send(["type": "set_lut_source_space", "space": sp]) }
                                 )) {
-                                    Text("Rec.709").tag("rec709")
+                                    Text("Rec.709 (BT.1886)").tag("rec709")
                                     Text("sRGB").tag("srgb")
                                     Text("Display P3").tag("display_p3")
+                                    Text("Adobe RGB").tag("adobe_rgb")
                                     Text("Rec.2020").tag("rec2020")
+                                    Text("Rec.2020 PQ").tag("rec2020_pq")
                                 }
-                                .frame(width: 210)
+                                .frame(width: 220)
 
                                 Picker(s.t("profiles-lut-grid"), selection: Binding(
                                     get: { Int(s.lut_grid_size) },
@@ -955,11 +1078,11 @@ struct ProfilesDetailView: View {
                                     get: { s.lut_intent },
                                     set: { intent in store.send(["type": "set_lut_intent", "intent": intent]) }
                                 )) {
-                                    Text("Perceptual").tag("perceptual")
-                                    Text("Relative").tag("relative")
-                                    Text("Absolute").tag("absolute")
+                                    Text(s.t("intent-perceptual")).tag("perceptual")
+                                    Text(s.t("intent-relative")).tag("relative")
+                                    Text(s.t("intent-absolute")).tag("absolute")
                                 }
-                                .frame(width: 180)
+                                .frame(width: 200)
                             }
                             Button(s.t("profiles-lut-export")) {
                                 let defName = "\(s.lut_source_space)_to_\(s.lut_grid_size)cube.cube"
@@ -974,8 +1097,25 @@ struct ProfilesDetailView: View {
                 } else {
                     GroupBox(s.t("profiles-section-inspector")) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("\(s.profile_selected_label) · \(s.profile_class) / \(s.profile_color_space) · \(s.profile_size_bytes) B · VCGT: \(s.profile_has_vcgt ? "Yes" : "No") · MHC2: \(s.profile_has_mhc2 ? "Yes" : "No")")
+                            Text("\(s.profile_selected_label) · ICC \(s.profile_icc_version) · \(s.profile_class) / \(s.profile_color_space) · \(s.profile_rendering_intent) · \(s.profile_size_bytes) B · VCGT: \(s.profile_has_vcgt ? "✓" : "—") · MHC2: \(s.profile_has_mhc2 ? "✓" : "—")")
                                 .font(.callout.monospacedDigit())
+                            let metaParts: [String] = [
+                                s.profile_cct_k.map { String(format: "WP %.0f K", $0) },
+                                s.profile_srgb_pct.map { String(format: "sRGB %.1f%%", $0) },
+                                s.profile_p3_pct.map { String(format: "P3 %.1f%%", $0) },
+                                s.profile_adobe_pct.map { String(format: "AdobeRGB %.1f%%", $0) },
+                                s.profile_rec2020_pct.map { String(format: "Rec.2020 %.1f%%", $0) },
+                            ].compactMap { $0 }
+                            if !metaParts.isEmpty {
+                                Text(metaParts.joined(separator: " · "))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !s.profile_tags.isEmpty {
+                                Text("\(s.t("profiles-tags-label")): \(s.profile_tags.joined(separator: ", "))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
                             HStack(spacing: 8) {
                                 Button(s.t("profiles-action-import")) {
                                     if let p = openPanelPath(title: s.t("profiles-action-import"), extensions: ["icc", "icm"]) {
@@ -1027,8 +1167,14 @@ struct ProfilesDetailView: View {
 
                     if !s.installed_profiles.isEmpty {
                         GroupBox(s.t("profiles-section-dirs")) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(s.installed_profiles.prefix(12), id: \.self) { path in
+                            VStack(alignment: .leading, spacing: 6) {
+                                TextField(s.t("profiles-search-placeholder"), text: $profileFilter)
+                                    .textFieldStyle(.roundedBorder)
+                                let q = profileFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                let filtered = s.installed_profiles.filter {
+                                    q.isEmpty || URL(fileURLWithPath: $0).lastPathComponent.lowercased().contains(q)
+                                }
+                                ForEach(filtered.prefix(40), id: \.self) { path in
                                     let name = URL(fileURLWithPath: path).lastPathComponent
                                     HStack {
                                         Text(name).font(.caption)
@@ -1050,8 +1196,11 @@ struct ProfilesDetailView: View {
                             Text(s.deploy_plan.apply_command_preview)
                                 .font(.system(.caption, design: .monospaced))
                                 .foregroundStyle(.secondary)
-                            Button(s.t("profiles-deploy-action")) { store.send("deploy_selected_profile") }
-                                .buttonStyle(.borderedProminent)
+                            HStack(spacing: 8) {
+                                Button(s.t("profiles-deploy-action")) { store.send("deploy_selected_profile") }
+                                    .buttonStyle(.borderedProminent)
+                                Button(s.t("profiles-deploy-bypass")) { store.send("execute_calibration_bypass") }
+                            }
                         }
                         .padding(6)
                     }

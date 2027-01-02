@@ -122,3 +122,22 @@ pub fn build_trc_plot_themed(
     });
     dl
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_rgb_trc_curves_for_light_and_dark_themes() {
+        let curves = TrcCurves::identity(64);
+        let dark = build_trc_plot(400.0, 220.0, &curves);
+        let light = build_trc_plot_themed(400.0, 220.0, &curves, ChartTheme::Light);
+        assert_eq!(dark.ops.len(), light.ops.len());
+        let polylines = dark
+            .ops
+            .iter()
+            .filter(|op| matches!(op, DrawOp::StrokePolyline { points, .. } if points.len() == 64))
+            .count();
+        assert_eq!(polylines, 3);
+    }
+}

@@ -3,12 +3,49 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Sanitizes an output file stem so it cannot inject CLI options (leading `-`) or traverse paths.
+pub fn sanitize_argyll_stem(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_start_matches('-').trim_matches('_');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Sanitizes an Argyll flag token (paper size, instrument code, illuminant) to ASCII alphanumerics.
+pub fn sanitize_flag_token(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(24)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ToneCurveTarget {
     Gamma22,
     Srgb,
     LStar,
     Bt1886,
+    PqSt2084,
+    Hlg,
     CustomGamma(f32),
     Native,
 }
@@ -84,6 +121,9 @@ impl DisplayCalArgs {
             ToneCurveTarget::Srgb => args.push("-gs".to_owned()),
             ToneCurveTarget::LStar => args.push("-gl".to_owned()),
             ToneCurveTarget::Bt1886 => args.extend(["-G2.4".to_owned(), "-f0".to_owned()]),
+            // HDR PQ / HLG: target 2.4 reference curve for SDR verification or native EOTF passthrough
+            ToneCurveTarget::PqSt2084 => args.extend(["-G2.4".to_owned(), "-f0".to_owned()]),
+            ToneCurveTarget::Hlg => args.push("-g2.2".to_owned()),
             ToneCurveTarget::CustomGamma(g) => args.push(format!("-g{:.2}", g.clamp(1.0, 3.6))),
             ToneCurveTarget::Native => {}
         }
@@ -93,7 +133,7 @@ impl DisplayCalArgs {
             CalQuality::High => "-qh".to_owned(),
         });
         append_patch_options(&mut args, self.patch_scale, self.black_background);
-        args.push(self.output_stem.clone());
+        args.push(sanitize_argyll_stem(&self.output_stem, "display_d65"));
         args
     }
 
@@ -188,14 +228,16 @@ impl ColProfArgs {
             args.push("-f".to_owned());
         }
         if !self.illuminant.is_empty() {
-            args.push(format!("-i{}", self.illuminant));
+            let illum = sanitize_flag_token(&self.illuminant, "D50");
+            args.push(format!("-i{illum}"));
         }
         args.push("-D".to_owned());
-        args.push(self.description.clone());
+        args.push(self.description.replace(['\r', '\n'], " "));
         // Keep the extension deterministic across platforms (.icm vs .icc).
+        let stem = sanitize_argyll_stem(&self.input_stem, "profile");
         args.push("-O".to_owned());
-        args.push(format!("{}.icc", self.input_stem));
-        args.push(self.input_stem.clone());
+        args.push(format!("{stem}.icc"));
+        args.push(stem);
         args
     }
 
@@ -247,6 +289,12 @@ pub struct SpotReadArgs {
     pub ambient: bool,
     pub spectral: bool,
     pub display_mode: Option<char>,
+    #[serde(default)]
+    pub ccss_path: Option<PathBuf>,
+    #[serde(default)]
+    pub measure_cri_tlci: bool,
+    #[serde(default)]
+    pub high_res: bool,
 }
 
 impl SpotReadArgs {
@@ -258,8 +306,66 @@ impl SpotReadArgs {
             args.push("-e".to_owned());
             args.push(format!("-y{m}"));
         }
+        if let Some(ccss) = &self.ccss_path {
+            args.push("-X".to_owned());
+            args.push(ccss.display().to_string());
+        }
+        if self.high_res {
+            args.push("-H".to_owned());
+        }
         if self.spectral {
             args.push("-s".to_owned());
+        }
+        if self.measure_cri_tlci {
+            args.push("-T".to_owned());
+        }
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CcxxMakeArgs {
+    pub display_index: u8,
+    pub mode_flag: Option<char>,
+    pub description: String,
+    pub output_ccmx: PathBuf,
+}
+
+impl CcxxMakeArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec![
+            "ccxxmake".to_owned(),
+            "-v".to_owned(),
+            format!("-d{}", self.display_index),
+        ];
+        if let Some(m) = self.mode_flag {
+            args.push(format!("-y{m}"));
+        }
+        args.push("-D".to_owned());
+        args.push(self.description.replace(['\r', '\n'], " "));
+        args.push(self.output_ccmx.display().to_string());
+        args
+    }
+
+    pub fn preview_command_line(&self) -> String {
+        format_argv_preview(&self.to_argv())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OemInstArgs {
+    pub source_file: Option<PathBuf>,
+}
+
+impl OemInstArgs {
+    pub fn to_argv(&self) -> Vec<String> {
+        let mut args = vec!["oeminst".to_owned(), "-v".to_owned()];
+        if let Some(src) = &self.source_file {
+            args.push(src.display().to_string());
         }
         args
     }
@@ -288,9 +394,9 @@ impl TargetGenArgs {
             format!("-g{}", self.gray_steps),
         ];
         if let Some(lim) = self.total_ink_limit {
-            args.push(format!("-l{lim}"));
+            args.push(format!("-l{}", lim.clamp(150, 400)));
         }
-        args.push(self.output_stem.clone());
+        args.push(sanitize_argyll_stem(&self.output_stem, "target"));
         args
     }
 
@@ -309,13 +415,16 @@ pub struct PrintTargArgs {
 
 impl PrintTargArgs {
     pub fn to_argv(&self) -> Vec<String> {
+        let inst = sanitize_flag_token(&self.instrument_flag, "i1");
+        let paper = sanitize_flag_token(&self.paper_size, "A4");
+        let stem = sanitize_argyll_stem(&self.stem, "printer_chart");
         vec![
             "printtarg".to_owned(),
             "-v".to_owned(),
-            format!("-i{}", self.instrument_flag),
-            format!("-p{}", self.paper_size),
-            format!("-T{}", self.tiff_dpi),
-            self.stem.clone(),
+            format!("-i{inst}"),
+            format!("-p{paper}"),
+            format!("-T{}", self.tiff_dpi.clamp(72, 1200)),
+            stem,
         ]
     }
 
@@ -340,7 +449,7 @@ impl ChartReadArgs {
         if self.patch_mode {
             args.push("-p".to_owned());
         }
-        args.push(self.stem.clone());
+        args.push(sanitize_argyll_stem(&self.stem, "printer_chart"));
         args
     }
 
@@ -387,21 +496,28 @@ pub struct ColLinkArgs {
     pub intent_flag: String,
     pub grid_size: u8,
     pub output_cube: PathBuf,
+    #[serde(default)]
+    pub cal_file: Option<PathBuf>,
 }
 
 impl ColLinkArgs {
     pub fn to_argv(&self) -> Vec<String> {
-        vec![
+        let mut args = vec![
             "collink".to_owned(),
             "-v".to_owned(),
             "-3".to_owned(),
             "c".to_owned(),
             format!("-r{}", self.grid_size.clamp(17, 65)),
             self.intent_flag.clone(),
-            self.src_profile.display().to_string(),
-            self.dst_profile.display().to_string(),
-            self.output_cube.display().to_string(),
-        ]
+        ];
+        if let Some(cal) = &self.cal_file {
+            args.push("-a".to_owned());
+            args.push(cal.display().to_string());
+        }
+        args.push(self.src_profile.display().to_string());
+        args.push(self.dst_profile.display().to_string());
+        args.push(self.output_cube.display().to_string());
+        args
     }
 
     pub fn preview_command_line(&self) -> String {
@@ -439,10 +555,14 @@ mod tests {
             ambient: false,
             spectral: true,
             display_mode: Some('l'),
+            ccss_path: None,
+            measure_cri_tlci: false,
+            high_res: false,
         };
         assert_eq!(spot.to_argv(), ["spotread", "-v", "-e", "-yl", "-s"]);
         spot.ambient = true;
-        assert_eq!(spot.to_argv(), ["spotread", "-v", "-a", "-s"]);
+        spot.measure_cri_tlci = true;
+        assert_eq!(spot.to_argv(), ["spotread", "-v", "-a", "-s", "-T"]);
     }
 
     #[test]
