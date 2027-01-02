@@ -3550,10 +3550,17 @@ END"#,
         let lut_path = tmp.join("test_display.cube");
         let snap = ctrl.dispatch(UiCommand::SetLutGridSize { size: 17 });
         assert_eq!(snap.lut_grid_size, 17);
-        let _ = ctrl.dispatch(UiCommand::ExportCubeLut {
+        let snap = ctrl.dispatch(UiCommand::ExportCubeLut {
             path: lut_path.display().to_string(),
         });
-        let cube_text = std::fs::read_to_string(&lut_path).unwrap();
+        let cube_text = std::fs::read_to_string(&lut_path).unwrap_or_else(|e| {
+            panic!(
+                "failed to read exported LUT {}: {e}; notice={:?}; profile={}",
+                lut_path.display(),
+                snap.notice,
+                snap.profile_selected_label
+            )
+        });
         assert!(cube_text.contains("LUT_3D_SIZE 17"));
 
         let _ = std::fs::remove_dir_all(&tmp);

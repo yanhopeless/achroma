@@ -15,7 +15,9 @@ pub use wayland::{
 };
 
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HostPlatform {
@@ -137,22 +139,25 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
     None
 }
 
-/// Lists `.icc` / `.icm` profile paths found across the OS search directories.
+/// Lists `.icc` / `.icm` profile paths found across the OS search directories,
+/// preserving directory priority order while sorting alphabetically within each directory.
 pub fn scan_installed_profiles(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for dir in dirs {
+        let mut dir_profiles = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if let Some(ext) = path.extension().and_then(|e| e.to_str())
                     && (ext.eq_ignore_ascii_case("icc") || ext.eq_ignore_ascii_case("icm"))
                 {
-                    found.push(path);
+                    dir_profiles.push(path);
                 }
             }
         }
+        dir_profiles.sort();
+        found.extend(dir_profiles);
     }
-    found.sort();
     found
 }
 
@@ -553,6 +558,7 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
     {
         let mut user_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default());
         user_dir.push("Library/ColorSync/Profiles");
+        let displays_dir = PathBuf::from("/Library/ColorSync/Profiles/Displays");
         let sys_dir = PathBuf::from("/Library/ColorSync/Profiles");
         let (displays, xdr_locked) = probe_macos_displays();
         let usb_instruments = probe_macos_usb_instruments();
@@ -566,7 +572,7 @@ pub fn detect_platform_capabilities() -> PlatformCapabilities {
             supports_vcgt_tray_guard: false,
             unmanaged_print_channel: "ColorSync Utility (Print as Color Target) + Untagged TIFF"
                 .into(),
-            profile_search_dirs: vec![user_dir.clone(), sys_dir],
+            profile_search_dirs: vec![user_dir.clone(), displays_dir, sys_dir],
             profile_install_dir: user_dir,
             displays,
             usb_instruments,

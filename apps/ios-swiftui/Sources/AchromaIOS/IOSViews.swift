@@ -454,7 +454,7 @@ struct IOSScannerView: View {
                         ? "\(s.t("scanner-clip-banner")) (\(s.scanner_clipped_pixels) px)"
                         : s.t("scanner-input-ok"))
                         .font(.caption2)
-                        .foregroundStyle(s.scanner_clipped_pixels > 0 ? .red : .secondary)
+                        .foregroundStyle(s.scanner_clipped_pixels > 0 ? Color.red : Color.secondary)
                     HStack(spacing: 8) {
                         Button(s.t("scanner-action-import-tiff")) { importType = "tiff"; showImporter = true }
                             .buttonStyle(.borderedProminent)

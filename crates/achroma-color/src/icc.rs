@@ -130,6 +130,21 @@ pub fn inspect_icc_file(path: &Path) -> Result<IccSummary, IccError> {
     inspect_icc_bytes(&bytes)
 }
 
+/// Returns `true` when `bytes` is a valid RGB Display ICC profile that `moxcms` can use
+/// as a destination for RGB→RGB transforms (e.g., 3D LUT `.cube` export), filtering out
+/// OS abstract/grayscale/CMYK filter profiles such as macOS's `Black & White.icc`.
+pub fn can_build_rgb_display_transform(bytes: &[u8]) -> bool {
+    let Ok(dst) = ColorProfile::new_from_slice(bytes) else {
+        return false;
+    };
+    if dst.color_space != DataColorSpace::Rgb || dst.profile_class != ProfileClass::DisplayDevice {
+        return false;
+    }
+    ColorProfile::new_srgb()
+        .create_transform_f32(Layout::Rgb, &dst, Layout::Rgb, TransformOptions::default())
+        .is_ok()
+}
+
 pub fn inspect_icc_bytes(bytes: &[u8]) -> Result<IccSummary, IccError> {
     if bytes.len() < 132 {
         return Err(IccError::Truncated);
@@ -678,5 +693,14 @@ mod tests {
             "ICC v4 Display P3 coverage should be ~100%, got {}",
             v4_sum.gamut.unwrap().p3_coverage_pct
         );
+
+        assert!(can_build_rgb_display_transform(&p3_bytes));
+        assert!(can_build_rgb_display_transform(&v4_bytes));
+        assert!(!can_build_rgb_display_transform(&[]));
+
+        let mut abstract_prof = ColorProfile::new_display_p3();
+        abstract_prof.profile_class = ProfileClass::Abstract;
+        let abstract_bytes = abstract_prof.encode().unwrap();
+        assert!(!can_build_rgb_display_transform(&abstract_bytes));
     }
 }

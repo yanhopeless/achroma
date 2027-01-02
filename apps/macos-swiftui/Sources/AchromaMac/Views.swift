@@ -774,7 +774,7 @@ struct ScannerDetailView: View {
                             ? "\(s.t("scanner-clip-banner")) (\(s.scanner_clipped_pixels) px)"
                             : s.t("scanner-input-ok"))
                             .font(.caption)
-                            .foregroundStyle(s.scanner_clipped_pixels > 0 ? .red : .secondary)
+                            .foregroundStyle(s.scanner_clipped_pixels > 0 ? Color.red : Color.secondary)
                         HStack(spacing: 10) {
                             Button(s.t("scanner-action-import-tiff")) {
                                 if let p = openPanelPath(title: s.t("scanner-action-import-tiff"), extensions: ["tif", "tiff"]) {

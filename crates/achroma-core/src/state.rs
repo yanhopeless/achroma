@@ -23,7 +23,7 @@ use achroma_color::{
     LutSourceSpace, PatchVerification, SRGB_PRIMARIES, TargetKind, TargetTemplate, UniformityGrid,
     VerificationReport, VerificationStandard, Xyz, cie_1931_xy_to_1976_uv, compute_gamut_metrics,
     decode_16bit_tiff_bytes, delta_e_2000, detect_patch_outliers_in_quad, estimate_cri_ra_r9,
-    inspect_icc_bytes, inspect_icc_file, lab_to_srgb_u8, recommended_nits_for_ambient_lux,
+    inspect_icc_bytes, lab_to_srgb_u8, recommended_nits_for_ambient_lux,
     synthesize_demo_target_16bit, verify::summarize_patches_for_standard,
 };
 use achroma_hal::{
@@ -768,14 +768,18 @@ impl AppState {
         let gamut_metrics = compute_gamut_metrics(&DISPLAY_P3_PRIMARIES);
 
         let mut profile_inspector = ProfileInspectorState::default();
-        if let Some(first_path) = installed_profiles.first()
-            && let Ok(parsed) = inspect_icc_file(first_path)
-        {
-            let name = filename_or_full(first_path);
-            profile_inspector.selected_path = Some(first_path.clone());
-            profile_inspector.selected_bytes = std::fs::read(first_path).ok();
-            profile_inspector.selected_label = name;
-            profile_inspector.selected = parsed;
+        for candidate in &installed_profiles {
+            if let Ok(bytes) = std::fs::read(candidate)
+                && achroma_color::icc::can_build_rgb_display_transform(&bytes)
+                && let Ok(parsed) = inspect_icc_bytes(&bytes)
+            {
+                let name = filename_or_full(candidate);
+                profile_inspector.selected_path = Some(candidate.clone());
+                profile_inspector.selected_bytes = Some(bytes);
+                profile_inspector.selected_label = name;
+                profile_inspector.selected = parsed;
+                break;
+            }
         }
 
         let selected_display_index = config

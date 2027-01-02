@@ -222,7 +222,7 @@ struct TuningHudSheet: View {
             }
             Text(guidanceText(s))
                 .font(.caption)
-                .foregroundStyle(s.tuning_is_live && s.tuning_delta_e <= 1.0 ? .green : .orange)
+                .foregroundStyle(s.tuning_is_live && s.tuning_delta_e <= 1.0 ? Color.green : Color.orange)
             GroupBox(s.t("hud-rgb-gain")) {
                 VStack(alignment: .leading, spacing: 8) {
                     gainRow("R", s.tuning_r_pct, .red)
@@ -368,10 +368,7 @@ struct MacSettingsView: View {
                 Text(s.argyll_manifest_summary).font(.caption).foregroundStyle(.secondary)
                 HStack {
                     TextField(s.t("settings-argyll-path"), text: $customArgyll)
-                        .onSubmit {
-                            let trimmed = customArgyll.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.send(["type": "set_custom_argyll_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
-                        }
+                        .onSubmit { applyCustomPath("set_custom_argyll_dir", raw: customArgyll) }
                     Button(s.t("action-browse")) {
                         if let dir = openDirectoryPanel(title: s.t("settings-argyll-path")) {
                             customArgyll = dir
@@ -379,16 +376,12 @@ struct MacSettingsView: View {
                         }
                     }
                     Button(s.t("spot-apply-recommended")) {
-                        let trimmed = customArgyll.trimmingCharacters(in: .whitespacesAndNewlines)
-                        store.send(["type": "set_custom_argyll_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
+                        applyCustomPath("set_custom_argyll_dir", raw: customArgyll)
                     }
                 }
                 HStack {
                     TextField(s.t("settings-jobs-path"), text: $customJobs)
-                        .onSubmit {
-                            let trimmed = customJobs.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.send(["type": "set_custom_jobs_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
-                        }
+                        .onSubmit { applyCustomPath("set_custom_jobs_dir", raw: customJobs) }
                     Button(s.t("action-browse")) {
                         if let dir = openDirectoryPanel(title: s.t("settings-jobs-path")) {
                             customJobs = dir
@@ -396,8 +389,7 @@ struct MacSettingsView: View {
                         }
                     }
                     Button(s.t("spot-apply-recommended")) {
-                        let trimmed = customJobs.trimmingCharacters(in: .whitespacesAndNewlines)
-                        store.send(["type": "set_custom_jobs_dir", "path": trimmed.isEmpty ? NSNull() : trimmed])
+                        applyCustomPath("set_custom_jobs_dir", raw: customJobs)
                     }
                 }
                 HStack {
@@ -420,6 +412,15 @@ struct MacSettingsView: View {
             }
             .padding()
             .tabItem { Label(s.t("settings-tab-about"), systemImage: "info.circle") }
+        }
+    }
+
+    private func applyCustomPath(_ command: String, raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            store.send(["type": command, "path": NSNull()])
+        } else {
+            store.send(["type": command, "path": trimmed])
         }
     }
 }
